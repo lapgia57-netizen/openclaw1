@@ -1,27 +1,25 @@
-import { sanitizeTerminalText } from "../terminal/safe-text.js";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import type { ConfigValidationIssue } from "./types.js";
 
 type ConfigIssueLineInput = {
   path?: string | null;
+  pathSegments?: readonly (string | number)[];
   message: string;
+  line?: number;
+  sourceFile?: string;
 };
 
 type ConfigIssueFormatOptions = {
   normalizeRoot?: boolean;
+  sourceFile?: string;
 };
-
-export function normalizeConfigIssuePath(path: string | null | undefined): string {
-  if (typeof path !== "string") {
-    return "<root>";
-  }
-  const trimmed = path.trim();
-  return trimmed ? trimmed : "<root>";
-}
 
 export function normalizeConfigIssue(issue: ConfigValidationIssue): ConfigValidationIssue {
   const hasAllowedValues = Array.isArray(issue.allowedValues) && issue.allowedValues.length > 0;
-  return {
-    path: normalizeConfigIssuePath(issue.path),
+  const normalized: ConfigValidationIssue = {
+    path: normalizeOptionalString(issue.path) ?? "<root>",
     message: issue.message,
     ...(hasAllowedValues ? { allowedValues: issue.allowedValues } : {}),
     ...(hasAllowedValues &&
@@ -30,6 +28,13 @@ export function normalizeConfigIssue(issue: ConfigValidationIssue): ConfigValida
       ? { allowedValuesHiddenCount: issue.allowedValuesHiddenCount }
       : {}),
   };
+  if (issue.pathSegments) {
+    Object.defineProperty(normalized, "pathSegments", {
+      value: issue.pathSegments,
+      enumerable: false,
+    });
+  }
+  return normalized;
 }
 
 export function normalizeConfigIssues(
@@ -38,14 +43,16 @@ export function normalizeConfigIssues(
   return issues.map((issue) => normalizeConfigIssue(issue));
 }
 
-function resolveIssuePathForLine(
-  path: string | null | undefined,
+function resolveIssueLocationPrefix(
+  issue: ConfigIssueLineInput,
   opts?: ConfigIssueFormatOptions,
 ): string {
-  if (opts?.normalizeRoot) {
-    return normalizeConfigIssuePath(path);
+  const sourceFile =
+    normalizeOptionalString(issue.sourceFile) ?? normalizeOptionalString(opts?.sourceFile);
+  if (!sourceFile || typeof issue.line !== "number" || issue.line <= 0) {
+    return "";
   }
-  return typeof path === "string" ? path : "";
+  return `${sanitizeTerminalText(sourceFile)}:${issue.line} — `;
 }
 
 export function formatConfigIssueLine(
@@ -54,9 +61,19 @@ export function formatConfigIssueLine(
   opts?: ConfigIssueFormatOptions,
 ): string {
   const prefix = marker ? `${marker} ` : "";
-  const path = sanitizeTerminalText(resolveIssuePathForLine(issue.path, opts));
+  const locationPrefix = resolveIssueLocationPrefix(issue, opts);
+  const issuePath = issue.pathSegments?.length
+    ? formatConcreteConfigPath(issue.pathSegments)
+    : issue.path;
+  const path = sanitizeTerminalText(
+    opts?.normalizeRoot
+      ? (normalizeOptionalString(issuePath) ?? "<root>")
+      : typeof issuePath === "string"
+        ? issuePath
+        : "",
+  );
   const message = sanitizeTerminalText(issue.message);
-  return `${prefix}${path}: ${message}`;
+  return `${prefix}${locationPrefix}${path}: ${message}`;
 }
 
 export function formatConfigIssueLines(
@@ -65,4 +82,19 @@ export function formatConfigIssueLines(
   opts?: ConfigIssueFormatOptions,
 ): string[] {
   return issues.map((issue) => formatConfigIssueLine(issue, marker, opts));
+}
+
+export function formatConfigIssueSummary(
+  issues: ReadonlyArray<ConfigIssueLineInput>,
+): string | null {
+  if (issues.length === 0) {
+    return null;
+  }
+  const visibleIssues = issues.slice(0, 5);
+  const lines = formatConfigIssueLines(visibleIssues, "", { normalizeRoot: true });
+  const hiddenIssueCount = issues.length - visibleIssues.length;
+  if (hiddenIssueCount <= 0) {
+    return lines.join("; ");
+  }
+  return `${lines.join("; ")}; and ${hiddenIssueCount} more`;
 }

@@ -1,126 +1,105 @@
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { spawnAndWait } from "../process/spawn-utils.js";
 import { detectBinary } from "./detect-binary.js";
+import { getWindowsSystem32ExePath } from "./windows-install-roots.js";
 import { isWSL } from "./wsl.js";
 
-export type BrowserOpenCommand = {
-  argv: string[] | null;
-  reason?: string;
-  command?: string;
-  quoteUrl?: boolean;
+export type BrowserOpenOptions = {
+  browserCommand?: readonly string[];
 };
 
-export type BrowserOpenSupport = {
-  ok: boolean;
-  reason?: string;
-  command?: string;
-};
-
-function shouldSkipBrowserOpenInTests(): boolean {
-  if (process.env.VITEST) {
-    return true;
-  }
-  return process.env.NODE_ENV === "test";
-}
-
-export async function resolveBrowserOpenCommand(): Promise<BrowserOpenCommand> {
+async function resolveBrowserOpenCommand(): Promise<string[] | null> {
   const platform = process.platform;
-  const hasDisplay = Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
-  const isSsh =
-    Boolean(process.env.SSH_CLIENT) ||
-    Boolean(process.env.SSH_TTY) ||
-    Boolean(process.env.SSH_CONNECTION);
+  const env = process.env;
+  const hasDisplay = Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+  const isSsh = Boolean(env.SSH_CLIENT) || Boolean(env.SSH_TTY) || Boolean(env.SSH_CONNECTION);
 
-  if (isSsh && !hasDisplay && platform !== "win32") {
-    return { argv: null, reason: "ssh-no-display" };
+  if (isSsh && !hasDisplay && platform !== "win32" && platform !== "darwin") {
+    return null;
   }
 
   if (platform === "win32") {
-    return {
-      argv: ["cmd", "/c", "start", ""],
-      command: "cmd",
-      quoteUrl: true,
-    };
+    const rundll32 = getWindowsSystem32ExePath("rundll32.exe");
+    return [rundll32, "url.dll,FileProtocolHandler"];
   }
 
-  if (platform === "darwin") {
-    const hasOpen = await detectBinary("open");
-    return hasOpen ? { argv: ["open"], command: "open" } : { argv: null, reason: "missing-open" };
+  if (platform !== "darwin" && platform !== "linux") {
+    return null;
   }
 
   if (platform === "linux") {
     const wsl = await isWSL();
     if (!hasDisplay && !wsl) {
-      return { argv: null, reason: "no-display" };
+      return null;
     }
     if (wsl) {
       const hasWslview = await detectBinary("wslview");
       if (hasWslview) {
-        return { argv: ["wslview"], command: "wslview" };
+        return ["wslview"];
       }
       if (!hasDisplay) {
-        return { argv: null, reason: "wsl-no-wslview" };
+        return null;
       }
     }
-    const hasXdgOpen = await detectBinary("xdg-open");
-    return hasXdgOpen
-      ? { argv: ["xdg-open"], command: "xdg-open" }
-      : { argv: null, reason: "missing-xdg-open" };
   }
-
-  return { argv: null, reason: "unsupported-platform" };
+  const command = platform === "darwin" ? "open" : "xdg-open";
+  return (await detectBinary(command)) ? [command] : null;
 }
 
-export async function detectBrowserOpenSupport(): Promise<BrowserOpenSupport> {
-  const resolved = await resolveBrowserOpenCommand();
-  if (!resolved.argv) {
-    return { ok: false, reason: resolved.reason };
-  }
-  return { ok: true, command: resolved.command };
+export async function detectBrowserOpenSupport(): Promise<{ ok: boolean }> {
+  return { ok: Boolean(await resolveBrowserOpenCommand()) };
 }
 
 export async function openUrl(url: string): Promise<boolean> {
-  if (shouldSkipBrowserOpenInTests()) {
+  if (process.env.VITEST || process.env.NODE_ENV === "test") {
     return false;
   }
-  const resolved = await resolveBrowserOpenCommand();
-  if (!resolved.argv) {
+  const parsed = URL.parse(url);
+  if (parsed?.protocol !== "http:" && parsed?.protocol !== "https:") {
     return false;
   }
-  const quoteUrl = resolved.quoteUrl === true;
-  const command = [...resolved.argv];
-  if (quoteUrl) {
-    if (command.at(-1) === "") {
-      command[command.length - 1] = '""';
-    }
-    command.push(`"${url}"`);
-  } else {
-    command.push(url);
-  }
-  try {
-    await runCommandWithTimeout(command, {
-      timeoutMs: 5_000,
-      windowsVerbatimArguments: quoteUrl,
-    });
-    return true;
-  } catch {
-    return false;
-  }
+  const normalizedUrl = parsed.toString();
+  return await openBrowserPath(normalizedUrl);
 }
 
-export async function openUrlInBackground(url: string): Promise<boolean> {
-  if (shouldSkipBrowserOpenInTests()) {
+export async function openLocalFile(
+  filePath: string,
+  options?: BrowserOpenOptions,
+): Promise<boolean> {
+  if (process.env.VITEST || process.env.NODE_ENV === "test") {
     return false;
   }
-  if (process.platform !== "darwin") {
+  const windows = process.platform === "win32";
+  const platformPath = windows ? path.win32 : path.posix;
+  if (!platformPath.isAbsolute(filePath)) {
     return false;
   }
-  const resolved = await resolveBrowserOpenCommand();
-  if (!resolved.argv || resolved.command !== "open") {
+  const normalizedPath = pathToFileURL(platformPath.resolve(filePath), { windows }).toString();
+  return await openBrowserPath(normalizedPath, options);
+}
+
+async function openBrowserPath(
+  normalizedPath: string,
+  options?: BrowserOpenOptions,
+): Promise<boolean> {
+  const argv = options?.browserCommand ?? (await resolveBrowserOpenCommand());
+  if (!argv) {
     return false;
   }
+  const command = [...argv, normalizedPath];
   try {
-    await runCommandWithTimeout(["open", "-g", url], { timeoutMs: 5_000 });
-    return true;
+    if (options?.browserCommand && process.platform !== "darwin") {
+      const child = await spawnAndWait({
+        argv: command,
+        options: { detached: true, stdio: "ignore", windowsHide: false },
+      });
+      child.unref();
+      return true;
+    }
+    const result = await runCommandWithTimeout(command, { timeoutMs: 5_000 });
+    return result.code === 0 && result.termination === "exit";
   } catch {
     return false;
   }

@@ -1,20 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  TOOL_DISPLAY_CONFIG,
-  serializeToolDisplayConfig,
-} from "../src/agents/tool-display-config.js";
+import { TOOL_DISPLAY_CONFIG } from "../src/agents/tool-display-detail-config.js";
+import { isTestOnlyPath } from "./lib/changed-path-facts.mjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(__dirname, "..");
+type ToolDisplayConfig = typeof TOOL_DISPLAY_CONFIG;
+
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(scriptDir, "..");
 const outputPath = path.join(
   repoRoot,
   "apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json",
 );
 const toolSources = [
   path.join(repoRoot, "src/agents/apply-patch.ts"),
-  path.join(repoRoot, "src/agents/bash-tools.exec.ts"),
+  path.join(repoRoot, "src/agents/bash-tools.exec-run.ts"),
   path.join(repoRoot, "src/agents/bash-tools.process.ts"),
   path.join(repoRoot, "src/auto-reply/reply/acp-projector.ts"),
 ];
@@ -68,7 +68,7 @@ function ensureCoreToolCoverage() {
     collectToolNamesFromFile(sourcePath, toolNames);
   }
   for (const entry of fs.readdirSync(path.join(repoRoot, "src/agents/tools"))) {
-    if (!entry.endsWith(".ts") || entry.endsWith(".test.ts")) {
+    if (!entry.endsWith(".ts") || isTestOnlyPath(entry)) {
       continue;
     }
     collectToolNamesFromFile(path.join(repoRoot, "src/agents/tools", entry), toolNames);
@@ -90,4 +90,35 @@ function collectToolNamesFromFile(sourcePath: string, names: Set<string>) {
       names.add(name);
     }
   }
+}
+
+function serializeToolDisplayConfig(config: ToolDisplayConfig = TOOL_DISPLAY_CONFIG): string {
+  const clientSpec = ({ progress: _progress, actions, ...spec }: ToolDisplayConfig["fallback"]) =>
+    actions
+      ? {
+          ...spec,
+          actions: Object.fromEntries(
+            Object.entries(actions).map(([name, { progress: _actionProgress, ...action }]) => [
+              name,
+              action,
+            ]),
+          ),
+        }
+      : spec;
+  const tools = Object.entries(config.tools).map(
+    ([name, spec]) => [name, clientSpec(spec)] as const,
+  );
+  return [
+    "{",
+    `  "version": ${JSON.stringify(config.version)},`,
+    `  "fallback": ${JSON.stringify(clientSpec(config.fallback))},`,
+    '  "tools": {',
+    ...tools.map(
+      ([name, spec], index) =>
+        `    ${JSON.stringify(name)}: ${JSON.stringify(spec)}${index === tools.length - 1 ? "" : ","}`,
+    ),
+    "  }",
+    "}",
+    "",
+  ].join("\n");
 }

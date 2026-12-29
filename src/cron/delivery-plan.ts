@@ -1,103 +1,73 @@
-import type { CronFailureDestinationConfig } from "../config/types.cron.js";
 import {
-  normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
   normalizeOptionalThreadValue,
-} from "../shared/string-coerce.js";
-import type { CronDelivery, CronDeliveryMode, CronJob, CronMessageChannel } from "./types.js";
+} from "@openclaw/normalization-core/string-coerce";
+import type { CronFailureDestinationConfig } from "../config/types.cron.js";
+import { resolveTargetPrefixedChannel } from "../infra/outbound/channel-target-prefix.js";
+import { normalizeMessageChannel } from "../utils/message-channel-core.js";
+import {
+  cronDeliveryUsesDefaultDestination,
+  resolveCronDeliveryFields,
+  type CronDeliveryDefaultsScope,
+} from "./delivery-defaults.js";
+import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";
+import { hasCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
+import type { CronDelivery, CronDeliveryPlan, CronJob, CronMessageChannel } from "./types.js";
 
-export type CronDeliveryPlan = {
-  mode: CronDeliveryMode;
+export type { CronDeliveryPlan } from "./types.js";
+
+function resolveAnnounceChannel(params: {
   channel?: CronMessageChannel;
   to?: string;
-  threadId?: string | number;
-  /** Explicit channel account id from the delivery config, if set. */
-  accountId?: string;
-  source: "delivery";
-  requested: boolean;
-};
-
-function normalizeChannel(value: unknown): CronMessageChannel | undefined {
-  const trimmed = normalizeOptionalLowercaseString(value);
-  if (!trimmed) {
-    return undefined;
+}): CronMessageChannel {
+  if (params.channel && params.channel !== "last") {
+    return params.channel;
   }
-  return trimmed as CronMessageChannel;
+  return resolveTargetPrefixedChannel(params.to) ?? params.channel ?? "last";
 }
 
-export function resolveCronDeliveryPlan(job: CronJob): CronDeliveryPlan {
-  const delivery = job.delivery;
-  const hasDelivery = delivery && typeof delivery === "object";
-  const rawMode = hasDelivery ? (delivery as { mode?: unknown }).mode : undefined;
-  const normalizedMode =
-    typeof rawMode === "string" ? normalizeLowercaseStringOrEmpty(rawMode) : rawMode;
-  const mode =
-    normalizedMode === "announce"
-      ? "announce"
-      : normalizedMode === "webhook"
-        ? "webhook"
-        : normalizedMode === "none"
-          ? "none"
-          : normalizedMode === "deliver"
-            ? "announce"
-            : undefined;
-
-  const deliveryChannel = normalizeChannel(
-    (delivery as { channel?: unknown } | undefined)?.channel,
-  );
-  const deliveryTo = normalizeOptionalString((delivery as { to?: unknown } | undefined)?.to);
-  const deliveryThreadId = normalizeOptionalThreadValue(
-    (delivery as { threadId?: unknown } | undefined)?.threadId,
-  );
-  const channel = deliveryChannel ?? "last";
-  const to = deliveryTo;
-  const deliveryAccountId = normalizeOptionalString(
-    (delivery as { accountId?: unknown } | undefined)?.accountId,
-  );
-  if (hasDelivery) {
-    const resolvedMode = mode ?? "announce";
-    return {
-      mode: resolvedMode,
-      channel: resolvedMode === "announce" ? channel : undefined,
-      to,
-      threadId: resolvedMode === "announce" ? deliveryThreadId : undefined,
-      accountId: deliveryAccountId,
-      source: "delivery",
-      requested: resolvedMode === "announce",
-    };
+export function resolveCronPlanChannel<T extends CronDeliveryPlan>(plan: T) {
+  if (plan.mode === "announce") {
+    return { ...plan, channel: resolveAnnounceChannel(plan) };
   }
-
-  const isIsolatedAgentTurn =
-    job.payload.kind === "agentTurn" &&
-    (job.sessionTarget === "isolated" ||
-      job.sessionTarget === "current" ||
-      job.sessionTarget.startsWith("session:"));
-  const resolvedMode = isIsolatedAgentTurn ? "announce" : "none";
-
-  return {
-    mode: resolvedMode,
-    channel: resolvedMode === "announce" ? "last" : undefined,
-    to: undefined,
-    threadId: undefined,
-    source: "delivery",
-    requested: resolvedMode === "announce",
-  };
+  return plan;
 }
 
-export type CronFailureDeliveryPlan = {
+export function resolveCronDeliveryPlan(
+  job: Pick<CronJob, "delivery"> & Partial<Pick<CronJob, "payload" | "sessionTarget">>,
+  defaults?: CronDeliveryDefaultsScope,
+): CronDeliveryPlan {
+  return resolveCronPlanChannel(resolveCronDeliveryFields(job, defaults));
+}
+
+export function resolveCronDeliveryAccountRoute(job: Pick<CronJob, "delivery">) {
+  if (!hasCanonicalCronDeliveryMode(job.delivery)) {
+    return null;
+  }
+  const plan = resolveCronDeliveryPlan(job);
+  return { channel: plan.mode === "none" ? resolveAnnounceChannel(plan) : plan.channel };
+}
+
+export function usesLastCronChannel(job: Pick<CronJob, "delivery">) {
+  return resolveCronDeliveryAccountRoute(job)?.channel === "last";
+}
+
+export function withKnownLastChannel<T extends Pick<CronJob, "delivery">>(
+  job: T,
+  next: Pick<CronJob, "delivery">,
+  channel: string | undefined,
+): T {
+  return channel && job.delivery && usesLastCronChannel(job) && !usesLastCronChannel(next)
+    ? { ...job, delivery: { ...job.delivery, channel } }
+    : job;
+}
+
+type CronFailureDeliveryPlan = CronFailureDestinationInput & {
   mode: "announce" | "webhook";
-  channel?: CronMessageChannel;
-  to?: string;
-  accountId?: string;
 };
 
-export type CronFailureDestinationInput = {
-  channel?: CronMessageChannel;
-  to?: string;
-  accountId?: string;
-  mode?: "announce" | "webhook";
-};
+type CronFailureDestinationInput = NonNullable<CronDelivery["failureDestination"]>;
 
 function normalizeFailureMode(value: unknown): "announce" | "webhook" | undefined {
   const trimmed = normalizeOptionalLowercaseString(value);
@@ -108,100 +78,132 @@ function normalizeFailureMode(value: unknown): "announce" | "webhook" | undefine
 }
 
 export function resolveFailureDestination(
-  job: CronJob,
+  job: Pick<CronJob, "delivery">,
   globalConfig?: CronFailureDestinationConfig,
+  jobAlertRoute?: CronFailureDestinationInput,
 ): CronFailureDeliveryPlan | null {
   const delivery = job.delivery;
-  const jobFailureDest = delivery?.failureDestination as CronFailureDestinationInput | undefined;
-  const hasJobFailureDest = jobFailureDest && typeof jobFailureDest === "object";
+  const jobFailureDest = delivery?.failureDestination;
 
   let channel: CronMessageChannel | undefined;
   let to: string | undefined;
   let accountId: string | undefined;
   let mode: "announce" | "webhook" | undefined;
+  let threadId: string | number | undefined;
 
   if (globalConfig) {
-    channel = normalizeChannel(globalConfig.channel);
+    channel = normalizeMessageChannel(globalConfig.channel);
     to = normalizeOptionalString(globalConfig.to);
+    threadId = normalizeOptionalThreadValue(globalConfig.threadId);
     accountId = normalizeOptionalString(globalConfig.accountId);
     mode = normalizeFailureMode(globalConfig.mode);
   }
 
-  if (hasJobFailureDest) {
-    const jobChannel = normalizeChannel(jobFailureDest.channel);
-    const jobTo = normalizeOptionalString(jobFailureDest.to);
-    const jobAccountId = normalizeOptionalString(jobFailureDest.accountId);
-    const jobMode = normalizeFailureMode(jobFailureDest.mode);
-    const hasJobChannelField = "channel" in jobFailureDest;
-    const hasJobToField = "to" in jobFailureDest;
-    const hasJobAccountIdField = "accountId" in jobFailureDest;
+  for (const routeOverride of [jobFailureDest, jobAlertRoute]) {
+    if (!routeOverride || typeof routeOverride !== "object") {
+      continue;
+    }
+    const overrideTo = normalizeOptionalString(routeOverride.to);
+    const explicitOverrideChannel = normalizeMessageChannel(routeOverride.channel);
+    const overrideChannel =
+      explicitOverrideChannel ??
+      (overrideTo ? resolveTargetPrefixedChannel(overrideTo) : undefined);
+    const overrideAccountId = normalizeOptionalString(routeOverride.accountId);
+    const overrideMode = normalizeFailureMode(routeOverride.mode);
+    const hasChannelField = Object.hasOwn(routeOverride, "channel");
+    const hasToField = Object.hasOwn(routeOverride, "to");
+    const hasAccountIdField = Object.hasOwn(routeOverride, "accountId");
+    const hasModeField = Object.hasOwn(routeOverride, "mode");
+    const hasThreadField = Object.hasOwn(routeOverride, "threadId");
+    const recipientChanged =
+      (hasAccountIdField && overrideAccountId !== accountId) ||
+      (hasToField && overrideTo !== to) ||
+      (overrideChannel !== undefined &&
+        overrideChannel !== resolveAnnounceChannel({ channel, to }));
+    if (hasThreadField) {
+      threadId = normalizeOptionalThreadValue(routeOverride.threadId);
+    } else if (recipientChanged) {
+      threadId = undefined;
+    }
 
-    const jobToExplicitValue = hasJobToField && jobTo !== undefined;
+    const hasExplicitTo = hasToField && overrideTo !== undefined;
+    const globalChannel = resolveAnnounceChannel({ channel, to });
 
-    if (hasJobChannelField) {
-      channel = jobChannel;
-    }
-    if (hasJobToField) {
-      to = jobTo;
-    }
-    if (hasJobAccountIdField) {
-      accountId = jobAccountId;
-    }
-    if (jobMode !== undefined) {
-      const globalMode = globalConfig?.mode ?? "announce";
-      if (!jobToExplicitValue && globalMode !== jobMode) {
-        to = undefined;
+    if (hasChannelField || (overrideChannel && overrideTo)) {
+      channel = overrideChannel;
+      if (overrideChannel && overrideChannel !== globalChannel) {
+        if (!hasToField) {
+          to = undefined;
+        }
+        if (!hasAccountIdField) {
+          accountId = undefined;
+        }
       }
-      mode = jobMode;
+    }
+    if (hasToField) {
+      to = overrideTo;
+    }
+    if (hasAccountIdField) {
+      accountId = overrideAccountId;
+    }
+    const overrideImpliesAnnounce = !hasModeField && overrideChannel !== undefined;
+    if (hasModeField || overrideImpliesAnnounce) {
+      const effectiveOverrideMode = overrideImpliesAnnounce ? "announce" : overrideMode;
+      const globalMode = mode ?? "announce";
+      const resolvedOverrideMode = effectiveOverrideMode ?? "announce";
+      if (globalMode !== resolvedOverrideMode) {
+        if (!hasThreadField) {
+          threadId = undefined;
+        }
+        if (!hasChannelField) {
+          channel = undefined;
+        }
+        if (!hasExplicitTo) {
+          to = undefined;
+        }
+        if (!hasAccountIdField) {
+          accountId = undefined;
+        }
+      }
+      mode = effectiveOverrideMode;
     }
   }
 
-  if (!channel && !to && !accountId && !mode) {
+  const jobAlertOnlySelectsMode =
+    jobAlertRoute?.mode !== undefined &&
+    jobAlertRoute.channel === undefined &&
+    jobAlertRoute.to === undefined &&
+    jobAlertRoute.accountId === undefined &&
+    jobAlertRoute.threadId === undefined;
+  if (
+    !channel &&
+    !to &&
+    !accountId &&
+    threadId === undefined &&
+    (!mode || jobAlertOnlySelectsMode)
+  ) {
     return null;
   }
 
-  const resolvedMode = mode ?? "announce";
-  if (resolvedMode === "webhook" && !to) {
+  if (mode === "webhook") {
+    return to ? { mode, channel: undefined, to, accountId } : null;
+  }
+
+  // When both routes use defaults, inherit the full primary route, including its topic.
+  if (
+    delivery?.mode === "announce" &&
+    !hasExplicitCronDeliveryTarget({ channel, to, accountId, threadId }) &&
+    cronDeliveryUsesDefaultDestination(job, delivery.mode)
+  ) {
     return null;
   }
 
-  const result: CronFailureDeliveryPlan = {
-    mode: resolvedMode,
-    channel: resolvedMode === "announce" ? (channel ?? "last") : undefined,
+  // resolveFailureAlert compares chats after inheriting the primary account and thread.
+  return {
+    mode: "announce",
+    channel: channel || to ? resolveAnnounceChannel({ channel, to }) : undefined,
+    ...(threadId !== undefined ? { threadId } : {}),
     to,
     accountId,
   };
-
-  if (delivery && isSameDeliveryTarget(delivery, result)) {
-    return null;
-  }
-
-  return result;
-}
-
-function isSameDeliveryTarget(
-  delivery: CronDelivery,
-  failurePlan: CronFailureDeliveryPlan,
-): boolean {
-  const primaryMode = delivery.mode ?? "announce";
-  if (primaryMode === "none") {
-    return false;
-  }
-
-  const primaryChannel = delivery.channel;
-  const primaryTo = delivery.to;
-  const primaryAccountId = delivery.accountId;
-
-  if (failurePlan.mode === "webhook") {
-    return primaryMode === "webhook" && primaryTo === failurePlan.to;
-  }
-
-  const primaryChannelNormalized = primaryChannel ?? "last";
-  const failureChannelNormalized = failurePlan.channel ?? "last";
-
-  return (
-    failureChannelNormalized === primaryChannelNormalized &&
-    failurePlan.to === primaryTo &&
-    failurePlan.accountId === primaryAccountId
-  );
 }

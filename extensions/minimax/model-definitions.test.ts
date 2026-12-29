@@ -1,95 +1,55 @@
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import {
+  applyMinimaxRequestPricing,
   buildMinimaxApiModelDefinition,
-  buildMinimaxModelDefinition,
-  DEFAULT_MINIMAX_CONTEXT_WINDOW,
-  DEFAULT_MINIMAX_MAX_TOKENS,
-  MINIMAX_API_COST,
-  MINIMAX_API_HIGHSPEED_COST,
-  MINIMAX_HOSTED_MODEL_ID,
-  MINIMAX_M25_API_COST,
-  MINIMAX_M25_API_HIGHSPEED_COST,
+  MINIMAX_API_BASE_URL,
+  MINIMAX_CN_API_BASE_URL,
 } from "./model-definitions.js";
 
-describe("minimax model definitions", () => {
-  it("uses M2.7 as default hosted model", () => {
-    expect(MINIMAX_HOSTED_MODEL_ID).toBe("MiniMax-M2.7");
+const id = "MiniMax-M4";
+const all = ["input", "output", "cacheRead", "cacheWrite"];
+const direct = { provider: "minimax", id, baseUrl: MINIMAX_API_BASE_URL };
+const prepare = (model = direct, apiKey = "sk-api-fixture", authMode = "api-key") =>
+  applyMinimaxRequestPricing({
+    provider: model.provider,
+    modelId: model.id,
+    model,
+    capability: "chat",
+    env: {},
+    apiKey,
+    authMode,
   });
 
-  it("uses the higher upstream MiniMax context and token defaults", () => {
-    expect(DEFAULT_MINIMAX_CONTEXT_WINDOW).toBe(204800);
-    expect(DEFAULT_MINIMAX_MAX_TOKENS).toBe(131072);
-    expect(MINIMAX_API_COST).toEqual({
-      input: 0.3,
-      output: 1.2,
-      cacheRead: 0.06,
-      cacheWrite: 0.375,
+it("quotes only measured M4 buckets on the international pay-as-you-go route", () => {
+  expect(buildMinimaxApiModelDefinition(id).cost.unpriced).toEqual(all);
+  expect(buildMinimaxApiModelDefinition("MiniMax-M4-Unlisted").cost.unpriced).toEqual(all);
+  for (const baseUrl of [MINIMAX_API_BASE_URL, "https://api.minimax.io/v1/"]) {
+    expect(prepare({ ...direct, baseUrl })).toEqual({
+      apiKey: "sk-api-fixture",
+      exchanged: false,
+      fallbackPricing: {
+        provider: "minimax",
+        modelId: id,
+        baseUrl,
+        rates: { input: 0.8, output: 3.1, cacheRead: 0.05 },
+      },
     });
-  });
-
-  it("builds catalog model with name and reasoning from catalog for M2.7", () => {
-    const model = buildMinimaxModelDefinition({
-      id: "MiniMax-M2.7",
-      cost: MINIMAX_API_COST,
-      contextWindow: DEFAULT_MINIMAX_CONTEXT_WINDOW,
-      maxTokens: DEFAULT_MINIMAX_MAX_TOKENS,
-    });
-    expect(model).toMatchObject({
-      id: "MiniMax-M2.7",
-      name: "MiniMax M2.7",
-      reasoning: true,
-      input: ["text", "image"], // M2.7 supports images
-    });
-  });
-
-  it("builds non-catalog model with generated name and default reasoning", () => {
-    const model = buildMinimaxModelDefinition({
-      id: "MiniMax-M2.5",
-      cost: MINIMAX_API_COST,
-      contextWindow: DEFAULT_MINIMAX_CONTEXT_WINDOW,
-      maxTokens: DEFAULT_MINIMAX_MAX_TOKENS,
-    });
-    expect(model).toMatchObject({
-      id: "MiniMax-M2.5",
-      name: "MiniMax MiniMax-M2.5",
-      reasoning: false,
-      input: ["text"], // M2.5 is not image-capable
-    });
-  });
-
-  it("builds API model definition with standard cost for M2.7", () => {
-    const model = buildMinimaxApiModelDefinition("MiniMax-M2.7");
-    expect(model.cost).toEqual(MINIMAX_API_COST);
-    expect(model.contextWindow).toBe(DEFAULT_MINIMAX_CONTEXT_WINDOW);
-    expect(model.maxTokens).toBe(DEFAULT_MINIMAX_MAX_TOKENS);
-    expect(model.input).toEqual(["text", "image"]);
-  });
-
-  it("falls back to generated name for unknown model id", () => {
-    const model = buildMinimaxApiModelDefinition("MiniMax-Future");
-    expect(model.name).toBe("MiniMax MiniMax-Future");
-    expect(model.reasoning).toBe(false);
-  });
-
-  it("M2.7 model includes image input", () => {
-    const model = buildMinimaxApiModelDefinition("MiniMax-M2.7");
-    expect(model.input).toEqual(["text", "image"]);
-  });
-
-  it("M2.7-highspeed model includes image input", () => {
-    const model = buildMinimaxApiModelDefinition("MiniMax-M2.7-highspeed");
-    expect(model.input).toEqual(["text", "image"]);
-    expect(model.cost).toEqual(MINIMAX_API_HIGHSPEED_COST);
-  });
-
-  it("M2.5 model remains text-only", () => {
-    const model = buildMinimaxApiModelDefinition("MiniMax-M2.5");
-    expect(model.input).toEqual(["text"]);
-    expect(model.cost).toEqual(MINIMAX_M25_API_COST);
-  });
-
-  it("M2.5-highspeed keeps the M2.5 cache-read pricing", () => {
-    const model = buildMinimaxApiModelDefinition("MiniMax-M2.5-highspeed");
-    expect(model.cost).toEqual(MINIMAX_M25_API_HIGHSPEED_COST);
-  });
+  }
+  for (const model of [
+    { ...direct, baseUrl: MINIMAX_CN_API_BASE_URL },
+    { ...direct, baseUrl: "https://api.minimax.io.proxy.example/v1" },
+    { ...direct, baseUrl: "https://api.minimax.io/another-service" },
+    { ...direct, provider: "minimax-portal" },
+    { ...direct, id: "MiniMax-M4-Unlisted" },
+  ]) {
+    expect(prepare(model)).toBeUndefined();
+  }
+  for (const [apiKey, mode] of [
+    ["sk-cp-fixture", "api-key"],
+    ["unknown", "api-key"],
+    ["sk-api-fixture", "oauth"],
+    ["sk-api-fixture", "none"],
+  ]) {
+    expect(prepare(direct, apiKey, mode)).toBeUndefined();
+  }
 });

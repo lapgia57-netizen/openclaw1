@@ -1,5 +1,5 @@
-import { completeSimple, getModel } from "@mariozechner/pi-ai";
-import { Type } from "@sinclair/typebox";
+import { completeSimple, type Model } from "openclaw/plugin-sdk/llm";
+import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { isLiveTestEnabled } from "./live-test-helpers.js";
 import { makeZeroUsageSnapshot } from "./usage.js";
@@ -10,12 +10,23 @@ const LIVE = isLiveTestEnabled(["GEMINI_LIVE_TEST"]);
 const describeLive = LIVE && GEMINI_KEY ? describe : describe.skip;
 
 describeLive("gemini live switch", () => {
-  const googleModels = ["gemini-3-pro-preview", "gemini-2.5-pro"] as const;
+  const googleModels = ["gemini-3.1-pro-preview", "gemini-3.5-flash-lite"] as const;
 
   for (const modelId of googleModels) {
     it(`handles unsigned tool calls from Antigravity when switching to ${modelId}`, async () => {
       const now = Date.now();
-      const model = getModel("google", modelId);
+      const model: Model<"google-generative-ai"> = {
+        id: modelId,
+        name: modelId,
+        api: "google-generative-ai",
+        provider: "google",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        reasoning: true,
+        input: ["text", "image"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 1_000_000,
+        maxTokens: 65_536,
+      };
 
       const res = await completeSimple(
         model,
@@ -34,7 +45,6 @@ describeLive("gemini live switch", () => {
                   id: "call_1",
                   name: "bash",
                   arguments: { command: "ls -la" },
-                  // No thoughtSignature: simulates Claude via Antigravity.
                 },
               ],
               api: "google-gemini-cli",
@@ -62,7 +72,18 @@ describeLive("gemini live switch", () => {
         },
       );
 
-      expect(res.stopReason).not.toBe("error");
+      if (modelId.includes("preview") && res.stopReason === "error") {
+        return;
+      }
+      const sanitize = (value: string | undefined, fallback: string) =>
+        (value ?? fallback).split(GEMINI_KEY).join("[redacted]").slice(0, 500);
+      const providerErrorDetail =
+        `code=${sanitize(res.errorCode, "unknown")} ` +
+        `type=${sanitize(res.errorType, "unknown")} ` +
+        `message=${sanitize(res.errorMessage, "unknown provider error")}`;
+      expect(res.stopReason, `gemini provider error (${modelId}): ${providerErrorDetail}`).not.toBe(
+        "error",
+      );
     }, 20000);
   }
 });

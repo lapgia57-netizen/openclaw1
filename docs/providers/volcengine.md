@@ -1,94 +1,108 @@
 ---
+summary: "Volcano Engine setup (Doubao models, coding endpoints, and Seed Speech TTS)"
 title: "Volcengine (Doubao)"
-summary: "Volcano Engine setup (Doubao models, general + coding endpoints)"
 read_when:
   - You want to use Volcano Engine or Doubao models with OpenClaw
   - You need the Volcengine API key setup
+  - You want to use Volcengine Speech text-to-speech
 ---
 
-# Volcengine (Doubao)
+The official Volcengine plugin gives access to Doubao and third-party models on
+Volcano Engine, with separate endpoints for general and coding work. It also
+provides text-to-speech. Follow
+[OpenAI-compatible providers](/providers/openai-compatible) for install, auth,
+and config; Volcengine-specific values are below.
 
-The Volcengine provider gives access to Doubao models and third-party models
-hosted on Volcano Engine, with separate endpoints for general and coding
-workloads.
+| Property        | Value                                                                                            |
+| --------------- | ------------------------------------------------------------------------------------------------ |
+| Provider ids    | `volcengine` (general + TTS), `volcengine-plan` (coding)                                         |
+| Package         | `@openclaw/volcengine-provider`                                                                  |
+| Model auth      | `VOLCANO_ENGINE_API_KEY`                                                                         |
+| TTS auth        | `VOLCENGINE_TTS_API_KEY` or `BYTEPLUS_SEED_SPEECH_API_KEY`                                       |
+| Onboarding flag | `--auth-choice volcengine-api-key`                                                               |
+| Direct CLI flag | `--volcengine-api-key <key>`                                                                     |
+| API             | OpenAI-compatible (`openai-completions`) models, BytePlus Seed Speech TTS                        |
+| Base URLs       | `ark.cn-beijing.volces.com/api/v3` (general), `ark.cn-beijing.volces.com/api/coding/v3` (coding) |
+| Default model   | `volcengine-plan/ark-code-latest`                                                                |
 
-- Providers: `volcengine` (general) + `volcengine-plan` (coding)
-- Auth: `VOLCANO_ENGINE_API_KEY`
-- API: OpenAI-compatible
+One API key configures both providers. Onboarding sets
+`volcengine-plan/ark-code-latest` as the default model.
 
-## Quick start
+## Built-in catalog
 
-1. Set the API key:
+| Model ref                                 | Name                  | Input              | Context   |
+| ----------------------------------------- | --------------------- | ------------------ | --------- |
+| `volcengine/doubao-seed-evolving`         | Doubao Seed Evolving  | text, image, video | 1,024,000 |
+| `volcengine/doubao-seed-2-1-pro-260628`   | Doubao Seed 2.1 Pro   | text, image, video | 256,000   |
+| `volcengine/doubao-seed-2-1-turbo-260628` | Doubao Seed 2.1 Turbo | text, image, video | 256,000   |
+| `volcengine/glm-5-2-260617`               | GLM 5.2               | text               | 1,024,000 |
+| `volcengine/deepseek-v4-pro-260425`       | DeepSeek V4 Pro       | text               | 1,024,000 |
+| `volcengine/deepseek-v4-flash-260425`     | DeepSeek V4 Flash     | text               | 1,024,000 |
+| `volcengine-plan/ark-code-latest`         | Ark Coding Plan       | text               | 256,000   |
+| `volcengine-plan/doubao-seed-2.1-turbo`   | Doubao Seed 2.1 Turbo | text, image, video | 256,000   |
+| `volcengine-plan/glm-5.2`                 | GLM 5.2               | text               | 1,024,000 |
+| `volcengine-plan/deepseek-v4-pro`         | DeepSeek V4 Pro       | text               | 1,024,000 |
+| `volcengine-plan/deepseek-v4-flash`       | DeepSeek V4 Flash     | text               | 1,024,000 |
+
+The catalog is static; OpenClaw does not discover other models.
+
+## Text-to-speech
+
+Volcengine TTS uses the BytePlus Seed Speech HTTP API
+(`voice.ap-southeast-1.bytepluses.com`) and needs its own key. In the BytePlus
+console, open Seed Speech > Settings > API Keys, copy the API key, then set:
 
 ```bash
-openclaw onboard --auth-choice volcengine-api-key
+export VOLCENGINE_TTS_API_KEY="<seed-speech-api-key>"
+export VOLCENGINE_TTS_RESOURCE_ID="seed-tts-1.0"
 ```
 
-2. Set a default model:
+<Warning>
+`VOLCANO_ENGINE_API_KEY` is for the ModelArk/Doubao model endpoints and is not
+a Seed Speech API key. TTS needs a Seed Speech API key from the BytePlus Speech
+Console, or a legacy Speech Console AppID/token pair.
+</Warning>
 
 ```json5
 {
-  agents: {
-    defaults: {
-      model: { primary: "volcengine-plan/ark-code-latest" },
+  tts: {
+    auto: "always",
+    provider: "volcengine",
+    providers: {
+      volcengine: {
+        apiKey: "${VOLCENGINE_TTS_API_KEY}",
+        voice: "en_female_anna_mars_bigtts",
+        speedRatio: 1.0,
+      },
     },
   },
 }
 ```
 
-## Non-interactive example
+| Field under `tts.providers.volcengine` | Environment variable                                     | Notes                                                                         |
+| -------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `apiKey`                               | `VOLCENGINE_TTS_API_KEY`, `BYTEPLUS_SEED_SPEECH_API_KEY` | Seed Speech API key                                                           |
+| `voice`                                | `VOLCENGINE_TTS_VOICE`                                   |                                                                               |
+| `speedRatio`                           |                                                          | 0.2-3.0                                                                       |
+| `emotion`                              |                                                          | Also `!emotion=<value>` inline, when voice-setting overrides are allowed      |
+| `resourceId`                           | `VOLCENGINE_TTS_RESOURCE_ID`                             | Default `seed-tts-1.0`. Use `seed-tts-2.0` if your project has TTS 2.0 access |
+| `appKey`                               | `VOLCENGINE_TTS_APP_KEY`                                 |                                                                               |
+| `baseUrl`                              | `VOLCENGINE_TTS_BASE_URL`                                |                                                                               |
+| `cluster`                              | `VOLCENGINE_TTS_CLUSTER`                                 | Legacy AppID/token auth                                                       |
+
+A config field takes precedence over its environment variable.
+
+`bytedance` and `doubao` also work as provider names. Voice notes use `ogg_opus`;
+other audio attachments use `mp3`.
+
+Legacy AppID/token auth works for older Speech Console
+applications. Set `appId` and `token` under `tts.providers.volcengine`, or:
 
 ```bash
-openclaw onboard --non-interactive \
-  --mode local \
-  --auth-choice volcengine-api-key \
-  --volcengine-api-key "$VOLCANO_ENGINE_API_KEY"
+export VOLCENGINE_TTS_APPID="speech_app_id"
+export VOLCENGINE_TTS_TOKEN="speech_access_token"
+export VOLCENGINE_TTS_CLUSTER="volcano_tts"
 ```
 
-## Providers and endpoints
-
-| Provider          | Endpoint                                  | Use case       |
-| ----------------- | ----------------------------------------- | -------------- |
-| `volcengine`      | `ark.cn-beijing.volces.com/api/v3`        | General models |
-| `volcengine-plan` | `ark.cn-beijing.volces.com/api/coding/v3` | Coding models  |
-
-Both providers are configured from a single API key. Setup registers both
-automatically.
-
-## Available models
-
-General provider (`volcengine`):
-
-| Model ref                                    | Name                            | Input       | Context |
-| -------------------------------------------- | ------------------------------- | ----------- | ------- |
-| `volcengine/doubao-seed-1-8-251228`          | Doubao Seed 1.8                 | text, image | 256,000 |
-| `volcengine/doubao-seed-code-preview-251028` | doubao-seed-code-preview-251028 | text, image | 256,000 |
-| `volcengine/kimi-k2-5-260127`                | Kimi K2.5                       | text, image | 256,000 |
-| `volcengine/glm-4-7-251222`                  | GLM 4.7                         | text, image | 200,000 |
-| `volcengine/deepseek-v3-2-251201`            | DeepSeek V3.2                   | text, image | 128,000 |
-
-Coding provider (`volcengine-plan`):
-
-| Model ref                                         | Name                     | Input | Context |
-| ------------------------------------------------- | ------------------------ | ----- | ------- |
-| `volcengine-plan/ark-code-latest`                 | Ark Coding Plan          | text  | 256,000 |
-| `volcengine-plan/doubao-seed-code`                | Doubao Seed Code         | text  | 256,000 |
-| `volcengine-plan/glm-4.7`                         | GLM 4.7 Coding           | text  | 200,000 |
-| `volcengine-plan/kimi-k2-thinking`                | Kimi K2 Thinking         | text  | 256,000 |
-| `volcengine-plan/kimi-k2.5`                       | Kimi K2.5 Coding         | text  | 256,000 |
-| `volcengine-plan/doubao-seed-code-preview-251028` | Doubao Seed Code Preview | text  | 256,000 |
-
-`openclaw onboard --auth-choice volcengine-api-key` currently sets
-`volcengine-plan/ark-code-latest` as the default model while also registering
-the general `volcengine` catalog.
-
-During onboarding/configure model selection, the Volcengine auth choice prefers
-both `volcengine/*` and `volcengine-plan/*` rows. If those models are not
-loaded yet, OpenClaw falls back to the unfiltered catalog instead of showing an
-empty provider-scoped picker.
-
-## Environment note
-
-If the Gateway runs as a daemon (launchd/systemd), make sure
-`VOLCANO_ENGINE_API_KEY` is available to that process (for example, in
-`~/.openclaw/.env` or via `env.shellEnv`).
+On a managed Gateway, make every model and TTS variable visible to the service
+process. See [Environment variables](/help/environment).

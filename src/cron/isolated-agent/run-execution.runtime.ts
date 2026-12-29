@@ -1,17 +1,18 @@
-export { resolveEffectiveModelFallbacks } from "../../agents/agent-scope.js";
+import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { createLazyRuntimeMethodBinder } from "../../shared/lazy-runtime.js";
+export { resolveSubagentModelFallbacksOverride } from "../../agents/agent-scope.js";
+export { resolveEffectiveModelFallbacks } from "../../agents/model-selection-config.js";
 export { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
-export { getCliSessionId, runCliAgent } from "../../agents/cli-runner.runtime.js";
 export { resolveFastModeState } from "../../agents/fast-mode.js";
-export { resolveNestedAgentLane } from "../../agents/lanes.js";
-export { LiveSessionModelSwitchError } from "../../agents/live-model-switch.js";
-export { runWithModelFallback } from "../../agents/model-fallback.js";
-export { isCliProvider } from "../../agents/model-selection.js";
-export { runEmbeddedPiAgent } from "../../agents/pi-embedded.js";
-export {
-  countActiveDescendantRuns,
-  listDescendantRunsForRequester,
-} from "../../agents/subagent-registry.js";
-export { normalizeVerboseLevel } from "../../auto-reply/thinking.js";
-export { resolveSessionTranscriptPath } from "../../config/sessions.js";
-export { registerAgentRunContext } from "../../infra/agent-events.js";
+export { resolveCronAgentLane } from "../../agents/lanes.js";
+export { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
+export { normalizeVerboseLevel } from "../../auto-reply/thinking.shared.js";
+export { registerAgentRunContext } from "../../infra/agent-run-registry.js";
 export { logWarn } from "../../logger.js";
+
+const cronExecutionCliRuntimeLoader = createLazyImportLoader(
+  () => import("../../agents/cli-runner.runtime.js"),
+);
+const cli = createLazyRuntimeMethodBinder(cronExecutionCliRuntimeLoader.load);
+
+export const runCliAgent = cli((runtime) => runtime.runCliAgent);

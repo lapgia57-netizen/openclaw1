@@ -4,133 +4,132 @@ read_when:
   - You want to understand how OpenClaw assembles model context
   - You are switching between the legacy engine and a plugin engine
   - You are building a context engine plugin
-title: "Context Engine"
+title: "Context engine"
+sidebarTitle: "Context engine"
 ---
 
-# Context Engine
+A **context engine** decides what the model sees in each run: which messages to include, how to summarize older history, and what subagents share.
 
-A **context engine** controls how OpenClaw builds model context for each run.
-It decides which messages to include, how to summarize older history, and how
-to manage context across subagent boundaries.
-
-OpenClaw ships with a built-in `legacy` engine. Plugins can register
-alternative engines that replace the active context-engine lifecycle.
+OpenClaw uses its built-in `legacy` engine by default. Install a plugin engine only when you want something different. The [Plugin engines](#plugin-engines) section onward is for people who write one.
 
 ## Quick start
 
-Check which engine is active:
+<Steps>
+  <Step title="Check which engine is active">
+    ```bash
+    openclaw doctor
+    # or inspect config directly:
+    cat ~/.openclaw/openclaw.json | jq '.plugins.slots.contextEngine'
+    ```
+  </Step>
+  <Step title="Install a plugin engine">
+    <Tabs>
+      <Tab title="From npm">
+        ```bash
+        openclaw plugins install @martian-engineering/lossless-claw
+        ```
+      </Tab>
+      <Tab title="From a local path">
+        ```bash
+        openclaw plugins install -l ./my-context-engine
+        ```
+      </Tab>
+    </Tabs>
 
-```bash
-openclaw doctor
-# or inspect config directly:
-cat ~/.openclaw/openclaw.json | jq '.plugins.slots.contextEngine'
-```
-
-### Installing a context engine plugin
-
-Context engine plugins are installed like any other OpenClaw plugin. Install
-first, then select the engine in the slot:
-
-```bash
-# Install from npm
-openclaw plugins install @martian-engineering/lossless-claw
-
-# Or install from a local path (for development)
-openclaw plugins install -l ./my-context-engine
-```
-
-Then enable the plugin and select it as the active engine in your config:
-
-```json5
-// openclaw.json
-{
-  plugins: {
-    slots: {
-      contextEngine: "lossless-claw", // must match the plugin's registered engine id
-    },
-    entries: {
-      "lossless-claw": {
-        enabled: true,
-        // Plugin-specific config goes here (see the plugin's docs)
+  </Step>
+  <Step title="Enable and select the engine">
+    ```json5
+    // openclaw.json
+    {
+      plugins: {
+        slots: {
+          contextEngine: "lossless-claw", // must match the plugin's registered engine id
+        },
+        entries: {
+          "lossless-claw": {
+            enabled: true,
+            // Plugin-specific config goes here (see the plugin's docs)
+          },
+        },
       },
-    },
-  },
-}
-```
+    }
+    ```
 
-Restart the gateway after installing and configuring.
+    Restart the Gateway. Run `openclaw doctor` to check that the engine loads. Existing sessions keep their history.
 
-To switch back to the built-in engine, set `contextEngine` to `"legacy"` (or
-remove the key entirely — `"legacy"` is the default).
+  </Step>
+  <Step title="Switch back to legacy (optional)">
+    Set `contextEngine` to `"legacy"` (or remove the key entirely - `"legacy"` is the default).
+  </Step>
+</Steps>
 
 ## How it works
 
-Every time OpenClaw runs a model prompt, the context engine participates at
-four lifecycle points:
+The context engine takes part at four points:
 
-1. **Ingest** — called when a new message is added to the session. The engine
-   can store or index the message in its own data store.
-2. **Assemble** — called before each model run. The engine returns an ordered
-   set of messages (and an optional `systemPromptAddition`) that fit within
-   the token budget.
-3. **Compact** — called when the context window is full, or when the user runs
-   `/compact`. The engine summarizes older history to free space.
-4. **After turn** — called after a run completes. The engine can persist state,
-   trigger background compaction, or update indexes.
+1. **Ingest**: store or index each new session message.
+2. **Assemble**: before each model run, return ordered messages that fit the token budget.
+3. **Compact**: summarize older history when the context window is full or the user runs `/compact`.
+4. **After turn**: save state, trigger background compaction, or update indexes.
+
+With the Codex runtime, OpenClaw adds the assembled context to Codex's developer instructions and the turn prompt. Codex keeps its own thread history and compaction.
 
 ### Subagent lifecycle (optional)
 
-OpenClaw currently calls one subagent lifecycle hook:
-
-- **onSubagentEnded** — clean up when a subagent session completes or is swept.
-
-The `prepareSubagentSpawn` hook is part of the interface for future use, but
-the runtime does not invoke it yet.
+<ParamField path="prepareSubagentSpawn" type="method">
+  Prepare shared context state before a child run starts. Receives parent/child session keys, `contextMode` (`isolated` or `fork`), available transcript ids/files, and optional TTL. If it returns a rollback handle, OpenClaw calls it when the spawn fails later. Native spawns that request `lightContext` and resolve to `contextMode="isolated"` skip this hook.
+</ParamField>
+<ParamField path="onSubagentEnded" type="method">
+  Clean up when a subagent session completes or is swept.
+</ParamField>
 
 ### System prompt addition
 
-The `assemble` method can return a `systemPromptAddition` string. OpenClaw
-prepends this to the system prompt for the run. This lets engines inject
-dynamic recall guidance, retrieval instructions, or context-aware hints
-without requiring static workspace files.
+`assemble()` can return a `systemPromptAddition` string, which OpenClaw prepends to the system prompt for the run. Use it for recall guidance, retrieval instructions, or context-aware hints.
+
+CLI backends such as `claude-cli` receive the addition with each turn's input instead, and ignore the assembled messages.
 
 ## The legacy engine
 
-The built-in `legacy` engine preserves OpenClaw's original behavior:
-
-- **Ingest**: no-op (the session manager handles message persistence directly).
-- **Assemble**: pass-through (the existing sanitize → validate → limit pipeline
-  in the runtime handles context assembly).
-- **Compact**: delegates to the built-in summarization compaction, which creates
-  a single summary of older messages and keeps recent messages intact.
-- **After turn**: no-op.
-
-The legacy engine does not register tools or provide a `systemPromptAddition`.
-
-When no `plugins.slots.contextEngine` is set (or it's set to `"legacy"`), this
-engine is used automatically.
+The built-in `legacy` engine sends the session history and uses OpenClaw's own [compaction](/concepts/compaction). It is used when `plugins.slots.contextEngine` is unset or `"legacy"`, and when the selected plugin is disabled or denied. If you enable the plugin again, its engine comes back.
 
 ## Plugin engines
 
-A plugin can register a context engine using the plugin API:
+Register a context engine with the plugin API:
 
 ```ts
 import { buildMemorySystemPromptAddition } from "openclaw/plugin-sdk/core";
 
+// `buildContext`, `countTokens`, and `commitAcceptedTurn` below are your own
+// plugin's helpers to implement. They are not part of the plugin SDK.
+// `buildMemorySystemPromptAddition` is real SDK surface, imported above.
+
 export default function register(api) {
-  api.registerContextEngine("my-engine", () => ({
+  api.registerContextEngine("my-engine", (ctx) => ({
     info: {
       id: "my-engine",
       name: "My Context Engine",
       ownsCompaction: true,
+      acceptedHostParams: ["sessionKey", "runtimeContext"],
+      transcriptSemantics: {
+        currentTurnFence: "before-current-turn-entry-v1",
+        turnAdvancementIdempotency: "atomic-idempotent-v1",
+      },
     },
 
-    async ingest({ sessionId, message, isHeartbeat }) {
+    async ingest({ sessionId, message }) {
       // Store the message in your data store
       return { ingested: true };
     },
 
-    async assemble({ sessionId, messages, tokenBudget, availableTools, citationsMode }) {
+    async assemble({
+      sessionId,
+      sessionKey,
+      messages,
+      tokenBudget,
+      availableTools,
+      citationsMode,
+    }) {
       // Return messages that fit the budget
       return {
         messages: buildContext(messages, tokenBudget),
@@ -138,6 +137,7 @@ export default function register(api) {
         systemPromptAddition: buildMemorySystemPromptAddition({
           availableTools: availableTools ?? new Set(),
           citationsMode,
+          agentSessionKey: sessionKey,
         }),
       };
     },
@@ -146,140 +146,293 @@ export default function register(api) {
       // Summarize older context
       return { ok: true, compacted: true };
     },
+
+    async commitTurn({ advancementKey, messages }) {
+      // Atomically store the accepted turn and advancementKey. Return
+      // "duplicate" when that exact key was committed by an earlier retry.
+      return await commitAcceptedTurn({
+        advancementKey,
+        messages,
+      });
+    },
   }));
 }
 ```
 
-Then enable it in config:
+The factory `ctx` includes optional `config`, `agentDir`, and `workspaceDir`. Pass
+the tool, citation, agent, and session context to
+`buildMemorySystemPromptAddition(...)` unchanged.
 
-```json5
-{
-  plugins: {
-    slots: {
-      contextEngine: "my-engine",
-    },
-    entries: {
-      "my-engine": {
-        enabled: true,
-      },
-    },
-  },
-}
-```
+Then set `plugins.slots.contextEngine: "my-engine"` and
+`plugins.entries.my-engine.enabled: true`, as in [Quick start](#quick-start).
 
 ### The ContextEngine interface
 
 Required members:
 
-| Member             | Kind     | Purpose                                                  |
-| ------------------ | -------- | -------------------------------------------------------- |
-| `info`             | Property | Engine id, name, version, and whether it owns compaction |
-| `ingest(params)`   | Method   | Store a single message                                   |
-| `assemble(params)` | Method   | Build context for a model run (returns `AssembleResult`) |
-| `compact(params)`  | Method   | Summarize/reduce context                                 |
+| Member             | Kind     | Purpose                                                                            |
+| ------------------ | -------- | ---------------------------------------------------------------------------------- |
+| `info`             | Property | Engine id, name, version, accepted host parameters, and whether it owns compaction |
+| `ingest(params)`   | Method   | Store a single message                                                             |
+| `assemble(params)` | Method   | Build context for a model run (returns `AssembleResult`)                           |
+| `compact(params)`  | Method   | Summarize/reduce context                                                           |
 
-`assemble` returns an `AssembleResult` with:
+`info.acceptedHostParams` limits the host-added fields the engine receives. Keys
+are `sessionKey`, `prompt`, `runtimeSettings`, `sessionTarget`, `runtimeContext`,
+`budget`, `abortSignal`, and `onProgress`. Without this declaration, an engine
+receives every field except `onProgress`. Declare an explicit list, including
+`[]`, when the engine validates a narrower input shape. The abort signal for
+compact operations is always passed; `abortSignal` here governs `maintain()`.
 
-- `messages` — the ordered messages to send to the model.
-- `estimatedTokens` (required, `number`) — the engine's estimate of total
-  tokens in the assembled context. OpenClaw uses this for compaction threshold
-  decisions and diagnostic reporting.
-- `systemPromptAddition` (optional, `string`) — prepended to the system prompt.
+Declare `"onProgress"` to receive the `compact()` progress callback. Call it during
+long compactions so that they do not time out. See
+[Compaction progress](/plugins/architecture-internals/context-engines#compaction-progress).
 
 Optional members:
 
-| Member                         | Kind   | Purpose                                                                                                         |
-| ------------------------------ | ------ | --------------------------------------------------------------------------------------------------------------- |
-| `bootstrap(params)`            | Method | Initialize engine state for a session. Called once when the engine first sees a session (e.g., import history). |
-| `ingestBatch(params)`          | Method | Ingest a completed turn as a batch. Called after a run completes, with all messages from that turn at once.     |
-| `afterTurn(params)`            | Method | Post-run lifecycle work (persist state, trigger background compaction).                                         |
-| `prepareSubagentSpawn(params)` | Method | Set up shared state for a child session.                                                                        |
-| `onSubagentEnded(params)`      | Method | Clean up after a subagent ends.                                                                                 |
-| `dispose()`                    | Method | Release resources. Called during gateway shutdown or plugin reload — not per-session.                           |
+| Member                         | Kind   | Purpose                                                                                                              |
+| ------------------------------ | ------ | -------------------------------------------------------------------------------------------------------------------- |
+| `bootstrap(params)`            | Method | Initialize engine state for a session, for example import history. Called once when the engine first sees a session. |
+| `maintain(params)`             | Method | Transcript maintenance after bootstrap, a successful turn, or compaction.                                            |
+| `commitTurn(params)`           | Method | Atomically store an accepted turn. See [Durable turns](#durable-turns).                                              |
+| `ingestBatch(params)`          | Method | Ingest all messages of a completed turn at once.                                                                     |
+| `afterTurn(params)`            | Method | Post-run lifecycle work (persist state, trigger background compaction).                                              |
+| `prepareSubagentSpawn(params)` | Method | Set up shared state for a child session before it starts.                                                            |
+| `onSubagentEnded(params)`      | Method | Clean up after a subagent ends.                                                                                      |
+| `dispose()`                    | Method | Release engine-instance resources when the owning operation ends, after any retained work finishes.                  |
 
-### ownsCompaction
+Return promises from engine methods and `dispose()` so the host can wait for them.
+Cleanup may take up to 10 seconds; change this with
+`OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS`.
 
-`ownsCompaction` controls whether Pi's built-in in-attempt auto-compaction stays
-enabled for the run:
+#### AssembleResult
 
-- `true` — the engine owns compaction behavior. OpenClaw disables Pi's built-in
-  auto-compaction for that run, and the engine's `compact()` implementation is
-  responsible for `/compact`, overflow recovery compaction, and any proactive
-  compaction it wants to do in `afterTurn()`.
-- `false` or unset — Pi's built-in auto-compaction may still run during prompt
-  execution, but the active engine's `compact()` method is still called for
-  `/compact` and overflow recovery.
+<ParamField path="messages" type="Message[]" required>
+  The ordered messages to send to the model.
+</ParamField>
+<ParamField path="estimatedTokens" type="number" required>
+  The engine's estimate of total tokens in the assembled context. Used for compaction threshold decisions and diagnostics, not to decide whether to send a provider request.
+</ParamField>
+<ParamField path="systemPromptAddition" type="string">
+  Prepended to the system prompt.
+</ParamField>
+<ParamField path="promptAuthority" type='"assembled" | "preassembly_may_overflow"'>
+  Affects token diagnostics only. Defaults to `"assembled"`. With
+  `"preassembly_may_overflow"`, diagnostics report the larger of the assembled and
+  pre-assembly estimates.
+</ParamField>
+<ParamField path="contextProjection" type="ContextEngineProjection">
+  For hosts with persistent backend threads (for example Codex app-server). `mode: "thread_bootstrap"` with a stable `epoch` injects the assembled context once per epoch and reuses the backend thread until the epoch changes. Omit it for normal per-turn projection.
+</ParamField>
+<ParamField path="requestCompaction" type="boolean">
+  Tool-loop assembly only. Asks the host to compact at the next settled tool boundary and continue the same turn. See [Tool-loop assembly](#tool-loop-assembly).
+</ParamField>
 
-`ownsCompaction: false` does **not** mean OpenClaw automatically falls back to
-the legacy engine's compaction path.
+#### CompactResult
 
-That means there are two valid plugin patterns:
+When compaction changes the active session identity, `result.sessionTarget` (a
+typed `ContextEngineSessionTarget`) identifies the successor session that the next
+retry or turn must use. `result.sessionId` mirrors the successor id.
 
-- **Owning mode** — implement your own compaction algorithm and set
-  `ownsCompaction: true`.
-- **Delegating mode** — set `ownsCompaction: false` and have `compact()` call
-  `delegateCompactionToRuntime(...)` from `openclaw/plugin-sdk/core` to use
-  OpenClaw's built-in compaction behavior.
+### Durable turns
 
-A no-op `compact()` is unsafe for an active non-owning engine because it
-disables the normal `/compact` and overflow-recovery compaction path for that
-engine slot.
+To take part in durable turns, declare both transcript semantics:
 
-## Configuration reference
+- `currentTurnFence: "before-current-turn-entry-v1"`
+- `turnAdvancementIdempotency: "atomic-idempotent-v1"`
 
-```json5
-{
-  plugins: {
-    slots: {
-      // Select the active context engine. Default: "legacy".
-      // Set to a plugin id to use a plugin engine.
-      contextEngine: "legacy",
+and implement `commitTurn(...)` as one atomic write keyed by `advancementKey`.
+Return `{ status: "committed" }` for the first write and `{ status: "duplicate" }`
+when a retry presents a key that is already committed.
+
+- `messages` contains only the range from the admitted user entry through the accepted terminal entry.
+- The host calls `commitTurn` only for accepted successful turns. Failed or aborted turns do not advance engine state. Failed commits remain queued and are retried.
+- To read the earlier transcript during bootstrap or rebuild, use `readSessionTranscriptVisibleMessageDelta(...)` from `openclaw/plugin-sdk/context-engine-transcript-runtime`. Pass `start: "reset-window"` to begin at the latest same-session reset. See [Context engine transcript cursor](/plugins/sdk-runtime/agent#context-engine-transcript-cursor).
+
+Without the full declaration and method, OpenClaw uses the `legacy` engine for these
+turns.
+
+### Maintenance
+
+The host may call `maintain()` after bootstrap, a successful turn, or compaction. It is
+not guaranteed for every turn. To rewrite the transcript safely, use
+`runtimeContext.rewriteTranscriptEntries()`. `info.turnMaintenanceMode` sets how it
+runs:
+
+- `"foreground"` (default): the reply waits for maintenance to finish.
+- `"background"`: maintenance runs after the reply. A new turn in the session cancels it through `maintain({ abortSignal })` and waits for the engine to stop, so honor the signal.
+
+### Tool-loop assembly
+
+`assemble()` also runs before every model request in a durable turn, and for every
+engine with `info.ownsCompaction: true`.
+
+In durable turns, it receives the history before the current turn, and the host
+appends the current messages afterward. To shorten tool output from the current turn
+as well, set `info.activeTurnProjection: "tool-results"`:
+
+- The engine then receives the history followed by the current turn, and the budget covers the whole returned view.
+- Return the current turn last and in the same order. You may replace only the `content` of its tool results. Any other change is refused, and that request is sent unassembled with a warning.
+- Shorten each result once and return the same bytes afterward. A later change breaks the provider's prompt cache.
+
+Engines that own compaction also receive these fields. If the engine declares
+`info.acceptedHostParams`, it must list `runtimeContext` and `budget`.
+
+| Field                        | Meaning                                                                                                                                                                                                                                                               |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtimeContext`             | The read-only context `afterTurn()` gets, including `llm.complete`, without `rewriteTranscriptEntries`. An `llm.complete` call here delays the next model request.                                                                                                    |
+| `budget.contextWindowTokens` | The context window the host budgets this run with.                                                                                                                                                                                                                    |
+| `budget.reserveTokens`       | The compaction reserve from the session settings.                                                                                                                                                                                                                     |
+| `budget.promptTokens`        | The size of the next request before assembly. `source: "provider_context_usage"` is the provider-reported size of this model's last request (`measuredTokens`) plus an estimate of messages added since. `source: "transcript_estimate"` estimates the whole request. |
+| `budget.compactionDeclined`  | A compaction this engine requested earlier in this run compacted nothing, so the host ignores `requestCompaction` for the rest of the run.                                                                                                                            |
+
+If your engine owns compaction, return `requestCompaction: true` to compact during a
+turn. When the running tools finish, the host calls
+`compact({ force: true, reason: "budget" })` and continues the same turn. Tools do not
+run again. Return the flag on each assembly until `compact()` runs. It has no effect
+before a turn starts.
+
+- `tokenBudget` uses the host's estimate units and is scaled to the provider's measurements, so it can change between requests of one turn.
+- Keep the output byte-stable between requests. Do not put `budget` numbers into the messages, or each request breaks the provider prompt cache.
+- If tool-loop assembly throws, OpenClaw logs a warning and sends the unassembled history for that request.
+
+### Runtime settings
+
+Lifecycle hooks that run inside OpenClaw receive an optional, read-only
+`runtimeSettings` object:
+
+- `schemaVersion`: currently `1`
+- `runtime`: OpenClaw host, runtime mode (`normal`, `fallback`, or
+  `degraded`), and optional harness/runtime ids
+- `contextEngineSelection`: selected context engine id and selection source
+- `executionHost`: host id and label for the surface invoking the hook
+- `model`: requested model, resolved model, provider, and optional model family
+- `limits`: prompt token budget and max output tokens when known
+- `diagnostics`: closed fallback and degraded reason codes when known
+
+Unknown values are `null`; runtime mode and selection source are never null. Engines
+that declare `info.acceptedHostParams` must include `runtimeSettings` to receive it.
+
+### Host requirements
+
+Declare host capabilities the engine needs in `info.hostRequirements`. OpenClaw
+refuses to start the run, with a descriptive error, when the selected runtime
+cannot satisfy them. Declare `assemble-before-prompt` when the engine must control
+the actual model prompt through `assemble()`:
+
+```ts
+info: {
+  id: "my-context-engine",
+  name: "My Context Engine",
+  hostRequirements: {
+    "agent-run": {
+      requiredCapabilities: ["assemble-before-prompt"],
+      unsupportedMessage:
+        "Use the native Codex or OpenClaw embedded runtime, or select the legacy context engine.",
     },
   },
 }
 ```
 
-The slot is exclusive at run time — only one registered context engine is
-resolved for a given run or compaction operation. Other enabled
-`kind: "context-engine"` plugins can still load and run their registration
-code; `plugins.slots.contextEngine` only selects which registered engine id
-OpenClaw resolves when it needs a context engine.
+Native Codex and OpenClaw embedded agent runs satisfy `assemble-before-prompt`.
+Generic CLI backends do not: they use only `systemPromptAddition` and ignore the
+assembled messages.
+
+### Failure isolation
+
+If an engine is missing, invalid, or throws an error, OpenClaw logs it and uses
+`legacy` until the Gateway restarts, so replies continue. Repair, update, disable, or
+uninstall the plugin.
+
+Subagent hooks are different. If `prepareSubagentSpawn` throws, the subagent does not
+start. If `onSubagentEnded` throws, OpenClaw logs it and continues.
+
+### ownsCompaction
+
+| Value            | Behavior                                                                                                                                                                                      |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `true`           | OpenClaw's built-in auto-compaction is off. The engine's `compact()` handles `/compact` and overflow recovery. The engine runs any proactive compaction itself, for example in `afterTurn()`. |
+| `false` or unset | Built-in auto-compaction may still run during a prompt. The engine's `compact()` is still called for `/compact` and overflow recovery.                                                        |
+
+With `true`, a request that is too large for the context window is still not sent.
+OpenClaw calls `compact()` once and retries.
+
+<Warning>
+`ownsCompaction: false` does **not** mean OpenClaw automatically falls back to the legacy engine's compaction path. A no-op `compact()` is unsafe for a non-owning engine because it disables `/compact` and overflow recovery.
+</Warning>
+
+Either implement your own algorithm and set `ownsCompaction: true`, or set `ownsCompaction: false` and have `compact()` call `delegateCompactionToRuntime(...)` from `openclaw/plugin-sdk/core` to use the built-in compaction.
+
+### Compaction requests
+
+Each `compact()` call describes why the host is asking and how far to go:
+
+| Field               | Meaning                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `reason`            | Why the host requested compaction, as listed below. Absent when the caller does not classify the request.          |
+| `force`             | Compact even when context is below the engine's normal trigger threshold.                                          |
+| `compactionTarget`  | `threshold` converges on the engine's compaction threshold; `budget` (default) only needs to fit the token budget. |
+| `currentTokenCount` | The host's live prompt token count, when it has a fresh observation.                                               |
+
+`reason` values:
+
+- `manual`: an operator ran `/compact`. The host also sets `force: true` and `compactionTarget: "threshold"`.
+- `preflight`: the next prompt cannot be submitted until context shrinks.
+- `overflow`: the provider rejected a request for exceeding its context window.
+- `budget`: context crossed the host's compaction budget.
+- `timeout`: recovery after a model call timed out with large context.
+
+When a compaction does nothing, return `compacted: false` with a `reason`, which `/compact` shows to the operator. Phrase known outcomes as `nothing to compact`, `already under target`, or `below threshold`, optionally followed by `: <details>`, so OpenClaw can classify them.
+
+## Configuration reference
+
+`plugins.slots.contextEngine` selects the engine by its engine ID. The default is `"legacy"`. Only one engine is active at a time.
+
+### Plugin and engine IDs
+
+The slot selects the ID passed to `api.registerContextEngine()`, not necessarily
+the plugin's manifest ID. A plugin with different IDs declares its engines in
+`openclaw.plugin.json`:
+
+```json
+{
+  "id": "vendor-plugin",
+  "kind": "context-engine",
+  "contextEngineIds": ["canonical-engine"],
+  "configSchema": { "type": "object", "additionalProperties": false }
+}
+```
+
+Enable `plugins.entries.vendor-plugin`, and select
+`plugins.slots.contextEngine: "canonical-engine"`. Engine IDs are case-sensitive, and
+registration must use a declared ID. Plugins that omit `contextEngineIds` must use
+the same plugin ID and engine ID. Two plugins must not declare the same engine.
+
+- **Install** selects the plugin's engine if the slot is unset or `legacy`. It keeps a custom engine or `none`. If the plugin declares several engines, you choose one.
+- **Update**: if the new version removes your engine, select another ID.
+- **Uninstall** resets the slot to `legacy` if the plugin owned the selected engine.
+
+Selecting an engine does not enable a plugin with a different ID. Set
+`plugins.entries.<pluginId>.enabled: true` too. If you use `plugins.allow`, it must
+include the plugin.
+
+If the slot holds an old plugin ID instead of an engine ID, the engine does not load
+and turns use `legacy`. Run `openclaw doctor --fix` to correct it.
 
 ## Relationship to compaction and memory
 
-- **Compaction** is one responsibility of the context engine. The legacy engine
-  delegates to OpenClaw's built-in summarization. Plugin engines can implement
-  any compaction strategy (DAG summaries, vector retrieval, etc.).
-- **Memory plugins** (`plugins.slots.memory`) are separate from context engines.
-  Memory plugins provide search/retrieval; context engines control what the
-  model sees. They can work together — a context engine might use memory
-  plugin data during assembly. Plugin engines that want the active memory
-  prompt path should prefer `buildMemorySystemPromptAddition(...)` from
-  `openclaw/plugin-sdk/core`, which converts the active memory prompt sections
-  into a ready-to-prepend `systemPromptAddition`. If an engine needs lower-level
-  control, it can still pull raw lines from
-  `openclaw/plugin-sdk/memory-host-core` via
-  `buildActiveMemoryPromptSection(...)`.
-- **Session pruning** (trimming old tool results in-memory) still runs
-  regardless of which context engine is active.
+- **Memory plugins** (`plugins.slots.memory`) provide search and retrieval; context engines control what the model sees. Engines that want the active memory prompt should use `buildMemorySystemPromptAddition(...)` from `openclaw/plugin-sdk/core`.
+- **Session pruning** of old tool results in memory runs with any context engine.
 
-## Tips
-
-- Use `openclaw doctor` to verify your engine is loading correctly.
-- If switching engines, existing sessions continue with their current history.
-  The new engine takes over for future runs.
-- Engine errors are logged and surfaced in diagnostics. If a plugin engine
-  fails to register or the selected engine id cannot be resolved, OpenClaw
-  does not fall back automatically; runs fail until you fix the plugin or
-  switch `plugins.slots.contextEngine` back to `"legacy"`.
-- For development, use `openclaw plugins install -l ./my-engine` to link a
-  local plugin directory without copying.
-
-See also: [Compaction](/concepts/compaction), [Context](/concepts/context),
-[Plugins](/tools/plugin), [Plugin manifest](/plugins/manifest).
+<a id="tips" />
 
 ## Related
 
-- [Context](/concepts/context) — how context is built for agent turns
-- [Plugin Architecture](/plugins/architecture) — registering context engine plugins
-- [Compaction](/concepts/compaction) — summarizing long conversations
+- [Compaction](/concepts/compaction)
+- [Context](/concepts/context)
+- [Honcho memory](/concepts/memory-honcho) - a memory plugin a context engine can draw on
+- [Plugin Architecture](/plugins/architecture)
+- [Plugin manifest](/plugins/manifest)
+- [Plugins](/tools/plugin)
+- [Session management deep dive](/reference/session-management-compaction)
+- [System prompt](/concepts/system-prompt)

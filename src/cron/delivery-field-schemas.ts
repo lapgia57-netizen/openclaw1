@@ -1,14 +1,15 @@
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { z, type ZodType } from "zod";
-import { normalizeOptionalLowercaseString } from "../shared/string-coerce.js";
 
 const trimStringPreprocess = (value: unknown) => (typeof value === "string" ? value.trim() : value);
 
 const trimLowercaseStringPreprocess = (value: unknown) =>
   normalizeOptionalLowercaseString(value) ?? value;
 
-export const DeliveryModeFieldSchema = z
-  .preprocess(trimLowercaseStringPreprocess, z.enum(["deliver", "announce", "none", "webhook"]))
-  .transform((value) => (value === "deliver" ? "announce" : value));
+const DeliveryModeFieldSchema = z.preprocess(
+  trimLowercaseStringPreprocess,
+  z.enum(["announce", "none", "webhook"]),
+);
 
 export const LowercaseNonEmptyStringFieldSchema = z.preprocess(
   trimLowercaseStringPreprocess,
@@ -25,12 +26,9 @@ export const DeliveryThreadIdFieldSchema = z.union([
   z.number().finite(),
 ]);
 
-export const TimeoutSecondsFieldSchema = z
-  .number()
-  .finite()
-  .transform((value) => Math.max(0, value));
+export const TimeoutSecondsFieldSchema = z.number().finite().nonnegative();
 
-export type ParsedDeliveryInput = {
+type ParsedDeliveryInput = {
   mode?: "announce" | "none" | "webhook";
   channel?: string;
   to?: string;
@@ -49,6 +47,6 @@ export function parseDeliveryInput(input: Record<string, unknown>): ParsedDelive
 }
 
 export function parseOptionalField<T>(schema: ZodType<T>, value: unknown): T | undefined {
-  const parsed = schema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  const parsed = value === undefined ? undefined : schema.safeParse(value);
+  return parsed?.success ? parsed.data : undefined;
 }

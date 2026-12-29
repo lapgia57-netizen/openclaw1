@@ -1,101 +1,88 @@
 ---
-title: "PDF Tool"
 summary: "Analyze one or more PDF documents with native provider support and extraction fallback"
+title: "PDF tool"
 read_when:
   - You want to analyze PDFs from agents
   - You need exact pdf tool parameters and limits
   - You are debugging native PDF mode vs extraction fallback
 ---
 
-# PDF tool
-
-`pdf` analyzes one or more PDF documents and returns text.
-
-Quick behavior:
-
-- Native provider mode for Anthropic and Google model providers.
-- Extraction fallback mode for other providers (extract text first, then page images when needed).
-- Supports single (`pdf`) or multi (`pdfs`) input, max 10 PDFs per call.
+`pdf` analyzes one or more PDF documents and returns text. Anthropic and Google models read the PDF directly. For other providers, OpenClaw extracts text and page images first.
 
 ## Availability
 
-The tool is only registered when OpenClaw can resolve a PDF-capable model config for the agent:
+OpenClaw chooses the model in this order:
 
 1. `agents.defaults.pdfModel`
-2. fallback to `agents.defaults.imageModel`
-3. fallback to the agent's resolved session/default model
-4. if native-PDF providers are auth-backed, prefer them ahead of generic image fallback candidates
+2. `agents.defaults.imageModel`
+3. A vision model from your default provider, if that provider reads PDFs directly
+4. Other providers with usable auth, starting with those that read PDFs directly
+5. The session model, if it supports images
 
-If no usable model can be resolved, the `pdf` tool is not exposed.
+If no model is usable, the call fails with `No PDF model configured.`
 
-Availability notes:
-
-- The fallback chain is auth-aware. A configured `provider/model` only counts if
-  OpenClaw can actually authenticate that provider for the agent.
-- Native PDF providers are currently **Anthropic** and **Google**.
-- If the resolved session/default provider already has a configured vision/PDF
-  model, the PDF tool reuses that before falling back to other auth-backed
-  providers.
+PDF analysis uses the model provider's own credentials or connected account. A Claude CLI login alone is not enough for PDF analysis.
 
 ## Input reference
 
-- `pdf` (`string`): one PDF path or URL
-- `pdfs` (`string[]`): multiple PDF paths or URLs, up to 10 total
-- `prompt` (`string`): analysis prompt, default `Analyze this PDF document.`
-- `pages` (`string`): page filter like `1-5` or `1,3,7-9`
-- `model` (`string`): optional model override (`provider/model`)
-- `maxBytesMb` (`number`): per-PDF size cap in MB
+<ParamField path="pdf" type="string">
+One PDF path or URL.
+</ParamField>
 
-Input notes:
+<ParamField path="pdfs" type="string[]">
+Multiple PDF paths or URLs, up to 10 total.
+</ParamField>
 
-- `pdf` and `pdfs` are merged and deduplicated before loading.
-- If no PDF input is provided, the tool errors.
-- `pages` is parsed as 1-based page numbers, deduped, sorted, and clamped to the configured max pages.
-- `maxBytesMb` defaults to `agents.defaults.pdfMaxBytesMb` or `10`.
+<ParamField path="prompt" type="string" default="Analyze this PDF document.">
+Analysis prompt.
+</ParamField>
+
+<ParamField path="pages" type="string">
+Page filter like `1-5` or `1,3,7-9`. Not supported in native provider mode.
+</ParamField>
+
+<ParamField path="password" type="string">
+Password for encrypted PDFs. Applies to every PDF in the request; only used by extraction fallback mode.
+</ParamField>
+
+<ParamField path="model" type="string">
+Optional model override in `provider/model` form.
+</ParamField>
+
+<ParamField path="maxBytesMb" type="number">
+Per-PDF size cap in MB. Defaults to `agents.defaults.pdfMaxMb`, or `10` if unset.
+</ParamField>
+
+Set `pdf`, `pdfs`, or both. If `pages` selects more pages than `agents.defaults.pdfMaxPages` (default `20`), OpenClaw analyzes only the first ones and reports that the document is partial.
 
 ## Supported PDF references
 
-- local file path (including `~` expansion)
+- Local file path (including `~` expansion)
 - `file://` URL
 - `http://` and `https://` URL
+- OpenClaw-managed inbound refs such as `media://inbound/<id>`
 
-Reference notes:
+Other URI schemes, including `data:` and `ftp://`, are not supported. Files that are not PDFs, such as plain text or JSON, are rejected.
 
-- Other URI schemes (for example `ftp://`) are rejected with `unsupported_pdf_reference`.
-- In sandbox mode, remote `http(s)` URLs are rejected.
-- With workspace-only file policy enabled, local file paths outside allowed roots are rejected.
+- Sandboxed runs cannot use `http(s)` URLs.
+- With workspace-only file policy, local paths outside the allowed roots are rejected. Inbound media is still allowed.
+- Relative paths start from the task's working directory. See [Local media files](/tools/media-overview#local-media-files).
 
 ## Execution modes
 
 ### Native provider mode
 
-Native mode is used for provider `anthropic` and `google`.
-The tool sends raw PDF bytes directly to provider APIs.
+Used for `anthropic` and `google`. OpenClaw sends the PDF itself to the provider.
 
-Native mode limits:
-
-- `pages` is not supported. If set, the tool returns an error.
-- Multi-PDF input is supported; each PDF is sent as a native document block /
-  inline PDF part before the prompt.
+`pages` and `password` do not work in this mode and cause an error. For encrypted PDFs, use a model from another provider.
 
 ### Extraction fallback mode
 
-Fallback mode is used for non-native providers.
+Used for every other provider. OpenClaw extracts text from the selected pages. It also sends page images for pages with fewer than 200 characters of text, if the model accepts images.
 
-Flow:
-
-1. Extract text from selected pages (up to `agents.defaults.pdfMaxPages`, default `20`).
-2. If extracted text length is below `200` chars, render selected pages to PNG images and include them.
-3. Send extracted content plus prompt to the selected model.
-
-Fallback details:
-
-- Page image extraction uses a pixel budget of `4,000,000`.
-- If the target model does not support image input and there is no extractable text, the tool errors.
-- If text extraction succeeds but image extraction would require vision on a
-  text-only model, OpenClaw drops the rendered images and continues with the
-  extracted text.
-- Extraction fallback requires `pdfjs-dist` (and `@napi-rs/canvas` for image rendering).
+- Encrypted PDFs open with the `password` parameter.
+- If the model has no image input and the PDF has no extractable text, the tool fails.
+- If limits cut the document short, the result says that it is partial.
 
 ## Config
 
@@ -107,37 +94,42 @@ Fallback details:
         primary: "anthropic/claude-opus-4-6",
         fallbacks: ["openai/gpt-5.4-mini"],
       },
-      pdfMaxBytesMb: 10,
+      pdfMaxMb: 10,
       pdfMaxPages: 20,
     },
   },
 }
 ```
 
-See [Configuration Reference](/gateway/configuration-reference) for full field details.
+| Key                           | Default | Meaning                                                                                   |
+| ----------------------------- | ------- | ----------------------------------------------------------------------------------------- |
+| `agents.defaults.pdfModel`    | unset   | PDF model with `primary` and `fallbacks`. See [Availability](#availability) for defaults. |
+| `agents.defaults.pdfMaxMb`    | `10`    | Per-PDF size cap in MB.                                                                   |
+| `agents.defaults.pdfMaxPages` | `20`    | Max pages processed per PDF.                                                              |
+
+See [Configuration Reference](/gateway/config-agents#agent-defaults) for full field details.
 
 ## Output details
 
-The tool returns text in `content[0].text` and structured metadata in `details`.
+The analysis is in `content[0].text` and `details.text`. Other `details` fields:
 
-Common `details` fields:
-
-- `model`: resolved model ref (`provider/model`)
-- `native`: `true` for native provider mode, `false` for fallback
-- `attempts`: fallback attempts that failed before success
-
-Path fields:
-
-- single PDF input: `details.pdf`
-- multiple PDF inputs: `details.pdfs[]` with `pdf` entries
-- sandbox path rewrite metadata (when applicable): `rewrittenFrom`
+| Field               | Meaning                                                 |
+| ------------------- | ------------------------------------------------------- |
+| `model`             | Model used (`provider/model`)                           |
+| `native`            | `true` for native provider mode, `false` for extraction |
+| `attempts`          | Failed attempts before success                          |
+| `pdf`, `pdfs[].pdf` | Input path or URL, for one or several PDFs              |
+| `rewrittenFrom`     | Original path, when a sandbox path was rewritten        |
 
 ## Error behavior
 
-- Missing PDF input: throws `pdf required: provide a path or URL to a PDF document`
-- Too many PDFs: returns structured error in `details.error = "too_many_pdfs"`
-- Unsupported reference scheme: returns `details.error = "unsupported_pdf_reference"`
-- Native mode with `pages`: throws clear `pages is not supported with native PDF providers` error
+| Condition                         | Result                                                         |
+| --------------------------------- | -------------------------------------------------------------- |
+| No PDF input                      | Throws `pdf required: provide a path or URL to a PDF document` |
+| More than 10 PDFs                 | `details.error = "too_many_pdfs"`                              |
+| Unsupported reference scheme      | `details.error = "unsupported_pdf_reference"`                  |
+| `pages` with a native provider    | Throws `pages is not supported with native PDF providers`      |
+| `password` with a native provider | Throws `password is not supported with native PDF providers`   |
 
 ## Examples
 
@@ -159,7 +151,7 @@ Multiple PDFs:
 }
 ```
 
-Page-filtered fallback model:
+Selected pages, with a model that uses extraction:
 
 ```json
 {
@@ -170,7 +162,18 @@ Page-filtered fallback model:
 }
 ```
 
+Encrypted PDF:
+
+```json
+{
+  "pdf": "/tmp/locked.pdf",
+  "password": "example-password",
+  "model": "openai/gpt-5.4-mini",
+  "prompt": "Summarize this contract"
+}
+```
+
 ## Related
 
-- [Tools Overview](/tools) — all available agent tools
-- [Configuration Reference](/gateway/configuration-reference#agent-defaults) — pdfMaxBytesMb and pdfMaxPages config
+- [Tools Overview](/tools) - all available agent tools
+- [Configuration Reference](/gateway/config-agents#agent-defaults) - `pdfMaxMb` and `pdfMaxPages` config

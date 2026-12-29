@@ -1,9 +1,39 @@
 {
   "id": "cloudflare-ai-gateway",
+  "categories": ["models"],
+  "homepage": "https://www.cloudflare.com/products/ai-gateway/",
+  "privacyPolicyUrl": "https://www.cloudflare.com/privacypolicy/",
+  "termsOfServiceUrl": "https://www.cloudflare.com/service-specific-terms-developer-platform/#cloudflare-workers-ai-ai-gateway",
+  "activation": {
+    "onStartup": false
+  },
   "enabledByDefault": true,
   "providers": ["cloudflare-ai-gateway"],
-  "providerAuthEnvVars": {
-    "cloudflare-ai-gateway": ["CLOUDFLARE_AI_GATEWAY_API_KEY"]
+  "providerNames": {
+    "cloudflare-ai-gateway": "Cloudflare AI Gateway"
+  },
+  "modelPricing": {
+    "providers": {
+      "cloudflare-ai-gateway": {
+        "modelsDev": {
+          "passthroughProviderModel": true
+        },
+        "openRouter": {
+          "passthroughProviderModel": true
+        },
+        "liteLLM": {
+          "passthroughProviderModel": true
+        }
+      }
+    }
+  },
+  "setup": {
+    "providers": [
+      {
+        "id": "cloudflare-ai-gateway",
+        "envVars": ["CLOUDFLARE_AI_GATEWAY_API_KEY"]
+      }
+    ]
   },
   "providerAuthChoices": [
     {

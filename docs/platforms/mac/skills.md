@@ -1,40 +1,39 @@
 ---
-summary: "macOS Skills settings UI and gateway-backed status"
+summary: "Manage Gateway skills from the macOS app's Dashboard"
 read_when:
-  - Updating the macOS Skills settings UI
+  - Managing skills from the macOS app
   - Changing skills gating or install behavior
 title: "Skills (macOS)"
 ---
 
-# Skills (macOS)
+Open **Dashboard → Skills** to manage skills for the connected Gateway. The macOS app uses
+the same page as the browser [Control UI](/web/control-ui). Select the right Gateway first.
 
-The macOS app surfaces OpenClaw skills via the gateway; it does not parse skills locally.
+## Install a skill
 
-## Data source
+Search ClawHub, open a result to check its publisher and version, then install it. Skills
+install on the Gateway host. To install on this Mac's local Gateway, select it in
+**Gateways** or choose Local mode in **Connection… → Connection**.
 
-- `skills.status` (gateway) returns all skills plus eligibility and missing requirements
-  (including allowlist blocks for bundled skills).
-- Requirements are derived from `metadata.openclaw.requires` in each `SKILL.md`.
+- **Review** audit results allow installation and show the audit text. **Blocked** or
+  unavailable security checks stop it. See [ClawHub release trust](/cli/skills#release-trust).
+- Results that offer only **Install** have no detail page. Unscanned sources are labeled.
+- `security.installPolicy` can also stop an install. For a `warn` result, review it with the
+  matching CLI command, or change the policy, then retry.
 
-## Install actions
+When a skill needs other tools, the Gateway picks one installer: Homebrew if
+`skills.install.preferBrew` is on (the default), then `uv`, the Node manager in
+`skills.install.nodeManager`, Homebrew, `go`, or a download. If only downloads are
+available, you choose one.
 
-- `metadata.openclaw.install` defines install options (brew/node/go/uv).
-- The app calls `skills.install` to run installers on the gateway host.
-- Built-in dangerous-code `critical` findings block `skills.install` by default; suspicious findings still warn only. The dangerous override exists on the gateway request, but the default app flow stays fail-closed.
-- If every install option is `download`, the gateway surfaces all download
-  choices.
-- Otherwise, the gateway picks one preferred installer using the current
-  install preferences and host binaries: Homebrew first when
-  `skills.install.preferBrew` is enabled and `brew` exists, then `uv`, then the
-  configured node manager from `skills.install.nodeManager`, then later
-  fallbacks like `go` or `download`.
-- Node install labels reflect the configured node manager, including `yarn`.
+## Configure a skill
 
-## Env/API keys
+Enable a skill or set its API key and environment in the Dashboard. These settings are
+stored on the Gateway under `skills.entries.<skillKey>`.
 
-- The app stores keys in `~/.openclaw/openclaw.json` under `skills.entries.<skillKey>`.
-- `skills.update` patches `enabled`, `apiKey`, and `env`.
+Use **Refresh** to see changes to skill files or connected Macs.
 
-## Remote mode
+## Related
 
-- Install + config updates happen on the gateway host (not the local Mac).
+- [Skills](/tools/skills)
+- [macOS app](/platforms/macos)

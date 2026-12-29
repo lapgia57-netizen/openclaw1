@@ -1,44 +1,28 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+
 type ModelDisplaySelectionParams = {
-  runtimeProvider?: string | null;
-  runtimeModel?: string | null;
-  overrideProvider?: string | null;
-  overrideModel?: string | null;
-  fallbackModel?: string | null;
+  runtimeProvider?: unknown;
+  runtimeModel?: unknown;
+  overrideProvider?: unknown;
+  overrideModel?: unknown;
+  fallbackModel?: unknown;
 };
 
 export function resolveModelDisplayRef(params: ModelDisplaySelectionParams): string | undefined {
-  const runtimeModel = params.runtimeModel?.trim();
-  const runtimeProvider = params.runtimeProvider?.trim();
-  if (runtimeModel) {
-    if (runtimeModel.includes("/")) {
-      return runtimeModel;
+  for (const [modelKey, providerKey] of [
+    ["runtimeModel", "runtimeProvider"],
+    ["overrideModel", "overrideProvider"],
+  ] as const) {
+    const model = normalizeOptionalString(params[modelKey]);
+    const provider = normalizeOptionalString(params[providerKey]);
+    if (model) {
+      return provider && !model.includes("/") ? `${provider}/${model}` : model;
     }
-    if (runtimeProvider) {
-      return `${runtimeProvider}/${runtimeModel}`;
+    if (provider) {
+      return provider;
     }
-    return runtimeModel;
   }
-  if (runtimeProvider) {
-    return runtimeProvider;
-  }
-
-  const overrideModel = params.overrideModel?.trim();
-  const overrideProvider = params.overrideProvider?.trim();
-  if (overrideModel) {
-    if (overrideModel.includes("/")) {
-      return overrideModel;
-    }
-    if (overrideProvider) {
-      return `${overrideProvider}/${overrideModel}`;
-    }
-    return overrideModel;
-  }
-  if (overrideProvider) {
-    return overrideProvider;
-  }
-
-  const fallbackModel = params.fallbackModel?.trim();
-  return fallbackModel || undefined;
+  return normalizeOptionalString(params.fallbackModel);
 }
 
 export function resolveModelDisplayName(params: ModelDisplaySelectionParams): string {
@@ -54,37 +38,38 @@ export function resolveModelDisplayName(params: ModelDisplaySelectionParams): st
 }
 
 type SessionInfoModelSelectionParams = {
-  currentProvider?: string | null;
-  currentModel?: string | null;
-  entryProvider?: string | null;
-  entryModel?: string | null;
-  overrideProvider?: string | null;
-  overrideModel?: string | null;
+  currentProvider?: unknown;
+  currentModel?: unknown;
+  defaultProvider?: unknown;
+  defaultModel?: unknown;
+  entryProvider?: unknown;
+  entryModel?: unknown;
+  overrideProvider?: unknown;
+  overrideModel?: unknown;
 };
 
 export function resolveSessionInfoModelSelection(params: SessionInfoModelSelectionParams): {
   modelProvider?: string;
   model?: string;
 } {
+  const fallbackProvider =
+    normalizeOptionalString(params.currentProvider) ??
+    normalizeOptionalString(params.defaultProvider);
+  const fallbackModel =
+    normalizeOptionalString(params.currentModel) ?? normalizeOptionalString(params.defaultModel);
+
   if (params.entryProvider !== undefined || params.entryModel !== undefined) {
     return {
-      modelProvider: params.entryProvider ?? params.currentProvider ?? undefined,
-      model: params.entryModel ?? params.currentModel ?? undefined,
+      modelProvider: normalizeOptionalString(params.entryProvider) ?? fallbackProvider,
+      model: normalizeOptionalString(params.entryModel) ?? fallbackModel,
     };
   }
 
-  const overrideModel = params.overrideModel?.trim();
-  if (overrideModel) {
-    const overrideProvider = params.overrideProvider?.trim();
-    const currentProvider = params.currentProvider ?? undefined;
-    return {
-      modelProvider: overrideProvider || currentProvider,
-      model: overrideModel,
-    };
-  }
-
+  const overrideModel = normalizeOptionalString(params.overrideModel);
   return {
-    modelProvider: params.currentProvider ?? undefined,
-    model: params.currentModel ?? undefined,
+    modelProvider: overrideModel
+      ? normalizeOptionalString(params.overrideProvider) || fallbackProvider
+      : fallbackProvider,
+    model: overrideModel ?? fallbackModel,
   };
 }

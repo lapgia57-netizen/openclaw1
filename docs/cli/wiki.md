@@ -1,32 +1,20 @@
 ---
-summary: "CLI reference for `openclaw wiki` (memory-wiki vault status, search, compile, lint, apply, bridge, and Obsidian helpers)"
+summary: "CLI reference for `openclaw wiki` (memory-wiki vault status, search, compile, lint, apply, bridge, ChatGPT import, and Obsidian helpers)"
 read_when:
   - You want to use the memory-wiki CLI
   - You are documenting or changing `openclaw wiki`
-title: "wiki"
+title: "Wiki"
 ---
 
 # `openclaw wiki`
 
-Inspect and maintain the `memory-wiki` vault.
+Inspect and maintain the `memory-wiki` vault. Enable the bundled plugin first:
 
-Provided by the bundled `memory-wiki` plugin.
+```bash
+openclaw plugins enable memory-wiki
+```
 
-Related:
-
-- [Memory Wiki plugin](/plugins/memory-wiki)
-- [Memory Overview](/concepts/memory)
-- [CLI: memory](/cli/memory)
-
-## What it is for
-
-Use `openclaw wiki` when you want a compiled knowledge vault with:
-
-- wiki-native search and page reads
-- provenance-rich syntheses
-- contradiction and freshness reports
-- bridge imports from the active memory plugin
-- optional Obsidian CLI helpers
+See the [Memory Wiki plugin](/plugins/memory-wiki) for concepts and configuration.
 
 ## Common commands
 
@@ -39,104 +27,109 @@ openclaw wiki compile
 openclaw wiki lint
 openclaw wiki search "alpha"
 openclaw wiki get entity.alpha --from 1 --lines 80
-
-openclaw wiki apply synthesis "Alpha Summary" \
-  --body "Short synthesis body" \
-  --source-id source.alpha
-
-openclaw wiki apply metadata entity.alpha \
-  --source-id source.alpha \
-  --status review \
-  --question "Still active?"
-
-openclaw wiki bridge import
-openclaw wiki unsafe-local import
-
-openclaw wiki obsidian status
-openclaw wiki obsidian search "alpha"
-openclaw wiki obsidian open syntheses/alpha-summary.md
-openclaw wiki obsidian command workspace:quick-switcher
-openclaw wiki obsidian daily
 ```
+
+- Use `wiki search` and `wiki get` when you need to know which page a fact came
+  from. For broad recall, use `openclaw memory search`.
+- Use `wiki apply` instead of editing generated sections by hand.
+- Run `wiki lint` after larger changes, and before you trust contradictory or
+  low-confidence content.
+
+## Agent selection
+
+When `plugins.entries.memory-wiki.config.vault.scope` is `agent`, each agent has its
+own vault. Choose one with `--agent <id>`; the default is the default agent:
+
+```bash
+openclaw wiki status --agent support
+openclaw wiki ingest ./campaign-notes.md --agent marketing
+```
+
+The option has no effect when the scope is `global`. Gateway clients must pass
+`agentId` on `wiki.*` requests when several agents have their own vaults.
 
 ## Commands
 
 ### `wiki status`
 
-Inspect current vault mode, health, and Obsidian CLI availability.
-
-Use this first when you are unsure whether the vault is initialized, bridge mode
-is healthy, or Obsidian integration is available.
+Show the vault mode, scope, agent, and health, and whether the Obsidian CLI is
+available. In bridge mode, `status` and `doctor` ask the running Gateway.
 
 ### `wiki doctor`
 
-Run wiki health checks and surface configuration or vault problems.
+Report problems and how to fix them. Exits non-zero when unhealthy. Typical issues:
 
-Typical issues include:
-
-- bridge mode enabled without public memory artifacts
+- bridge mode without public memory artifacts
 - invalid or missing vault layout
-- missing external Obsidian CLI when Obsidian mode is expected
+- missing Obsidian CLI when Obsidian mode expects it
 
 ### `wiki init`
 
-Create the wiki vault layout and starter pages.
+Create the vault layout and starter pages.
 
-This initializes the root structure, including top-level indexes and cache
-directories.
+### `wiki ingest <path>`
 
-### `wiki ingest <path-or-url>`
+Import a local Markdown or text file as a source page, then recompile the vault.
+URLs and binary files are not supported. `--title <title>` overrides the title,
+which otherwise comes from the file name.
 
-Import content into the wiki source layer.
+If a file is rejected as not valid UTF-8, save it as UTF-8 and retry. Ingest waits up
+to five minutes when the vault is busy.
 
-Notes:
+### `wiki okf import <path>`
 
-- URL ingest is controlled by `ingest.allowUrlIngest`
-- imported source pages keep provenance in frontmatter
-- auto-compile can run after ingest when enabled
+Import an unpacked Open Knowledge Format (OKF) bundle as pages under `concepts/`,
+then recompile the vault.
+
+```bash
+openclaw wiki okf import ./bundles/ga4
+openclaw wiki search "BigQuery Table" --mode source-evidence --json
+```
+
+Each concept file needs a non-empty `type` field. `index.md` and `log.md` are not
+imported. A damaged concept file is skipped with a warning; an unreadable root
+`index.md` stops the import. After any warning, outdated pages are not removed. Fix
+the file and import again.
 
 ### `wiki compile`
 
-Rebuild indexes, related blocks, dashboards, and compiled digests.
-
-This writes stable machine-facing artifacts under:
-
-- `.openclaw-wiki/cache/agent-digest.json`
-- `.openclaw-wiki/cache/claims.jsonl`
-
-If `render.createDashboards` is enabled, compile also refreshes report pages.
+Rebuild indexes, related blocks, and the compiled digest. With
+`render.createDashboards`, it also refreshes report pages. Run it after bulk
+changes.
 
 ### `wiki lint`
 
-Lint the vault and report:
+Check the vault and write a report covering:
 
-- structural issues
-- provenance gaps
-- contradictions
-- open questions
-- low-confidence pages/claims
-- stale pages/claims
-
-Run this after meaningful wiki updates.
+- broken links, missing or duplicate IDs, and invalid frontmatter
+- missing sources
+- contradictions and open questions
+- low-confidence or stale pages and claims
 
 ### `wiki search <query>`
 
-Search wiki content.
+```bash
+openclaw wiki search "bgroux" --mode find-person
+openclaw wiki search "who knows Teams rollout?" --mode route-question
+openclaw wiki search "strong route Teams" --mode raw-claim --json
+```
 
-Behavior depends on config:
+| `--mode`          | Searches                                       |
+| ----------------- | ---------------------------------------------- |
+| `auto`            | Default                                        |
+| `find-person`     | Names, aliases, handles, IDs, and person pages |
+| `route-question`  | Who to ask, and relationships                  |
+| `source-evidence` | Source pages and evidence fields               |
+| `raw-claim`       | Claim text                                     |
 
-- `search.backend`: `shared` or `local`
-- `search.corpus`: `wiki`, `memory`, or `all`
-
-Use `wiki search` when you want wiki-specific ranking or provenance details.
-For one broad shared recall pass, prefer `openclaw memory search` when the
-active memory plugin exposes shared search.
+`search.backend` (`shared` or `local`) and `search.corpus` (`wiki`, `memory`, or
+`all`) also affect results. When a result matches a claim, JSON includes
+`matchedClaimId`, `matchedClaimStatus`, `matchedClaimConfidence`, `evidenceKinds`,
+and `evidenceSourceIds`.
 
 ### `wiki get <lookup>`
 
-Read a wiki page by id or relative path.
-
-Examples:
+Read a page by ID or relative path. `--from <line>` and `--lines <n>` select a part.
 
 ```bash
 openclaw wiki get entity.alpha
@@ -145,70 +138,90 @@ openclaw wiki get syntheses/alpha-summary.md --from 1 --lines 80
 
 ### `wiki apply`
 
-Apply narrow mutations without freeform page surgery.
+Change a page without breaking its generated sections:
 
-Supported flows include:
+```bash
+openclaw wiki apply synthesis "Alpha Summary" \
+  --body "Short synthesis body" \
+  --source-id source.alpha
 
-- create/update a synthesis page
-- update page metadata
-- attach source ids
-- add questions
-- add contradictions
-- update confidence/status
-- write structured claims
+openclaw wiki apply metadata entity.alpha \
+  --source-id source.alpha \
+  --status review \
+  --question "Still active?"
+```
 
-This command exists so the wiki can evolve safely without manually editing
-managed blocks.
+`apply synthesis <title>` creates or refreshes a summary page.
+`apply metadata <lookup>` updates an existing page.
+
+| Flag                                           | Description                                                                 |
+| ---------------------------------------------- | --------------------------------------------------------------------------- |
+| `--source-id`, `--contradiction`, `--question` | Repeatable lists.                                                           |
+| `--confidence <n>`                             | 0 to 1.                                                                     |
+| `--status <status>`                            | New synthesis pages default to `active`. Omit it to keep the current value. |
+| `--body <text>`, `--body-file <path>`          | Synthesis text. The file must be non-empty UTF-8 text.                      |
+| `--clear-confidence`                           | Remove the stored confidence (`apply metadata` only).                       |
+
+<Warning>
+With `apply metadata`, each list you pass replaces the whole stored list. Read the
+page first and repeat the flag for every value you want to keep.
+</Warning>
+
+To empty a list, use the `wiki_apply` agent tool with an empty array.
 
 ### `wiki bridge import`
 
-Import public memory artifacts from the active memory plugin into bridge-backed
-source pages.
-
-Use this in `bridge` mode when you want the latest exported memory artifacts
-pulled into the wiki vault.
+In `bridge` mode, import the memory artifacts that the active memory plugin
+publishes. With `ingest.autoCompile`, the vault is recompiled afterwards.
 
 ### `wiki unsafe-local import`
 
-Import from explicitly configured local paths in `unsafe-local` mode.
+In `unsafe-local` mode, import from the paths in `unsafeLocal.paths`. Experimental,
+and for the same machine only.
 
-This is intentionally experimental and same-machine only.
+### `wiki chatgpt import`
+
+Import a ChatGPT export as draft source pages:
+
+```bash
+openclaw wiki chatgpt import --export ./chatgpt-export --dry-run
+openclaw wiki chatgpt import --export ./chatgpt-export
+```
+
+| Flag              | Default    | Description                                                   |
+| ----------------- | ---------- | ------------------------------------------------------------- |
+| `--export <path>` | (required) | ChatGPT export directory or `conversations.json` path.        |
+| `--dry-run`       | `false`    | Preview created/updated/skipped counts without writing pages. |
+
+The summary prints an import run ID. Keep it for a rollback.
+
+Importing again keeps your handwritten Notes. If a page's Notes marker is missing,
+that page is not changed; restore the marker and retry. If the export is not valid,
+download a fresh one from ChatGPT.
+
+### `wiki chatgpt rollback <run-id>`
+
+Undo an import run. Pages it created are removed and pages it overwrote are
+restored. Pages you changed since then are moved to
+`.openclaw-wiki/import-runs/<run-id>/recovered/`. If a rollback is interrupted, run
+it again.
 
 ### `wiki obsidian ...`
 
-Obsidian helper commands for vaults running in Obsidian-friendly mode.
+```bash
+openclaw wiki obsidian status
+openclaw wiki obsidian search "alpha"
+openclaw wiki obsidian open syntheses/alpha-summary.md
+openclaw wiki obsidian command workspace:quick-switcher
+openclaw wiki obsidian daily
+```
 
-Subcommands:
+These need the official `obsidian` CLI on `PATH` when `obsidian.useOfficialCli` is
+enabled. That setting cannot be used with `vault.scope: "agent"`.
 
-- `status`
-- `search`
-- `open`
-- `command`
-- `daily`
+## Related
 
-These require the official `obsidian` CLI on `PATH` when
-`obsidian.useOfficialCli` is enabled.
-
-## Practical usage guidance
-
-- Use `wiki search` + `wiki get` when provenance and page identity matter.
-- Use `wiki apply` instead of hand-editing managed generated sections.
-- Use `wiki lint` before trusting contradictory or low-confidence content.
-- Use `wiki compile` after bulk imports or source changes when you want fresh
-  dashboards and compiled digests immediately.
-- Use `wiki bridge import` when bridge mode depends on newly exported memory
-  artifacts.
-
-## Configuration tie-ins
-
-`openclaw wiki` behavior is shaped by:
-
-- `plugins.entries.memory-wiki.config.vaultMode`
-- `plugins.entries.memory-wiki.config.search.backend`
-- `plugins.entries.memory-wiki.config.search.corpus`
-- `plugins.entries.memory-wiki.config.bridge.*`
-- `plugins.entries.memory-wiki.config.obsidian.*`
-- `plugins.entries.memory-wiki.config.render.*`
-- `plugins.entries.memory-wiki.config.context.includeCompiledDigestPrompt`
-
-See [Memory Wiki plugin](/plugins/memory-wiki) for the full config model.
+- [CLI reference](/cli)
+- [Memory wiki](/plugins/memory-wiki)
+- [Memory overview](/concepts/memory)
+- [CLI: memory](/cli/memory)

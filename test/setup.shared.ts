@@ -1,9 +1,29 @@
+import "./vitest/vitest.sqlite-preload.mts";
 import { vi } from "vitest";
+import { installProcessWarningFilter } from "../src/infra/warning-filter.js";
+import {
+  declarePostgresTestRoot,
+  installPostgresTestRootGuard,
+} from "./helpers/postgres-pool-roots.js";
+import { withIsolatedTestHome } from "./test-env.js";
 
-vi.mock("@mariozechner/pi-ai/oauth", () => ({
+declarePostgresTestRoot();
+installPostgresTestRootGuard();
+
+const openAiCodexTokenRefreshTestHook = "__OPENCLAW_TEST_REFRESH_OPENAI_CODEX_TOKEN__";
+type GlobalWithOpenAiCodexTokenRefreshTestHook = typeof globalThis & {
+  [openAiCodexTokenRefreshTestHook]?: ((...args: unknown[]) => unknown) | undefined;
+};
+
+vi.mock("../src/llm/oauth.js", () => ({
   getOAuthApiKey: () => undefined,
   getOAuthProviders: () => [],
   loginOpenAICodex: vi.fn(),
+  refreshOpenAICodexToken: vi.fn((...args: unknown[]) =>
+    (globalThis as GlobalWithOpenAiCodexTokenRefreshTestHook)[openAiCodexTokenRefreshTestHook]?.(
+      ...args,
+    ),
+  ),
 }));
 
 vi.mock("@mariozechner/clipboard", () => ({
@@ -27,20 +47,16 @@ vi.mock("@mariozechner/clipboard", () => ({
   callThreadsafeFunction: () => {},
 }));
 
-// Ensure Vitest environment is properly set.
 process.env.VITEST = "true";
-// Config validation walks plugin manifests; keep an aggressive cache in tests to avoid
-// repeated filesystem discovery across suites/workers.
-process.env.OPENCLAW_PLUGIN_MANIFEST_CACHE_MS ??= "60000";
-// Vitest fork workers can load transitive lockfile helpers many times per worker.
-// Raise listener budget to avoid noisy MaxListeners warnings and warning-stack overhead.
+process.env.OPENCLAW_PROMPT_CACHE_ASSERT ??= "1";
+process.env.OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR ??= "1";
+(globalThis as Record<PropertyKey, unknown>)[Symbol.for("openclaw.codexInstalledAppServer")] = {
+  selection: Promise.resolve(undefined),
+};
 const TEST_PROCESS_MAX_LISTENERS = 256;
 if (process.getMaxListeners() > 0 && process.getMaxListeners() < TEST_PROCESS_MAX_LISTENERS) {
   process.setMaxListeners(TEST_PROCESS_MAX_LISTENERS);
 }
-
-import { installProcessWarningFilter } from "../src/infra/warning-filter.js";
-import { withIsolatedTestHome } from "./test-env.js";
 
 type SharedTestSetupOptions = {
   loadProfileEnv?: boolean;
@@ -48,15 +64,11 @@ type SharedTestSetupOptions = {
 
 const SHARED_TEST_SETUP = Symbol.for("openclaw.sharedTestSetup");
 
-type SharedTestSetupHandle = {
-  cleanup: () => void;
-  tempHome: string;
-};
+type SharedTestSetupHandle = Awaited<ReturnType<typeof withIsolatedTestHome>>;
 
-export function installSharedTestSetup(options?: SharedTestSetupOptions): {
-  cleanup: () => void;
-  tempHome: string;
-} {
+export async function installSharedTestSetup(
+  options?: SharedTestSetupOptions,
+): Promise<SharedTestSetupHandle> {
   const globalState = globalThis as typeof globalThis & {
     [SHARED_TEST_SETUP]?: SharedTestSetupHandle;
   };
@@ -65,24 +77,29 @@ export function installSharedTestSetup(options?: SharedTestSetupOptions): {
     return existing;
   }
 
-  const testEnv = withIsolatedTestHome({
+  const testEnv = await withIsolatedTestHome({
     loadProfileEnv: options?.loadProfileEnv,
   });
   installProcessWarningFilter();
 
   let cleaned = false;
+  const onExit = () => handle.cleanup();
   const handle: SharedTestSetupHandle = {
     tempHome: testEnv.tempHome,
-    cleanup: () => {
+    cleanup: (cleanupOptions) => {
       if (cleaned) {
         return;
       }
       cleaned = true;
-      testEnv.cleanup();
-      delete globalState[SHARED_TEST_SETUP];
+      process.removeListener("exit", onExit);
+      try {
+        testEnv.cleanup(cleanupOptions);
+      } finally {
+        delete globalState[SHARED_TEST_SETUP];
+      }
     },
   };
-  process.once("exit", handle.cleanup);
+  process.once("exit", onExit);
   globalState[SHARED_TEST_SETUP] = handle;
   return handle;
 }

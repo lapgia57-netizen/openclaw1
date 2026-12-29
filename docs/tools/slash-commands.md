@@ -1,31 +1,69 @@
 ---
-summary: "Slash commands: text vs native, config, and supported commands"
+title: "Slash commands"
+sidebarTitle: "Slash commands"
+summary: "All slash commands, directives, and inline shortcuts, with their configuration and permissions."
 read_when:
   - Using or configuring chat commands
   - Debugging command routing or permissions
-title: "Slash Commands"
+  - Understanding how skill commands are registered
 ---
 
-# Slash commands
+OpenClaw recognizes a command only when your message starts with `/`. Text such as
+`Send /model to choose another model.` is not a command.
 
-Commands are handled by the Gateway. Most commands must be sent as a **standalone** message that starts with `/`.
-The host-only bash chat command uses `! <cmd>` (with `/bash <cmd>` as an alias).
+`! <cmd>` (or `/bash <cmd>`) runs a shell command on the Gateway host, or in the session's sandbox when the
+session requires one. It needs command authorization and elevated access. A single `!` requests help.
+Punctuation such as `!?? Really?` or `!!!` and Markdown images such as `![diagram](image.png)` stay in chat.
 
-There are two related systems:
+In a conversation bound to an ACP session, normal text goes to the ACP harness, but `/acp ...`, `/status`, and
+`/session` still go to OpenClaw.
 
-- **Commands**: standalone `/...` messages.
-- **Directives**: `/think`, `/fast`, `/verbose`, `/reasoning`, `/elevated`, `/exec`, `/model`, `/queue`.
-  - Directives are stripped from the message before the model sees it.
-  - In normal chat messages (not directive-only), they are treated as “inline hints” and do **not** persist session settings.
-  - In directive-only messages (the message contains only directives), they persist to the session and reply with an acknowledgement.
-  - Directives are only applied for **authorized senders**. If `commands.allowFrom` is set, it is the only
-    allowlist used; otherwise authorization comes from channel allowlists/pairing plus `commands.useAccessGroups`.
-    Unauthorized senders see directives treated as plain text.
+## Three command types
 
-There are also a few **inline shortcuts** (allowlisted/authorized senders only): `/help`, `/commands`, `/status`, `/whoami` (`/id`).
-They run immediately, are stripped before the model sees the message, and the remaining text continues through the normal flow.
+<CardGroup cols={3}>
+  <Card title="Commands" icon="terminal">
+    Messages with only a command, such as `/new`. The Gateway handles them.
+  </Card>
+  <Card title="Directives" icon="sliders">
+    `/think`, `/fast`, `/verbose`, `/trace`, `/reasoning`, `/elevated`,
+    `/exec`, `/model`, `/queue`. Send one alone to change the session, or put it
+    before a task to change only that message.
+  </Card>
+  <Card title="Inline shortcuts" icon="bolt">
+    `/help`, `/commands`, `/status`, `/whoami`. They run immediately, and the
+    model sees only the remaining text. Text after a leading `/commands` is a
+    search instead and does not reach the model. Authorized senders only.
+  </Card>
+</CardGroup>
 
-## Config
+You can chain directives before a task: `/think high /verbose on explain this code`. There are two exceptions to
+the session rule:
+
+- `/exec security=... ask=...` always applies only to its own message. For the whole session, use
+  [session permission modes](/gateway/permission-modes). `/exec host=... node=...` sent alone does persist.
+- `/model` and `/<alias>` change the session even when they come before a task.
+
+Directives from unauthorized senders are treated as plain text. A mistyped mode such as `/queue backlog` returns
+an error.
+
+Command replies stay in the session history, and the model can see most of them. Login codes, pairing codes, and
+sensitive `/config set` and `/debug set` values are redacted. `/btw` and `/side` are not recorded.
+
+## Fork a conversation
+
+`/fork [title]` copies the current conversation into a new session. In the Control UI, it opens the new session.
+**Fork from here** on a message copies only the conversation before that message.
+
+In a Telegram forum topic, `/fork` creates a new topic in the same supergroup, so the same people can read it.
+Thread bindings must be enabled and the bot needs **Manage Topics**. DMs, channel-direct topics, and groups without
+topics are not supported.
+
+A fork does not copy the workspace or undo changes to files. If a run is active, the fork ends at the last completed
+turn. If `/fork` reports a problem, check the thread list before you retry, because the new topic may exist.
+
+<a id="config" />
+
+## Configuration
 
 ```json5
 {
@@ -39,259 +77,338 @@ They run immediately, are stripped before the model sees the message, and the re
     mcp: false,
     plugins: false,
     debug: false,
-    restart: true,
-    ownerAllowFrom: ["discord:123456789012345678"],
-    ownerDisplay: "raw",
-    ownerDisplaySecret: "${OWNER_ID_HASH_SECRET}",
+    restart: true, // enables /restart and /update
+    ownerAllowFrom: ["discord:user:123456789012345678"],
     allowFrom: {
       "*": ["user1"],
       discord: ["user:123"],
     },
-    useAccessGroups: true,
   },
 }
 ```
 
-- `commands.text` (default `true`) enables parsing `/...` in chat messages.
-  - On surfaces without native commands (WhatsApp/WebChat/Signal/iMessage/Google Chat/Microsoft Teams), text commands still work even if you set this to `false`.
-- `commands.native` (default `"auto"`) registers native commands.
-  - Auto: on for Discord/Telegram; off for Slack (until you add slash commands); ignored for providers without native support.
-  - Set `channels.discord.commands.native`, `channels.telegram.commands.native`, or `channels.slack.commands.native` to override per provider (bool or `"auto"`).
-  - `false` clears previously registered commands on Discord/Telegram at startup. Slack commands are managed in the Slack app and are not removed automatically.
-- `commands.nativeSkills` (default `"auto"`) registers **skill** commands natively when supported.
-  - Auto: on for Discord/Telegram; off for Slack (Slack requires creating a slash command per skill).
-  - Set `channels.discord.commands.nativeSkills`, `channels.telegram.commands.nativeSkills`, or `channels.slack.commands.nativeSkills` to override per provider (bool or `"auto"`).
-- `commands.bash` (default `false`) enables `! <cmd>` to run host shell commands (`/bash <cmd>` is an alias; requires `tools.elevated` allowlists).
-- `commands.bashForegroundMs` (default `2000`) controls how long bash waits before switching to background mode (`0` backgrounds immediately).
-- `commands.config` (default `false`) enables `/config` (reads/writes `openclaw.json`).
-- `commands.mcp` (default `false`) enables `/mcp` (reads/writes OpenClaw-managed MCP config under `mcp.servers`).
-- `commands.plugins` (default `false`) enables `/plugins` (plugin discovery/status plus install + enable/disable controls).
-- `commands.debug` (default `false`) enables `/debug` (runtime-only overrides).
-- `commands.restart` (default `true`) enables `/restart` plus gateway restart tool actions.
-- `commands.ownerAllowFrom` (optional) sets the explicit owner allowlist for owner-only command/tool surfaces. This is separate from `commands.allowFrom`.
-- `commands.ownerDisplay` controls how owner ids appear in the system prompt: `raw` or `hash`.
-- `commands.ownerDisplaySecret` optionally sets the HMAC secret used when `commands.ownerDisplay="hash"`.
-- `commands.allowFrom` (optional) sets a per-provider allowlist for command authorization. When configured, it is the
-  only authorization source for commands and directives (channel allowlists/pairing and `commands.useAccessGroups`
-  are ignored). Use `"*"` for a global default; provider-specific keys override it.
-- `commands.useAccessGroups` (default `true`) enforces allowlists/policies for commands when `commands.allowFrom` is not set.
+<ParamField path="commands.text" type="boolean" default="true">
+  Reads `/...` commands in chat messages. Channels without native commands
+  (WhatsApp, WebChat, Signal, iMessage, Google Chat, Microsoft Teams) accept
+  text commands even when this is `false`.
+</ParamField>
+
+<ParamField path="commands.native" type='boolean | "auto"' default='"auto"'>
+  Registers native commands. Auto: on for Discord/Telegram. Off for Slack.
+  Override per channel with `channels.<provider>.commands.native`. After you set
+  `false` on Discord, old commands may stay visible until removed.
+</ParamField>
+
+<ParamField path="commands.nativeSkills" type='boolean | "auto"' default='"auto"'>
+  Registers skill commands natively when supported. Auto: on for
+  Discord/Telegram. Off for Slack. Override with
+  `channels.<provider>.commands.nativeSkills`.
+</ParamField>
+
+<ParamField path="commands.bash" type="boolean" default="false">
+  Enables `! <cmd>` and `/bash <cmd>`. Requires `tools.elevated` allowlists.
+</ParamField>
+
+<ParamField path="commands.bashForegroundMs" type="number" default="2000">
+  How long bash waits before switching to background mode (`0` backgrounds
+  immediately).
+</ParamField>
+
+<ParamField path="commands.config" type="boolean" default="false">
+  Enables `/config` (reads/writes `openclaw.json`). Owner-only.
+</ParamField>
+
+<ParamField path="commands.mcp" type="boolean" default="false">
+  Enables `/mcp` (reads/writes OpenClaw-managed MCP config under `mcp.servers`). Owner-only.
+</ParamField>
+
+<ParamField path="commands.plugins" type="boolean" default="false">
+  Enables `/plugins` (plugin discovery/status plus install + enable/disable). Owner-only for writes.
+</ParamField>
+
+<ParamField path="commands.debug" type="boolean" default="false">
+  Enables `/debug` (runtime-only config overrides). Owner-only.
+</ParamField>
+
+<ParamField path="commands.restart" type="boolean" default="true">
+  Enables `/restart`, `/update`, restart and update through the `gateway` tool in external chats, and external `SIGUSR2` restart requests.
+</ParamField>
+
+<ParamField path="commands.ownerAllowFrom" type="string[]">
+  Who can use owner-only commands. This is separate from `commands.allowFrom` and
+  DM pairing. Use the channel's direct-user target, for example
+  `discord:user:123456789012345678` or `telegram:123456789`. An entry applies to
+  every account of that channel. To limit it to one account, use
+  `account:<channelId>:<accountId>:<senderId>`, for example
+  `account:nextcloud-talk:personal:users/alice`.
+</ParamField>
+
+If `/restart` or `/update` refuses you, the reply shows the configuration command that adds your ID. CLI pairing
+approval makes the sender an owner only with `--owner`, and only when no owner is configured. The Control UI has an
+owner checkbox for pairing.
+
+Some channel plugins allow commands from owners only, whatever your allowlists say.
+
+<ParamField path="commands.allowFrom" type="object">
+  Who can use commands and directives, per provider. A provider entry overrides
+  `"*"`. When either supplies a list for the current provider, that list controls
+  command authorization, except for Gateway clients with `operator.admin`. If
+  neither supplies a list, the channel's allowlists and pairing apply. Discord
+  entries accept bare user IDs, `user:<id>`, or `discord:<id>`.
+</ParamField>
+
+Gateway clients are matched like this:
+
+- Users with a verified login match by profile ID.
+- Clients other than the Control UI can match by application ID, such as `cli`.
+- Clients that use the shared token or password have no identity, so the `"*"` list blocks them. Give them
+  `operator.admin`, or list your senders under channel keys such as `commands.allowFrom.telegram` and omit `"*"`.
+
+A denied text command from a channel sender gets no reply. Denied native commands and Gateway clients get a refusal.
+
+`/new` and `/reset` do not need owner access, except on channels that allow only owners to use commands. If
+`commands.allowFrom` is set, it applies. Gateway clients need `operator.admin` to reset. If a reset is refused, ask your
+Gateway administrator, or send your message without the command.
 
 ## Command list
 
-Current source-of-truth:
+The commands you see depend on your config, channel, plugins, and skills.
 
-- core built-ins come from `src/auto-reply/commands-registry.shared.ts`
-- generated dock commands come from `src/auto-reply/commands-registry.data.ts`
-- plugin commands come from plugin `registerCommand()` calls
-- actual availability on your gateway still depends on config flags, channel surface, and installed/enabled plugins
+### Core commands
 
-### Core built-in commands
+<AccordionGroup>
+  <Accordion title="Sessions and runs">
+    | Command | Description |
+    | --- | --- |
+    | `/new [model\|default]` | Archive the current session and start a fresh one; `default` clears a pinned model |
+    | `/reset [soft [message]]` | Reset the current session in place. `soft` keeps the transcript, drops reused CLI backend session ids, and reruns startup |
+    | `/name <title>` | Name or rename the current session. Omit the title to see the current name and a suggestion |
+    | `/fork [title]` | Copy the current conversation into an independent session; supported channel threads create a sibling thread |
+    | `/compact [instructions]` | Compact the session context. See [Compaction](/concepts/compaction) |
+    | `/stop` | Abort the current run |
+    | `/session idle <duration\|off>` | Manage thread-binding idle expiry |
+    | `/session max-age <duration\|off>` | Manage thread-binding max-age expiry |
+    | `/export-session [path]` | Owner-only. Export the current session to HTML inside the workspace. Alias: `/export` |
+    | `/export-trajectory [path]` | Export a JSONL trajectory bundle for the current session. Alias: `/trajectory` |
 
-Built-in commands available today:
+    `/export-session` with a path replaces an existing file. Omit the path to
+    get a new filename. Exports include messages marked hidden.
 
-- `/new [model]` starts a new session; `/reset` is the reset alias.
-- `/compact [instructions]` compacts the session context. See [/concepts/compaction](/concepts/compaction).
-- `/stop` aborts the current run.
-- `/session idle <duration|off>` and `/session max-age <duration|off>` manage thread-binding expiry.
-- `/think <off|minimal|low|medium|high|xhigh>` sets the thinking level. Aliases: `/thinking`, `/t`.
-- `/verbose on|off|full` toggles verbose output. Alias: `/v`.
-- `/fast [status|on|off]` shows or sets fast mode.
-- `/reasoning [on|off|stream]` toggles reasoning visibility. Alias: `/reason`.
-- `/elevated [on|off|ask|full]` toggles elevated mode. Alias: `/elev`.
-- `/exec host=<auto|sandbox|gateway|node> security=<deny|allowlist|full> ask=<off|on-miss|always> node=<id>` shows or sets exec defaults.
-- `/model [name|#|status]` shows or sets the model.
-- `/models [provider] [page] [limit=<n>|size=<n>|all]` lists providers or models for a provider.
-- `/queue <mode>` manages queue behavior (`steer`, `interrupt`, `followup`, `collect`, `steer-backlog`) plus options like `debounce:2s cap:25 drop:summarize`.
-- `/help` shows the short help summary.
-- `/commands` shows the generated command catalog.
-- `/tools [compact|verbose]` shows what the current agent can use right now.
-- `/status` shows runtime status, including provider usage/quota when available.
-- `/tasks` lists active/recent background tasks for the current session.
-- `/context [list|detail|json]` explains how context is assembled.
-- `/export-session [path]` exports the current session to HTML. Alias: `/export`.
-- `/whoami` shows your sender id. Alias: `/id`.
-- `/skill <name> [input]` runs a skill by name.
-- `/allowlist [list|add|remove] ...` manages allowlist entries. Text-only.
-- `/approve <id> <decision>` resolves exec approval prompts.
-- `/btw <question>` asks a side question without changing future session context. See [/tools/btw](/tools/btw).
-- `/subagents list|kill|log|info|send|steer|spawn` manages sub-agent runs for the current session.
-- `/acp spawn|cancel|steer|close|sessions|status|set-mode|set|cwd|permissions|timeout|model|reset-options|doctor|install|help` manages ACP sessions and runtime options.
-- `/focus <target>` binds the current Discord thread or Telegram topic/conversation to a session target.
-- `/unfocus` removes the current binding.
-- `/agents` lists thread-bound agents for the current session.
-- `/kill <id|#|all>` aborts one or all running sub-agents.
-- `/steer <id|#> <message>` sends steering to a running sub-agent. Alias: `/tell`.
-- `/config show|get|set|unset` reads or writes `openclaw.json`. Owner-only. Requires `commands.config: true`.
-- `/mcp show|get|set|unset` reads or writes OpenClaw-managed MCP server config under `mcp.servers`. Owner-only. Requires `commands.mcp: true`.
-- `/plugins list|inspect|show|get|install|enable|disable` inspects or mutates plugin state. `/plugin` is an alias. Owner-only for writes. Requires `commands.plugins: true`.
-- `/debug show|set|unset|reset` manages runtime-only config overrides. Owner-only. Requires `commands.debug: true`.
-- `/usage off|tokens|full|cost` controls the per-response usage footer or prints a local cost summary.
-- `/tts on|off|status|provider|limit|summary|audio|help` controls TTS. See [/tools/tts](/tools/tts).
-- `/restart` restarts OpenClaw when enabled. Default: enabled; set `commands.restart: false` to disable it.
-- `/activation mention|always` sets group activation mode.
-- `/send on|off|inherit` sets send policy. Owner-only.
-- `/bash <command>` runs a host shell command. Text-only. Alias: `! <command>`. Requires `commands.bash: true` plus `tools.elevated` allowlists.
-- `!poll [sessionId]` checks a background bash job.
-- `!stop [sessionId]` stops a background bash job.
+    <Note>
+      In the [Control UI](/web/control-ui/chat), `/new` normally opens a separate
+      chat, even from the main session. If you see **Reset conversation?**,
+      confirming resets the current conversation and keeps your dashboard.
+      In both cases, text after `/new` becomes the first message and doesn't choose a model.
+    </Note>
 
-### Generated dock commands
+  </Accordion>
 
-Dock commands are generated from channel plugins with native-command support. Current bundled set:
+  <Accordion title="Model and run controls">
+    | Command | Description |
+    | --- | --- |
+    | `/think <level\|default>` | Set the thinking level or clear the session override. Aliases: `/thinking`, `/t` |
+    | `/verbose on\|off\|full` | Toggle verbose output. Alias: `/v` |
+    | `/trace on\|off` | Toggle plugin trace output for the current session |
+    | `/fast [status\|auto\|on\|off\|ultrafast\|default]` | Show, set, or clear fast mode |
+    | `/reasoning [on\|off\|stream]` | Toggle reasoning visibility. Alias: `/reason` |
+    | `/elevated [on\|off\|ask\|full]` | Toggle elevated mode. Alias: `/elev` |
+    | `/exec host=<auto\|sandbox\|gateway\|node> security=<deny\|allowlist\|full> ask=<off\|on-miss\|always> node=<id>` | Show resolved exec defaults; persist host/node placement, apply security/ask to this message only. See [Session permission modes](/gateway/permission-modes) |
+    | `/login [provider]` | Show sign-in providers, then choose a connection method when several are available. Owner/admin only |
+    | `/login refresh` | Refresh saved sign-in status without signing in again. Owner/admin only |
+    | `/model [name\|default\|list\|status] [-s\|--session\|-a\|--agent\|-g\|--global]` | Show or select a model. `-s` changes only this session; owner/admin `-a` and `-g` also update configured defaults |
+    | `/models [provider] [page] [limit=<n>\|all]` | List configured/auth-available providers or models |
+    | `/queue <mode>` | Manage active-run queue behavior. See [Queue](/concepts/queue) and [Queue steering](/concepts/queue-steering) |
+    | `/followup <message>` | Run this message as a new turn after current and queued work. See [Queue](/concepts/queue) |
+    | `/steer <message>` | Inject guidance into the active run. Alias: `/tell`. See [Steer](/tools/steer) |
 
-- `/dock-discord` (alias: `/dock_discord`)
-- `/dock-mattermost` (alias: `/dock_mattermost`)
-- `/dock-slack` (alias: `/dock_slack`)
-- `/dock-telegram` (alias: `/dock_telegram`)
+    - `/reasoning`, `/verbose`, and `/trace` can reveal internal reasoning or plugin diagnostics. Keep them off in group chats.
+    - `/fast` persists for the session. Use `/fast default` to clear it. `/fast ultra` is the same as `/fast ultrafast`.
+    - What fast mode does depends on the provider. OpenAI and Codex use priority processing, and Anthropic uses `service_tier`. Codex uses Ultrafast only when the model offers it. Set `appServer.enableUltrafast: false` to turn that off.
+
+  </Accordion>
+
+  <Accordion title="Discovery and status">
+    | Command | Description |
+    | --- | --- |
+    | `/help` | Show the short help summary |
+    | `/commands [words]` | Show the generated command catalog, or search it |
+    | `/tools [compact\|verbose]` | Show what the current agent can use right now |
+    | `/status` | Show execution/runtime status, Gateway and system uptime, plugin health, plus provider usage/quota |
+    | `/status plugins` | Show plugin load errors, dependency issues, and compatibility notices. Requires `commands.plugins: true` |
+    | `/goal [status\|start\|edit\|pause\|resume\|complete\|block\|clear] ...` | Manage the session's [goal](/tools/goal) |
+    | `/dashboard [request]` | Create or update the session's dashboard |
+    | `/diagnostics [note]` | Owner-only support-report flow. Asks for exec approval every time |
+    | `/openclaw <request>` | Run the OpenClaw setup and repair helper from an owner DM |
+    | `/context [list\|detail\|map\|json\|help]` | Prompt budget card (bare), or explain how context is assembled |
+    | `/whoami` | Show your sender id. Alias: `/id` |
+    | `/usage off\|tokens\|full\|reset\|cost` | Set the per-response usage footer, or print a local cost summary. `reset` (or `inherit`, `clear`, `default`) returns to the configured default |
+  </Accordion>
+
+  <Accordion title="Skills, allowlists, approvals">
+    | Command | Description |
+    | --- | --- |
+    | `/skill <name> [input]` | Run a skill by name |
+    | `/learn [request]` | Learn from the current conversation or named sources. See [Skill Workshop](/tools/skill-workshop#learn) |
+    | `/learn undo <id>` | Owner-only. Undo everything one background review changed |
+    | `/loop [interval] <prompt>` | Owner-only. Repeat a prompt in this conversation; omit the interval for self-paced checks |
+    | `/loop status` | Owner-only. List loops bound to this conversation |
+    | `/loop stop [name]` | Owner-only. Stop matching loops bound to this conversation |
+    | `/allowlist [list\|add\|remove] ...` | Manage allowlist entries. Text-only |
+    | `/approve <id> <decision>` | Resolve exec, plugin, or OpenClaw change approval prompts |
+    | `/btw <question>` | Ask a side question without changing session context. Alias: `/side`. See [BTW](/tools/btw) |
+  </Accordion>
+
+  <Accordion title="Subagents and ACP">
+    | Command | Description |
+    | --- | --- |
+    | `/subagents list\|log\|info` | Inspect sub-agent runs for the current session |
+    | `/acp spawn\|cancel\|steer\|close\|sessions\|status\|set-mode\|set\|cwd\|permissions\|timeout\|model\|reset-options\|doctor\|install\|help` | Manage ACP sessions and runtime options. Runtime controls require external owner or internal Gateway admin identity |
+    | `/session unbind` | Detach the current conversation without closing its agent session |
+    | `/agents` | List thread-bound agents for the current session |
+  </Accordion>
+
+  <Accordion title="Owner-only writes and admin">
+    | Command | Requires | Description |
+    | --- | --- | --- |
+    | `/config show\|get\|set\|unset` | `commands.config: true` | Read or write `openclaw.json`. Owner-only |
+    | `/mcp show\|get\|set\|unset` | `commands.mcp: true` | Read or write OpenClaw-managed MCP server config. Owner-only |
+    | `/plugins list\|inspect\|show\|get\|install\|enable\|disable` | `commands.plugins: true` | Inspect or mutate plugin state. Owner-only for writes. Alias: `/plugin` |
+    | `/debug show\|set\|unset\|reset` | `commands.debug: true` | Runtime-only config overrides. Owner-only |
+    | `/restart` | `commands.restart: true` (default) | Restart OpenClaw |
+    | `/update` | `commands.restart: true` (default), owner | Update OpenClaw using its configured update channel |
+    | `/send on\|off\|inherit` | owner | Set send policy |
+
+    `/update` works without a working model. Update notices go only to
+    destinations in `commands.ownerAllowFrom` or a linked administrator's direct
+    conversation, on accounts whose `actions.sendMessage` policy allows sends.
+    See [Updating from chat](/install/updating#from-chat).
+
+  </Accordion>
+
+  <Accordion title="Voice, TTS, channel control">
+    | Command | Description |
+    | --- | --- |
+    | `/tts on\|off\|status\|chat\|latest\|provider\|limit\|summary\|audio\|help` | Control TTS. See [TTS](/tools/tts) |
+    | `/activation mention\|always` | Set group activation mode |
+    | `/bash <command>` | Run a shell command on the host, or in the session's sandbox when the session requires one. Alias: `! <command>`. Requires `commands.bash: true` |
+    | `!poll [sessionId]` | Check a background bash job |
+    | `!stop [sessionId]` | Stop a background bash job |
+  </Accordion>
+</AccordionGroup>
 
 ### Bundled plugin commands
 
-Bundled plugins can add more slash commands. Current bundled commands in this repo:
+| Command                                                                             | Description                                                                                                                                                                                    |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/pair [qr\|status\|pending\|approve\|cleanup\|notify]`                             | Manage device pairing. See [Pairing](/channels/pairing)                                                                                                                                        |
+| [`/voice`](/nodes/talk#choose-a-talk-voice-from-chat) `status\|list\|set <voiceId>` | Manage Talk voice config. Discord native name: `/talkvoice`                                                                                                                                    |
+| `/codex <action> ...`                                                               | Bind, steer, and inspect the Codex app-server harness (status, threads, resume, model, fast, permissions, compact, review, mcp, skills, and more). See [Codex harness](/plugins/codex-harness) |
 
-- `/dreaming [on|off|status|help]` toggles memory dreaming. See [Dreaming](/concepts/dreaming).
-- `/pair [qr|status|pending|approve|cleanup|notify]` manages device pairing/setup flow. See [Pairing](/channels/pairing).
-- `/phone status|arm <camera|screen|writes|all> [duration]|disarm` temporarily arms high-risk phone node commands.
-- `/voice status|list [limit]|set <voiceId|name>` manages Talk voice config. On Discord, the native command name is `/talkvoice`.
-- `/card ...` sends LINE rich card presets. See [LINE](/channels/line).
-- `/codex status|models|threads|resume|compact|review|account|mcp|skills` inspects and controls the bundled Codex app-server harness. See [Codex Harness](/plugins/codex-harness).
-- QQBot-only commands:
-  - `/bot-ping`
-  - `/bot-version`
-  - `/bot-help`
-  - `/bot-upgrade`
-  - `/bot-logs`
+LINE-only: `/card ...` (rich card presets, see [LINE](/channels/line))
 
-### Dynamic skill commands
+QQBot-only: `/bot-ping`, `/bot-version`, `/bot-help`, `/bot-upgrade`, `/bot-logs`
 
-User-invocable skills are also exposed as slash commands:
+### Skill commands
 
-- `/skill <name> [input]` always works as the generic entrypoint.
-- skills may also appear as direct commands like `/prose` when the skill/plugin registers them.
-- native skill-command registration is controlled by `commands.nativeSkills` and `channels.<provider>.commands.nativeSkills`.
+- `/skill <name> [input]` always works. It also accepts a
+  [Skill Library](/tools/skills#personal-skills-on-a-shared-gateway) slug that matches one skill.
+- Many skills also have their own command. Names use `a-z0-9_` (max 32 characters), and duplicates get a number. For
+  example, a skill named `dashboard` gets `/dashboard_2`.
+- A skill that declares `command-dispatch: tool` runs a tool directly, without the model.
+- `commands.nativeSkills` and `channels.<provider>.commands.nativeSkills` control native registration.
 
-Notes:
+If you omit an argument, Discord, Telegram, and Slack can show buttons for the choices.
 
-- Commands accept an optional `:` between the command and args (e.g. `/think: high`, `/send: on`, `/help:`).
-- `/new <model>` accepts a model alias, `provider/model`, or a provider name (fuzzy match); if no match, the text is treated as the message body.
-- For full provider usage breakdown, use `openclaw status --usage`.
-- `/allowlist add|remove` requires `commands.config=true` and honors channel `configWrites`.
-- In multi-account channels, config-targeted `/allowlist --account <id>` and `/config set channels.<provider>.accounts.<id>...` also honor the target account's `configWrites`.
-- `/usage` controls the per-response usage footer; `/usage cost` prints a local cost summary from OpenClaw session logs.
-- `/restart` is enabled by default; set `commands.restart: false` to disable it.
-- `/plugins install <spec>` accepts the same plugin specs as `openclaw plugins install`: local path/archive, npm package, or `clawhub:<pkg>`.
-- `/plugins enable|disable` updates plugin config and may prompt for a restart.
-- Discord-only native command: `/vc join|leave|status` controls voice channels (requires `channels.discord.voice` and native commands; not available as text).
-- Discord thread-binding commands (`/focus`, `/unfocus`, `/agents`, `/session idle`, `/session max-age`) require effective thread bindings to be enabled (`session.threadBindings.enabled` and/or `channels.discord.threadBindings.enabled`).
-- ACP command reference and runtime behavior: [ACP Agents](/tools/acp-agents).
-- `/verbose` is meant for debugging and extra visibility; keep it **off** in normal use.
-- `/fast on|off` persists a session override. Use the Sessions UI `inherit` option to clear it and fall back to config defaults.
-- `/fast` is provider-specific: OpenAI/OpenAI Codex map it to `service_tier=priority` on native Responses endpoints, while direct public Anthropic requests, including OAuth-authenticated traffic sent to `api.anthropic.com`, map it to `service_tier=auto` or `standard_only`. See [OpenAI](/providers/openai) and [Anthropic](/providers/anthropic).
-- Tool failure summaries are still shown when relevant, but detailed failure text is only included when `/verbose` is `on` or `full`.
-- `/reasoning` (and `/verbose`) are risky in group settings: they may reveal internal reasoning or tool output you did not intend to expose. Prefer leaving them off, especially in group chats.
-- `/model` persists the new session model immediately.
-- If the agent is idle, the next run uses it right away.
-- If a run is already active, OpenClaw marks a live switch as pending and only restarts into the new model at a clean retry point.
-- If tool activity or reply output has already started, the pending switch can stay queued until a later retry opportunity or the next user turn.
-- **Fast path:** command-only messages from allowlisted senders are handled immediately (bypass queue + model).
-- **Group mention gating:** command-only messages from allowlisted senders bypass mention requirements.
-- **Inline shortcuts (allowlisted senders only):** certain commands also work when embedded in a normal message and are stripped before the model sees the remaining text.
-  - Example: `hey /status` triggers a status reply, and the remaining text continues through the normal flow.
-- Currently: `/help`, `/commands`, `/status`, `/whoami` (`/id`).
-- Unauthorized command-only messages are silently ignored, and inline `/...` tokens are treated as plain text.
-- **Skill commands:** `user-invocable` skills are exposed as slash commands. Names are sanitized to `a-z0-9_` (max 32 chars); collisions get numeric suffixes (e.g. `_2`).
-  - `/skill <name> [input]` runs a skill by name (useful when native command limits prevent per-skill commands).
-  - By default, skill commands are forwarded to the model as a normal request.
-  - Skills may optionally declare `command-dispatch: tool` to route the command directly to a tool (deterministic, no model).
-  - Example: `/prose` (OpenProse plugin) — see [OpenProse](/prose).
-- **Native command arguments:** Discord uses autocomplete for dynamic options (and button menus when you omit required args). Telegram and Slack show a button menu when a command supports choices and you omit the arg.
+## `/tools`: what the agent can use now
 
-## `/tools`
+`/tools` lists what the agent can use in this conversation. The list can change with the agent, channel, thread,
+sender, or model.
 
-`/tools` answers a runtime question, not a config question: **what this agent can use right now in
-this conversation**.
-
-- Default `/tools` is compact and optimized for quick scanning.
-- `/tools verbose` adds short descriptions.
-- Native-command surfaces that support arguments expose the same mode switch as `compact|verbose`.
-- Results are session-scoped, so changing agent, channel, thread, sender authorization, or model can
-  change the output.
-- `/tools` includes tools that are actually reachable at runtime, including core tools, connected
-  plugin tools, and channel-owned tools.
-
-For profile and override editing, use the Control UI Tools panel or config/catalog surfaces instead
-of treating `/tools` as a static catalog.
-
-## Usage surfaces (what shows where)
-
-- **Provider usage/quota** (example: “Claude 80% left”) shows up in `/status` for the current model provider when usage tracking is enabled. OpenClaw normalizes provider windows to `% left`; for MiniMax, remaining-only percent fields are inverted before display, and `model_remains` responses prefer the chat-model entry plus a model-tagged plan label.
-- **Token/cache lines** in `/status` can fall back to the latest transcript usage entry when the live session snapshot is sparse. Existing nonzero live values still win, and transcript fallback can also recover the active runtime model label plus a larger prompt-oriented total when stored totals are missing or smaller.
-- **Per-response tokens/cost** is controlled by `/usage off|tokens|full` (appended to normal replies).
-- `/model status` is about **models/auth/endpoints**, not usage.
-
-## Model selection (`/model`)
-
-`/model` is implemented as a directive.
-
-Examples:
-
-```
-/model
-/model list
-/model 3
-/model openai/gpt-5.4
-/model opus@anthropic:default
-/model status
+```text
+/tools         # compact view
+/tools verbose # with short descriptions
 ```
 
-Notes:
+To change profiles and overrides, use the Control UI Tools panel or config.
 
-- `/model` and `/model list` show a compact, numbered picker (model family + available providers).
-- On Discord, `/model` and `/models` open an interactive picker with provider and model dropdowns plus a Submit step.
-- `/model <#>` selects from that picker (and prefers the current provider when possible).
-- `/model status` shows the detailed view, including configured provider endpoint (`baseUrl`) and API mode (`api`) when available.
+## `/loop`: recurring conversation work
 
-## Debug overrides
+`/loop` is owner-only.
 
-`/debug` lets you set **runtime-only** config overrides (memory, not disk). Owner-only. Disabled by default; enable with `commands.debug: true`.
-
-Examples:
-
-```
-/debug show
-/debug set messages.responsePrefix="[openclaw]"
-/debug set channels.whatsapp.allowFrom=["+1555","+4477"]
-/debug unset messages.responsePrefix
-/debug reset
+```text
+/loop 5m check deploy status    # every 5 minutes
+/loop watch for new issues      # self-paced, up to 1 hour apart while quiet
+/loop status                    # list this conversation's loops
+/loop stop [name]               # remove them
 ```
 
-Notes:
+## `/model`: model selection
 
-- Overrides apply immediately to new config reads, but do **not** write to `openclaw.json`.
-- Use `/debug reset` to clear all overrides and return to the on-disk config.
+| Flag              | Changes                                                                |
+| ----------------- | ---------------------------------------------------------------------- |
+| none              | This session only, unless `agents.defaults.modelSelectionScope` is set |
+| `-s`, `--session` | This session only                                                      |
+| `-a`, `--agent`   | This session and the agent's default. Owner/admin only                 |
+| `-g`, `--global`  | This session and the shared global default. Owner/admin only           |
 
-## Config updates
+[Model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope) can default to
+`"agent"` or `"global"`. Compact `/model model@profile` picks in the Control UI and TUI stay in this chat.
+Add `-a` or `-g` to change a default.
 
-`/config` writes to your on-disk config (`openclaw.json`). Owner-only. Disabled by default; enable with `commands.config: true`.
+[Choose the model when starting a session](/concepts/models#choose-a-model-for-a-session)
+to avoid mid-chat changes to context limits, tool behavior, and prompt caching.
 
-Examples:
+Use `provider/model` or a configured alias. `/<alias>` accepts the same options for aliases in
+`agents.defaults.models` and `agents.entries.<id>.models`. `/default` means `/model default`.
+During automatic fallback, name the model when switching accounts.
 
+To also switch the session's agent runtime, add `--runtime <runtime>`. `--runtime default` follows your config.
+
+```text
+/model             # show current model and usage guidance
+/model list        # browse providers (same as /models)
+/models openai     # list models from a provider
+/model openai/gpt-5.4    # configured scope, or session-only when unset
+/model openai/gpt-5.4 -s # explicit session scope
+/model openai/gpt-5.4 -a # session + agent default update request
+/model openai/gpt-5.4 -g # session + global default update request
+/model default -s        # clear this session's model selection; use configured default
+/model @google:work # switch saved accounts on this model for this session
+/model opus@anthropic:default -s # select model and account
+/model "openai/gpt-5.4"@"openai:owner+work@example.com" -s # quote account names with special characters
+/model default     # use configured default, following the selected scope
+/model status      # detailed view with endpoint and API mode
 ```
+
+In text, `/models openai limit=5` sets the page size (default 20), and `all` shows every model.
+
+On Discord, `/model` and `/models` open a picker. On Telegram, you choose with buttons, and the choice applies to the
+session only. The pickers show only models that `agents.defaults.modelPolicy.allow` permits.
+
+`-g` does not change agents that have their own primary model. Sessions and cron jobs that inherit a changed default
+use it on their next run. If writing the default fails, the session still uses the model you chose.
+
+## `/config`: on-disk config writes
+
+<Note>
+  Owner-only. Disabled by default — enable with `commands.config: true`.
+</Note>
+
+```text
 /config show
-/config show messages.responsePrefix
-/config get messages.responsePrefix
-/config set messages.responsePrefix="[openclaw]"
-/config unset messages.responsePrefix
+/config show channels.whatsapp.responsePrefix
+/config get channels.whatsapp.responsePrefix
+/config set channels.whatsapp.responsePrefix="[openclaw]"
+/config unset channels.whatsapp.responsePrefix
 ```
 
-Notes:
+OpenClaw validates the config before writing and rejects invalid changes.
 
-- Config is validated before write; invalid changes are rejected.
-- `/config` updates persist across restarts.
+## `/mcp`: MCP server config
 
-## MCP updates
-
-`/mcp` writes OpenClaw-managed MCP server definitions under `mcp.servers`. Owner-only. Disabled by default; enable with `commands.mcp: true`.
-
-Examples:
+<Note>
+  Owner-only. Disabled by default — enable with `commands.mcp: true`.
+</Note>
 
 ```text
 /mcp show
@@ -300,16 +417,29 @@ Examples:
 /mcp unset context7
 ```
 
-Notes:
+`/mcp show` redacts credentials. In a group, OpenClaw sends the configuration to the owner privately, or asks the owner
+to retry in a direct chat.
 
-- `/mcp` stores config in OpenClaw config, not Pi-owned project settings.
-- Runtime adapters decide which transports are actually executable.
+## `/debug`: runtime-only overrides
 
-## Plugin updates
+<Note>
+  Owner-only. Disabled by default — enable with `commands.debug: true`.
+  Overrides apply immediately to new config reads but do **not** write to disk.
+</Note>
 
-`/plugins` lets operators inspect discovered plugins and toggle enablement in config. Read-only flows can use `/plugin` as an alias. Disabled by default; enable with `commands.plugins: true`.
+```text
+/debug show
+/debug set channels.whatsapp.responsePrefix="[openclaw]"
+/debug set channels.whatsapp.allowFrom=["+1555","+4477"]
+/debug unset channels.whatsapp.responsePrefix
+/debug reset
+```
 
-Examples:
+## `/plugins`: plugin management
+
+<Note>
+  Owner-only for writes. Disabled by default — enable with `commands.plugins: true`.
+</Note>
 
 ```text
 /plugins
@@ -317,45 +447,114 @@ Examples:
 /plugin show context7
 /plugins enable context7
 /plugins disable context7
+/plugins install <package>
+/plugins install npm:@openclaw/<official-package>
+/plugins install npm:<package> --force
+/plugins install git:<repository>@<ref> --force
 ```
 
-Notes:
+Changes apply to the running Gateway without a restart. New agent turns use the updated plugins.
 
-- `/plugins list` and `/plugins show` use real plugin discovery against the current workspace plus on-disk config.
-- `/plugins enable|disable` updates plugin config only; it does not install or uninstall plugins.
-- After enable/disable changes, restart the gateway to apply them.
+Package names install from ClawHub by default. Sources outside ClawHub and the official catalog show a warning and need
+`--force` after you review them. `--force` can also replace an existing install. It does not bypass
+`security.installPolicy` or blocked ClawHub releases. Marketplace, linked, and pinned installs work only from the shell.
 
-## Surface notes
+If a third-party plugin needs your consent, the reply lists the capabilities it declares. Review them, then run the
+command again with `--accept-capabilities`:
 
-- **Text commands** run in the normal chat session (DMs share `main`, groups have their own session).
-- **Native commands** use isolated sessions:
-  - Discord: `agent:<agentId>:discord:slash:<userId>`
-  - Slack: `agent:<agentId>:slack:slash:<userId>` (prefix configurable via `channels.slack.slashCommand.sessionPrefix`)
-  - Telegram: `telegram:slash:<userId>` (targets the chat session via `CommandTargetSessionKey`)
-- **`/stop`** targets the active chat session so it can abort the current run.
-- **Slack:** `channels.slack.slashCommand` is still supported for a single `/openclaw`-style command. If you enable `commands.native`, you must create one Slack slash command per built-in command (same names as `/help`). Command argument menus for Slack are delivered as ephemeral Block Kit buttons.
-  - Slack native exception: register `/agentstatus` (not `/status`) because Slack reserves `/status`. Text `/status` still works in Slack messages.
+```text
+/plugins install <package> --accept-capabilities
+/plugins enable <plugin-id> --accept-capabilities
+```
 
-## BTW side questions
+## `/trace`: plugin trace output
 
-`/btw` is a quick **side question** about the current session.
+```text
+/trace          # show current trace state
+/trace on
+/trace off
+```
 
-Unlike normal chat:
+`/trace` shows a plugin's trace and debug lines without full verbose mode.
 
-- it uses the current session as background context,
-- it runs as a separate **tool-less** one-shot call,
-- it does not change future session context,
-- it is not written to transcript history,
-- it is delivered as a live side result instead of a normal assistant message.
+## `/btw`: side questions
 
-That makes `/btw` useful when you want a temporary clarification while the main
-task keeps going.
-
-Example:
+`/btw` asks a quick side question about the current session. Alias: `/side`. A question can span several lines.
 
 ```text
 /btw what are we doing right now?
+/side what changed while the main run continued?
 ```
 
-See [BTW Side Questions](/tools/btw) for the full behavior and client UX
-details.
+The answer uses the session's history and model with read-only tools (Codex sessions use Codex's own tools). It does not
+affect later turns. In the Control UI, it opens Side chat. See [BTW side questions](/tools/btw).
+
+## Surface notes
+
+<AccordionGroup>
+  <Accordion title="Session scoping per surface">
+    - **Text commands and native Telegram commands** run in the normal chat session.
+    - **Native Discord commands** use `agent:<agentId>:discord:slash:<userId>`.
+    - **Native Slack commands** use `agent:<agentId>:slack:slash:<userId>`. Change the prefix with `channels.slack.slashCommand.sessionPrefix`.
+
+  </Accordion>
+  <Accordion title="Signing in with /login">
+    - `/login` needs a private chat or a Control UI session. It shows provider buttons. API keys and local setup continue in the Control UI.
+    - `/login codex` uses OpenAI device pairing. `/login openrouter` opens a browser sign-in; see [OpenRouter](/providers/openrouter#getting-started) for address requirements. `/login cancel` cancels a pending sign-in.
+    - New credentials apply to the running Gateway. If the status is unclear, use `/login refresh`, then `/models`. You do not need to sign in again.
+    - If your model restrictions hide every model of the provider, OpenClaw adds `<provider>/*` to them and tells you.
+
+  </Accordion>
+  <Accordion title="Stopping work with /stop">
+    `/stop` ends the active run and its commands, and reports an error if it cannot confirm that. Services started with `background: true` keep running, so stop those separately.
+
+  </Accordion>
+  <Accordion title="Slack specifics">
+    `channels.slack.slashCommand` supports a single `/openclaw`-style command.
+    With `commands.native: true`, create one Slack slash command per built-in
+    command. Register `/agentstatus` (not `/status`) because Slack reserves
+    `/status`. Text `/status` still works in Slack messages.
+  </Accordion>
+  <Accordion title="Commands inside a message">
+    - Inline shortcuts work only in messages that start with `/`. `Please explain /status` does not run a command.
+    - In the Control UI, a command you select from the menu in the middle of a draft runs on its own and leaves the draft unsent. Selecting a skill inserts a `$skill-name` reference instead.
+    - On external channels, text commands from unauthorized senders are ignored.
+
+  </Accordion>
+  <Accordion title="Argument notes">
+    - Commands accept an optional `:` between the command and args (`/think: high`, `/send: on`).
+    - `/new <model>` accepts an alias, `provider/model`, or a provider name. If nothing matches, the text becomes your message. `/new default` starts with the configured default model.
+    - `/allowlist add|remove` requires `commands.config: true` and honors channel `configWrites`.
+
+  </Accordion>
+</AccordionGroup>
+
+## Provider usage and status
+
+- `/status` shows the provider's usage or quota when usage tracking is enabled. It also shows `Execution` (host or sandbox)
+  and `Runtime` (OpenClaw, Codex, a CLI backend, or an ACP backend).
+- `/usage off|tokens|full` controls tokens and cost on each response.
+- `/model status` shows models, auth, and endpoints, not usage.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Skills" href="/tools/skills" icon="puzzle-piece">
+    How skill slash commands are registered and gated.
+  </Card>
+  <Card title="Creating skills" href="/tools/skills#create-a-skill" icon="hammer">
+    Build a skill that registers its own slash command.
+  </Card>
+  <Card title="BTW" href="/tools/btw" icon="comments">
+    Side questions without changing session context.
+  </Card>
+  <Card title="Steer" href="/tools/steer" icon="compass">
+    Guide the agent mid-run with `/steer`.
+  </Card>
+  <Card title="Configuration reference" href="/gateway/configuration-reference" icon="sliders">
+    Settings that change how slash commands are resolved and gated.
+  </Card>
+  <Card title="OpenProse migration" href="/prose" icon="pen-nib">
+    Where the removed `/prose` command went.
+  </Card>
+</CardGroup>

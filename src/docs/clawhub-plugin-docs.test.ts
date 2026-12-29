@@ -1,15 +1,24 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { validateExternalCodePluginPackageJson } from "../../packages/plugin-package-contract/src/index.js";
+import { validateExternalCodePluginPackageJson } from "../../packages/plugin-package-contract/src/index.ts";
 
 const DOCS_ROOT = path.join(process.cwd(), "docs");
 const pluginDocs = [
-  path.join(DOCS_ROOT, "tools", "clawhub.md"),
   path.join(DOCS_ROOT, "plugins", "building-plugins.md"),
   path.join(DOCS_ROOT, "plugins", "sdk-setup.md"),
   path.join(DOCS_ROOT, "plugins", "sdk-provider-plugins.md"),
+  path.join(DOCS_ROOT, "plugins", "sdk-provider-plugins", "model-catalogs.md"),
+  path.join(DOCS_ROOT, "plugins", "sdk-provider-plugins", "hook-families.md"),
+  path.join(DOCS_ROOT, "plugins", "sdk-provider-plugins", "runtime-hooks.md"),
+  path.join(DOCS_ROOT, "plugins", "sdk-provider-plugins", "voice-and-audio.md"),
+  path.join(DOCS_ROOT, "plugins", "sdk-provider-plugins", "media-and-search.md"),
 ];
+
+async function readPluginPackageSnippet(): Promise<unknown> {
+  const file = path.join(DOCS_ROOT, "snippets", "plugin-publish", "minimal-package.json");
+  return JSON.parse(await fs.readFile(file, "utf8"));
+}
 
 function extractNamedJsonBlock(markdown: string, label: string) {
   const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -27,12 +36,7 @@ function extractNamedJsonBlock(markdown: string, label: string) {
 
 describe("ClawHub plugin docs", () => {
   it("keeps the canonical plugin-publish snippets contract-valid", async () => {
-    const packageJson = JSON.parse(
-      await fs.readFile(
-        path.join(DOCS_ROOT, "snippets", "plugin-publish", "minimal-package.json"),
-        "utf8",
-      ),
-    ) as unknown;
+    const packageJson = await readPluginPackageSnippet();
     const pluginManifest = JSON.parse(
       await fs.readFile(
         path.join(DOCS_ROOT, "snippets", "plugin-publish", "minimal-openclaw.plugin.json"),
@@ -40,9 +44,14 @@ describe("ClawHub plugin docs", () => {
       ),
     ) as { id?: unknown; configSchema?: unknown };
 
-    expect(validateExternalCodePluginPackageJson(packageJson).issues).toEqual([]);
+    expect(validateExternalCodePluginPackageJson(packageJson).issues).toStrictEqual([]);
     expect(typeof pluginManifest.id).toBe("string");
-    expect(pluginManifest.configSchema).toBeTruthy();
+    const { configSchema } = pluginManifest;
+    if (configSchema === null) {
+      throw new Error("expected minimal plugin config schema");
+    }
+    expect(typeof configSchema).toBe("object");
+    expect(Array.isArray(configSchema)).toBe(false);
   });
 
   it("does not tell plugin authors to use bare clawhub publish", async () => {
@@ -53,12 +62,7 @@ describe("ClawHub plugin docs", () => {
   });
 
   it("keeps the canonical package snippet embedded in the primary plugin docs", async () => {
-    const snippet = JSON.parse(
-      await fs.readFile(
-        path.join(DOCS_ROOT, "snippets", "plugin-publish", "minimal-package.json"),
-        "utf8",
-      ),
-    ) as unknown;
+    const snippet = await readPluginPackageSnippet();
     const buildingPlugins = await fs.readFile(
       path.join(DOCS_ROOT, "plugins", "building-plugins.md"),
       "utf8",

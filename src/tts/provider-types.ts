@@ -1,37 +1,15 @@
 import type { TalkProviderConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.js";
-
-export type SpeechProviderId = string;
-
-export type SpeechSynthesisTarget = "audio-file" | "voice-note";
-
-export type SpeechProviderConfig = Record<string, unknown>;
-
-export type SpeechProviderOverrides = Record<string, unknown>;
+import type { ResolvedTtsPersona, TtsModelOverrideConfig } from "../config/types.tts.js";
+import type {
+  SpeechProviderConfig,
+  SpeechProviderId,
+  SpeechProviderOverrides,
+  SpeechSynthesisTarget,
+} from "./tts-runtime-types.js";
 
 export type SpeechModelOverridePolicy = {
-  enabled: boolean;
-  allowText: boolean;
-  allowProvider: boolean;
-  allowVoice: boolean;
-  allowModelId: boolean;
-  allowVoiceSettings: boolean;
-  allowNormalization: boolean;
-  allowSeed: boolean;
-};
-
-export type TtsDirectiveOverrides = {
-  ttsText?: string;
-  provider?: SpeechProviderId;
-  providerOverrides?: Record<string, SpeechProviderOverrides>;
-};
-
-export type TtsDirectiveParseResult = {
-  cleanedText: string;
-  ttsText?: string;
-  hasDirective: boolean;
-  overrides: TtsDirectiveOverrides;
-  warnings: string[];
+  [Key in keyof TtsModelOverrideConfig]-?: Exclude<TtsModelOverrideConfig[Key], undefined>;
 };
 
 export type SpeechProviderConfiguredContext = {
@@ -47,36 +25,17 @@ export type SpeechSynthesisRequest = {
   target: SpeechSynthesisTarget;
   providerOverrides?: SpeechProviderOverrides;
   timeoutMs: number;
+  signal?: AbortSignal;
 };
 
-export type SpeechSynthesisResult = {
-  audioBuffer: Buffer;
-  outputFormat: string;
-  fileExtension: string;
-  voiceCompatible: boolean;
-};
+export type SpeechSynthesisStreamRequest = SpeechSynthesisRequest;
 
-export type SpeechTelephonySynthesisRequest = {
-  text: string;
-  cfg: OpenClawConfig;
-  providerConfig: SpeechProviderConfig;
-  timeoutMs: number;
-};
+export type SpeechTelephonySynthesisRequest = Omit<SpeechSynthesisRequest, "target">;
 
-export type SpeechTelephonySynthesisResult = {
-  audioBuffer: Buffer;
-  outputFormat: string;
-  sampleRate: number;
-};
-
-export type SpeechVoiceOption = {
-  id: string;
-  name?: string;
-  category?: string;
-  description?: string;
-  locale?: string;
-  gender?: string;
-  personalities?: string[];
+export type SpeechProviderPrepareSynthesisContext = SpeechSynthesisRequest & {
+  isTalk?: boolean;
+  persona?: ResolvedTtsPersona;
+  personaProviderConfig?: SpeechProviderConfig;
 };
 
 export type SpeechListVoicesRequest = {
@@ -84,6 +43,7 @@ export type SpeechListVoicesRequest = {
   providerConfig?: SpeechProviderConfig;
   apiKey?: string;
   baseUrl?: string;
+  timeoutMs?: number;
 };
 
 export type SpeechProviderResolveConfigContext = {
@@ -96,14 +56,9 @@ export type SpeechDirectiveTokenParseContext = {
   key: string;
   value: string;
   policy: SpeechModelOverridePolicy;
+  selectedProvider?: SpeechProviderId;
   providerConfig?: SpeechProviderConfig;
   currentOverrides?: SpeechProviderOverrides;
-};
-
-export type SpeechDirectiveTokenParseResult = {
-  handled: boolean;
-  overrides?: SpeechProviderOverrides;
-  warnings?: string[];
 };
 
 export type SpeechProviderResolveTalkConfigContext = {

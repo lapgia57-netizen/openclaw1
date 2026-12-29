@@ -1,12 +1,12 @@
-import { resolveChannelPreviewStreamMode } from "openclaw/plugin-sdk/channel-streaming";
-
-export type TelegramPreviewStreamMode = "off" | "partial" | "block";
+import {
+  resolveChannelPreviewStreamMode,
+  type StreamingMode,
+} from "openclaw/plugin-sdk/channel-outbound";
 
 export function resolveTelegramPreviewStreamMode(
   params: {
-    streamMode?: unknown;
     streaming?: unknown;
   } = {},
-): TelegramPreviewStreamMode {
-  return resolveChannelPreviewStreamMode(params, "partial");
+): StreamingMode {
+  return resolveChannelPreviewStreamMode(params, "progress");
 }

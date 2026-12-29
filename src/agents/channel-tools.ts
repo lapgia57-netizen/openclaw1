@@ -1,104 +1,49 @@
+import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { getChannelPlugin, listChannelPlugins } from "../channels/plugins/index.js";
 import {
-  createMessageActionDiscoveryContext,
-  resolveMessageActionDiscoveryForPlugin,
-  resolveMessageActionDiscoveryChannelId,
-  __testing as messageActionTesting,
+  type ChannelMessageActionDiscoveryInput,
+  type MessageActionDiscoverySteps,
+  resolveCurrentMessageActionDiscoverySteps,
+  type PreparedMessageToolCatalog,
 } from "../channels/plugins/message-action-discovery.js";
+import {
+  channelPluginHasNativeApprovalPromptUi,
+  NATIVE_APPROVAL_PROMPT_RUNTIME_CAPABILITY,
+} from "../channels/plugins/native-approval-prompt.js";
 import type {
   ChannelAgentTool,
   ChannelMessageActionName,
 } from "../channels/plugins/types.public.js";
 import { normalizeAnyChannelId } from "../channels/registry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isAccountEnabled } from "../shared/account-enabled.js";
+import { setChannelAgentToolMeta } from "./channel-tool-metadata.js";
 
-type ChannelAgentToolMeta = {
-  channelId: string;
+export { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
+
+type ChannelMessageActionDiscoveryParams = Omit<
+  ChannelMessageActionDiscoveryInput,
+  "channel" | "currentChannelProvider"
+> & {
+  preparedMessageToolCatalog?: PreparedMessageToolCatalog;
 };
 
-const channelAgentToolMeta = new WeakMap<ChannelAgentTool, ChannelAgentToolMeta>();
-
-export function getChannelAgentToolMeta(tool: ChannelAgentTool): ChannelAgentToolMeta | undefined {
-  return channelAgentToolMeta.get(tool);
-}
-
-export function copyChannelAgentToolMeta(source: ChannelAgentTool, target: ChannelAgentTool): void {
-  const meta = channelAgentToolMeta.get(source);
-  if (meta) {
-    channelAgentToolMeta.set(target, meta);
-  }
-}
-
-/**
- * Get the list of supported message actions for a specific channel.
- * Returns an empty array if channel is not found or has no actions configured.
- */
-export function listChannelSupportedActions(params: {
-  cfg?: OpenClawConfig;
-  channel?: string;
-  currentChannelId?: string | null;
-  currentThreadTs?: string | null;
-  currentMessageId?: string | number | null;
-  accountId?: string | null;
-  sessionKey?: string | null;
-  sessionId?: string | null;
-  agentId?: string | null;
-  requesterSenderId?: string | null;
-  senderIsOwner?: boolean;
-}): ChannelMessageActionName[] {
-  const channelId = resolveMessageActionDiscoveryChannelId(params.channel);
-  if (!channelId) {
-    return [];
-  }
-  const plugin = getChannelPlugin(channelId as Parameters<typeof getChannelPlugin>[0]);
-  if (!plugin?.actions) {
-    return [];
-  }
-  return resolveMessageActionDiscoveryForPlugin({
-    pluginId: plugin.id,
-    actions: plugin.actions,
-    context: createMessageActionDiscoveryContext(params),
-    includeActions: true,
-  }).actions;
-}
-
-/**
- * Get the list of all supported message actions across all configured channels.
- */
-export function listAllChannelSupportedActions(params: {
-  cfg?: OpenClawConfig;
-  currentChannelId?: string | null;
-  currentThreadTs?: string | null;
-  currentMessageId?: string | number | null;
-  accountId?: string | null;
-  sessionKey?: string | null;
-  sessionId?: string | null;
-  agentId?: string | null;
-  requesterSenderId?: string | null;
-  senderIsOwner?: boolean;
-}): ChannelMessageActionName[] {
-  const actions = new Set<ChannelMessageActionName>();
-  for (const plugin of listChannelPlugins()) {
-    const channelActions = resolveMessageActionDiscoveryForPlugin({
-      pluginId: plugin.id,
-      actions: plugin.actions,
-      context: createMessageActionDiscoveryContext({
-        ...params,
-        currentChannelProvider: plugin.id,
-      }),
-      includeActions: true,
-    }).actions;
-    for (const action of channelActions) {
-      actions.add(action);
-    }
-  }
-  return Array.from(actions);
+export function* listChannelSupportedActionsSteps(
+  params: ChannelMessageActionDiscoveryParams & { channel?: string },
+): MessageActionDiscoverySteps<ChannelMessageActionName[]> {
+  const discovered = yield* resolveCurrentMessageActionDiscoverySteps(
+    { ...params, cfg: params.cfg ?? {} },
+    { includeActions: true },
+  );
+  return discovered?.actions ?? [];
 }
 
 export function listChannelAgentTools(params: { cfg?: OpenClawConfig }): ChannelAgentTool[] {
-  // Channel docking: aggregate channel-owned tools (login, etc.).
   const tools: ChannelAgentTool[] = [];
   for (const plugin of listChannelPlugins()) {
+    if (!isAccountEnabled(params.cfg?.channels?.[plugin.id])) {
+      continue;
+    }
     const entry = plugin.agentTools;
     if (!entry) {
       continue;
@@ -106,7 +51,7 @@ export function listChannelAgentTools(params: { cfg?: OpenClawConfig }): Channel
     const resolved = typeof entry === "function" ? entry(params) : entry;
     if (Array.isArray(resolved)) {
       for (const tool of resolved) {
-        channelAgentToolMeta.set(tool, { channelId: plugin.id });
+        setChannelAgentToolMeta(tool, { channelId: plugin.id });
       }
       tools.push(...resolved);
     }
@@ -114,12 +59,19 @@ export function listChannelAgentTools(params: { cfg?: OpenClawConfig }): Channel
   return tools;
 }
 
-export function resolveChannelMessageToolHints(params: {
+type ChannelPromptParams = {
   cfg?: OpenClawConfig;
   channel?: string | null;
   accountId?: string | null;
-}): string[] {
+};
+
+function resolveEnabledPromptChannelId(params: ChannelPromptParams) {
   const channelId = normalizeAnyChannelId(params.channel);
+  return channelId && isAccountEnabled(params.cfg?.channels?.[channelId]) ? channelId : undefined;
+}
+
+export function resolveChannelMessageToolHints(params: ChannelPromptParams): string[] {
+  const channelId = resolveEnabledPromptChannelId(params);
   if (!channelId) {
     return [];
   }
@@ -127,37 +79,30 @@ export function resolveChannelMessageToolHints(params: {
   if (!resolve) {
     return [];
   }
-  const cfg = params.cfg ?? ({} as OpenClawConfig);
-  return (resolve({ cfg, accountId: params.accountId }) ?? [])
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+  const cfg = params.cfg ?? {};
+  return normalizeStringEntries(resolve({ cfg, accountId: params.accountId }));
 }
 
-export function resolveChannelMessageToolCapabilities(params: {
-  cfg?: OpenClawConfig;
-  channel?: string | null;
-  accountId?: string | null;
-}): string[] {
-  const channelId = normalizeAnyChannelId(params.channel);
+export function resolveChannelPromptCapabilities(params: ChannelPromptParams): string[] {
+  const channelId = resolveEnabledPromptChannelId(params);
   if (!channelId) {
     return [];
   }
-  const resolve = getChannelPlugin(channelId)?.agentPrompt?.messageToolCapabilities;
-  if (!resolve) {
-    return [];
+  const plugin = getChannelPlugin(channelId);
+  const cfg = params.cfg ?? {};
+  const capabilities = normalizeStringEntries(
+    plugin?.agentPrompt?.messageToolCapabilities?.({ cfg, accountId: params.accountId }) ?? [],
+  );
+  if (channelPluginHasNativeApprovalPromptUi(plugin)) {
+    capabilities.push(NATIVE_APPROVAL_PROMPT_RUNTIME_CAPABILITY);
   }
-  const cfg = params.cfg ?? ({} as OpenClawConfig);
-  return (resolve({ cfg, accountId: params.accountId }) ?? [])
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+  return capabilities;
 }
 
-export function resolveChannelReactionGuidance(params: {
-  cfg?: OpenClawConfig;
-  channel?: string | null;
-  accountId?: string | null;
-}): { level: "minimal" | "extensive"; channel: string } | undefined {
-  const channelId = normalizeAnyChannelId(params.channel);
+export function resolveChannelReactionGuidance(
+  params: ChannelPromptParams,
+): { level: "minimal" | "extensive"; channel: string } | undefined {
+  const channelId = resolveEnabledPromptChannelId(params);
   if (!channelId) {
     return undefined;
   }
@@ -165,7 +110,7 @@ export function resolveChannelReactionGuidance(params: {
   if (!resolve) {
     return undefined;
   }
-  const cfg = params.cfg ?? ({} as OpenClawConfig);
+  const cfg = params.cfg ?? {};
   const resolved = resolve({ cfg, accountId: params.accountId });
   if (!resolved?.level) {
     return undefined;
@@ -175,9 +120,3 @@ export function resolveChannelReactionGuidance(params: {
     channel: resolved.channelLabel?.trim() || channelId,
   };
 }
-
-export const __testing = {
-  resetLoggedListActionErrors() {
-    messageActionTesting.resetLoggedMessageActionErrors();
-  },
-};

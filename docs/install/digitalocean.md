@@ -6,14 +6,17 @@ read_when:
 title: "DigitalOcean"
 ---
 
-# DigitalOcean
+Run a persistent OpenClaw Gateway on a DigitalOcean Droplet (~$6/month for the 1 GB Basic plan).
 
-Run a persistent OpenClaw Gateway on a DigitalOcean Droplet.
+For cheaper or free options:
+
+- [Hetzner](/install/hetzner) -- more cores/RAM per dollar.
+- [Oracle Cloud](/install/oracle) -- Always Free ARM tier (up to 4 OCPU, 24 GB RAM). Signup can be difficult.
 
 ## Prerequisites
 
 - DigitalOcean account ([signup](https://cloud.digitalocean.com/registrations/new))
-- SSH key pair (or willingness to use password auth)
+- SSH key pair or a password
 - About 20 minutes
 
 ## Setup
@@ -41,14 +44,23 @@ Run a persistent OpenClaw Gateway on a DigitalOcean Droplet.
 
     apt update && apt upgrade -y
 
-    # Install Node.js 24
+    # Install Node.js 24 LTS
     curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
     apt install -y nodejs
 
-    # Install OpenClaw
-    curl -fsSL https://openclaw.ai/install.sh | bash
+    # Install OpenClaw; run onboarding later as the non-root owner.
+    curl -fsSL https://openclaw.ai/install.sh | bash -s -- --no-onboard
+
+    # Create the non-root user that will own OpenClaw state and services.
+    adduser openclaw
+    usermod -aG sudo openclaw
+    loginctl enable-linger openclaw
+
+    su - openclaw
     openclaw --version
     ```
+
+    Use the root shell only for system bootstrap. Run OpenClaw commands as the non-root `openclaw` user so state lives under `/home/openclaw/.openclaw/` and the Gateway installs as that user's systemd `--user` service.
 
   </Step>
 
@@ -57,21 +69,19 @@ Run a persistent OpenClaw Gateway on a DigitalOcean Droplet.
     openclaw onboard --install-daemon
     ```
 
-    The wizard walks you through model auth, channel setup, gateway token generation, and daemon installation (systemd).
-
   </Step>
 
   <Step title="Add swap (recommended for 1 GB Droplets)">
     ```bash
-    fallocate -l 2G /swapfile
-    chmod 600 /swapfile
-    mkswap /swapfile
-    swapon /swapfile
-    echo '/swapfile none swap sw 0 0' >> /etc/fstab
+    sudo fallocate -l 2G /swapfile
+    sudo chmod 600 /swapfile
+    sudo mkswap /swapfile
+    sudo swapon /swapfile
+    echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
     ```
   </Step>
 
-  <Step title="Verify the gateway">
+  <Step title="Verify the Gateway">
     ```bash
     openclaw status
     systemctl --user status openclaw-gateway.service
@@ -80,7 +90,7 @@ Run a persistent OpenClaw Gateway on a DigitalOcean Droplet.
   </Step>
 
   <Step title="Access the Control UI">
-    The gateway binds to loopback by default. Pick one of these options.
+    The Gateway binds to loopback by default. Pick one of these options.
 
     **Option A: SSH tunnel (simplest)**
 
@@ -94,25 +104,41 @@ Run a persistent OpenClaw Gateway on a DigitalOcean Droplet.
     **Option B: Tailscale Serve**
 
     ```bash
-    curl -fsSL https://tailscale.com/install.sh | sh
-    tailscale up
+    curl -fsSL https://tailscale.com/install.sh | sudo sh
+    sudo tailscale up
     openclaw config set gateway.tailscale.mode serve
     openclaw gateway restart
     ```
 
     Then open `https://<magicdns>/` from any device on your tailnet.
 
-    **Option C: Tailnet bind (no Serve)**
-
-    ```bash
-    openclaw config set gateway.bind tailnet
-    openclaw gateway restart
-    ```
-
-    Then open `http://<tailscale-ip>:18789` (token required).
+    Serve signs people in with their tailnet identity instead of the Gateway token. To require the token or a password, set `gateway.auth.allowTailscale: false` and `gateway.auth.mode: "token"` or `"password"`. HTTP API endpoints always need the normal Gateway credentials.
 
   </Step>
 </Steps>
+
+## Persistence and backups
+
+OpenClaw state lives under:
+
+- `~/.openclaw/` -- `openclaw.json`, channel/provider credentials, shared and per-agent SQLite auth stores, and session data.
+- `~/.openclaw/workspace/` -- the agent workspace (SOUL.md, memory, artifacts).
+
+These survive Droplet reboots. To create a backup archive:
+
+```bash
+openclaw backup create --verify
+```
+
+Copy the archive off the Droplet. To restore it, follow
+[Restore a full archive](/install/backups#restore-a-full-archive). DigitalOcean snapshots
+back up the whole Droplet instead.
+
+## 1 GB RAM tips
+
+- Add the swap file above.
+- Use API-based models. Local models do not fit in 1 GB.
+- Watch memory with `free -h` and `htop`.
 
 ## Troubleshooting
 
@@ -120,10 +146,17 @@ Run a persistent OpenClaw Gateway on a DigitalOcean Droplet.
 
 **Port already in use** -- Run `lsof -i :18789` to find the process, then stop it.
 
-**Out of memory** -- Verify swap is active with `free -h`. If still hitting OOM, use API-based models (Claude, GPT) rather than local models, or upgrade to a 2 GB Droplet.
+**Out of memory** -- Check that swap is active with `free -h`, or upgrade to a 2 GB Droplet.
 
 ## Next steps
 
 - [Channels](/channels) -- connect Telegram, WhatsApp, Discord, and more
 - [Gateway configuration](/gateway/configuration) -- all config options
 - [Updating](/install/updating) -- keep OpenClaw up to date
+
+## Related
+
+- [Install overview](/install)
+- [Fly.io](/install/fly)
+- [Hetzner](/install/hetzner)
+- [VPS hosting](/vps)

@@ -5,48 +5,29 @@ read_when:
 title: "Tlon"
 ---
 
-# Tlon
+Tlon is a decentralized messenger built on Urbit. OpenClaw connects to your Urbit ship and
+responds to DMs, group DMs, and group chat messages.
 
-Tlon is a decentralized messenger built on Urbit. OpenClaw connects to your Urbit ship and can
-respond to DMs and group chat messages. Group replies require an @ mention by default and can
-be further restricted via allowlists.
+<a id="capabilities" />
 
-Status: bundled plugin. DMs, group mentions, thread replies, rich text formatting, and
-image uploads are supported. Reactions and polls are not yet supported.
+It supports threads, rich text, images, and owner approvals. Reactions work only via the
+[bundled skill](#bundled-skill). Polls are not supported.
 
-## Bundled plugin
+<a id="bundled-plugin" />
 
-Tlon ships as a bundled plugin in current OpenClaw releases, so normal packaged
-builds do not need a separate install.
-
-If you are on an older build or a custom install that excludes Tlon, install it
-manually:
-
-Install via CLI (npm registry):
+## Install
 
 ```bash
 openclaw plugins install @openclaw/tlon
 ```
 
-Local checkout (when running from a git repo):
-
-```bash
-openclaw plugins install ./path/to/local/tlon-plugin
-```
-
-Details: [Plugins](/tools/plugin)
-
 ## Setup
 
-1. Ensure the Tlon plugin is available.
-   - Current packaged OpenClaw releases already bundle it.
-   - Older/custom installs can add it manually with the commands above.
-2. Gather your ship URL and login code.
-3. Configure `channels.tlon`.
-4. Restart the gateway.
-5. DM the bot or mention it in a group channel.
+```bash
+openclaw channels add --channel tlon --ship ~sampel-palnet --url https://your-ship-host --code lidlut-tabwed-pillex-ridrup
+```
 
-Minimal config (single account):
+Or edit config directly:
 
 ```json5
 {
@@ -56,84 +37,67 @@ Minimal config (single account):
       ship: "~sampel-palnet",
       url: "https://your-ship-host",
       code: "lidlut-tabwed-pillex-ridrup",
-      ownerShip: "~your-main-ship", // recommended: your ship, always allowed
+      ownerShip: "~your-main-ship", // recommended: your ship, always authorized
     },
   },
 }
 ```
 
+Run `+code` in the ship's dojo to print the current login code. It rotates, so re-read it whenever
+authentication starts failing.
+
+Check `openclaw channels status --probe`, then DM the bot or @ mention it in a group channel.
+
 ## Private/LAN ships
 
-By default, OpenClaw blocks private/internal hostnames and IP ranges for SSRF protection.
-If your ship is running on a private network (localhost, LAN IP, or internal hostname),
-you must explicitly opt in:
+OpenClaw blocks private and internal addresses by default. For a ship on localhost or a LAN, opt in.
+Only do this for a ship URL you trust; it disables SSRF protection for that account's requests:
 
 ```json5
 {
   channels: {
     tlon: {
       url: "http://localhost:8080",
-      allowPrivateNetwork: true,
+      network: {
+        dangerouslyAllowPrivateNetwork: true,
+      },
     },
   },
 }
 ```
 
-This applies to URLs like:
-
-- `http://localhost:8080`
-- `http://192.168.x.x:8080`
-- `http://my-ship.local:8080`
-
-⚠️ Only enable this if you trust your local network. This setting disables SSRF protections
-for requests to your ship URL.
+IPv6 literals need brackets, such as `http://[::1]:8080`. `openclaw doctor --fix` migrates
+`channels.tlon.allowPrivateNetwork` from older configs.
 
 ## Group channels
 
-Auto-discovery is enabled by default. You can also pin channels manually:
+Pin channels manually, or turn on auto-discovery:
 
 ```json5
 {
   channels: {
     tlon: {
       groupChannels: ["chat/~host-ship/general", "chat/~host-ship/support"],
+      autoDiscoverChannels: true,
     },
   },
 }
 ```
 
-Disable auto-discovery:
-
-```json5
-{
-  channels: {
-    tlon: {
-      autoDiscoverChannels: false,
-    },
-  },
-}
-```
+`autoDiscoverChannels` defaults to `false`; the setup wizard suggests turning it on. It finds joined
+group channels at startup, on accepted invites, and every 2 minutes.
 
 ## Access control
 
-DM allowlist (empty = no DMs allowed, use `ownerShip` for approval flow):
+`dmAllowlist` applies only to verified 1:1 DMs (empty = only `ownerShip`). Group authorization
+defaults to `restricted` per channel; `defaultAuthorizedShips` sets a baseline that channel rules
+override:
 
 ```json5
 {
   channels: {
     tlon: {
       dmAllowlist: ["~zod", "~nec"],
-    },
-  },
-}
-```
-
-Group authorization (restricted by default):
-
-```json5
-{
-  channels: {
-    tlon: {
       defaultAuthorizedShips: ["~zod"],
       authorization: {
         channelRules: {
@@ -151,140 +115,187 @@ Group authorization (restricted by default):
 }
 ```
 
+### Citations
+
+<Warning>
+Admitted senders can cite posts from channels they cannot read themselves, and the bot adds that
+content to the agent's context. Set `channels.tlon.crossChannelCitations: false` to expand only
+citations from the channel the message was posted in.
+</Warning>
+
+With auto-discovery off, citations expand only from channels in `groupChannels`. With it on, they
+can expand from any channel the bot ship can read, including Notebook and Gallery channels. Citations
+in a 1:1 DM from `ownerShip` always expand from any readable channel.
+
+### Mentions and threads
+
+Group replies need an @ mention (e.g. `~your-bot-ship`). Once the bot has replied inside a thread, it
+keeps responding there without one.
+
+- `channels.tlon.implicitMentions.threadParticipation: false` requires a mention for those
+  follow-ups (per account: `channels.tlon.accounts.<id>.implicitMentions`). `replyToBot` and
+  `quotedBot` have no effect on Tlon.
+- `channels.tlon.requireMentionInBotThreads` applies to threads whose root this account's ship wrote:
+  `false` accepts unmentioned replies, `true` always requires a mention. Override it with
+  `accounts.<id>.requireMentionInBotThreads` or, most specifically,
+  `authorization.channelRules.<nest>.requireMentionInBotThreads`. Sender authorization still applies.
+
 ## Owner and approval system
 
-Set an owner ship to receive approval requests when unauthorized users try to interact:
+Set `channels.tlon.ownerShip` to your main ship. The owner is authorized everywhere and does not need
+to be in any allowlist; its DM and group invites are always accepted.
+
+With `ownerShip` set, the owner gets a DM to approve:
+
+- DM requests from ships not on `dmAllowlist`
+- Group DM enablement requests, or each group DM message under `approve-each`
+- Mentions in channels where the sender fails authorization
+- Group invites that are not auto-accepted
+
+Without `ownerShip`, these are dropped and logged.
+
+| Owner reply                                 | Effect                                                             |
+| ------------------------------------------- | ------------------------------------------------------------------ |
+| `approve` / `deny` / `block`                | Acts only when exactly one request is pending; otherwise lists IDs |
+| `approve <id>` / `deny <id>` / `block <id>` | Acts on a specific pending approval                                |
+| `unblock ~ship`                             | Reverses a native block                                            |
+| `blocked`                                   | Lists currently blocked ships                                      |
+| `pending`                                   | Lists pending approval requests                                    |
+
+Up to 100 approvals can be pending. When the queue is full, the owner gets one notice and new
+requests are not admitted; requesters must retry after you resolve some.
+
+### Group DMs
+
+<Warning>
+Tlon does not authenticate group DM (club) authors, participants, or membership. Enabling a club
+means accepting **unverified input** with the agent's normal permitted tools, from anyone in it now
+or later. Owner and admin commands and `dmAllowlist` access work only in a verified 1:1 DM.
+</Warning>
+
+By default, the first message in an unknown club sends the owner one enablement request. Approving it
+processes that message and enables automatic replies for the club. Other messages sent while the
+request is pending must be resent.
 
 ```json5
 {
   channels: {
     tlon: {
-      ownerShip: "~your-main-ship",
+      clubPolicy: "approve-once", // Default; alternatives: "approve-each", "disabled"
+      clubRules: {
+        "0v1.abcde": "allow",
+        "0v2.defgh": "deny",
+      },
     },
   },
 }
 ```
 
-The owner ship is **automatically authorized everywhere** — DM invites are auto-accepted and
-channel messages are always allowed. You don't need to add the owner to `dmAllowlist` or
-`defaultAuthorizedShips`.
+- `approve-each` requires approval for every message, even in an allowed club. `disabled` ignores all
+  club messages.
+- Denying or blocking a club request saves a `deny` rule for the club only. To re-enable it, change
+  the rule to `allow`.
+- Without `ownerShip`, enable clubs through `clubRules`; unknown clubs are dropped with a log message.
+- Named accounts can override `accounts.<id>.clubPolicy` and `accounts.<id>.clubRules`.
 
-When set, the owner receives DM notifications for:
-
-- DM requests from ships not in the allowlist
-- Mentions in channels without authorization
-- Group invite requests
+After upgrading from a version without club rules, enable each existing club once. If you approve a DM
+request from before the upgrade, the sender must resend the message.
 
 ## Auto-accept settings
 
-Auto-accept DM invites (for ships in dmAllowlist):
-
 ```json5
 {
   channels: {
     tlon: {
-      autoAcceptDmInvites: true,
-    },
-  },
-}
-```
-
-Auto-accept group invites:
-
-```json5
-{
-  channels: {
-    tlon: {
+      autoAcceptDmInvites: true, // from ships on dmAllowlist
       autoAcceptGroupInvites: true,
+      groupInviteAllowlist: ["~zod"], // empty = no non-owner invites accepted
     },
   },
 }
 ```
+
+## Hot-reload via Urbit settings store
+
+On first run, OpenClaw copies these settings into the ship's `%settings` agent (desk `moltbot`,
+bucket `tlon`), then reads them live from there: `clubPolicy`, `clubRules`, `channelRules`,
+`dmAllowlist`, `groupInviteAllowlist`, `groupChannels`, `defaultAuthorizedShips`,
+`autoDiscoverChannels`, `autoAcceptDmInvites`, `autoAcceptGroupInvites`, `ownerShip`, and
+`showModelSignature`. A value in the settings store wins over file config. Change it with a Landscape
+client or the bundled skill; no restart is needed. An empty saved `clubRules` object removes saved
+grants.
 
 ## Delivery targets (CLI/cron)
 
-Use these with `openclaw message send` or cron delivery:
-
 - DM: `~sampel-palnet` or `dm/~sampel-palnet`
 - Group: `chat/~host-ship/channel` or `group:~host-ship/channel`
+- Group DM: `club:0v1.abcde` (use the club ID shown in its approval request)
 
 ## Bundled skill
 
-The Tlon plugin includes a bundled skill ([`@tloncorp/tlon-skill`](https://github.com/tloncorp/tlon-skill))
-that provides CLI access to Tlon operations:
+The plugin bundles [`@tloncorp/tlon-skill`](https://github.com/tloncorp/tlon-skill), a CLI for
+direct Urbit operations: activity, channels, contacts, groups, hooks, message history and search, DMs
+(send, react, accept/decline), posts (react, delete), notebook posts, and plugin settings.
 
-- **Contacts**: get/update profiles, list contacts
-- **Channels**: list, create, post messages, fetch history
-- **Groups**: list, create, manage members
-- **DMs**: send messages, react to messages
-- **Reactions**: add/remove emoji reactions to posts and DMs
-- **Settings**: manage plugin permissions via slash commands
+<a id="inbound-durability" />
 
-The skill is automatically available when the plugin is installed.
+## Notes
 
-## Capabilities
-
-| Feature         | Status                                  |
-| --------------- | --------------------------------------- |
-| Direct messages | ✅ Supported                            |
-| Groups/channels | ✅ Supported (mention-gated by default) |
-| Threads         | ✅ Supported (auto-replies in thread)   |
-| Rich text       | ✅ Markdown converted to Tlon format    |
-| Images          | ✅ Uploaded to Tlon storage             |
-| Reactions       | ✅ Via [bundled skill](#bundled-skill)  |
-| Polls           | ❌ Not yet supported                    |
-| Native commands | ✅ Supported (owner-only by default)    |
+- Received messages survive a Gateway restart. A crash during handoff can replay a turn, so agent
+  actions with external side effects may run twice.
+- The agent gets the last 10 messages of a thread as context.
+- Asking for a channel summary (for example "summarize this channel") runs a built-in history
+  summary instead of a normal reply.
+- `channels.tlon.mediaMaxMb` limits each image in MiB, with a 6 MiB ceiling. Precedence:
+  `accounts.<id>.mediaMaxMb`, the channel value, then `agents.defaults.mediaMaxMb`. With a cap, an
+  image that cannot be checked or downloaded fails the send; without one, it is sent as a link.
 
 ## Troubleshooting
 
-Run this ladder first:
+Start with the [command ladder](/channels/troubleshooting#command-ladder). Common failures:
 
-```bash
-openclaw status
-openclaw gateway status
-openclaw logs --follow
-openclaw doctor
-```
-
-Common failures:
-
-- **DMs ignored**: sender not in `dmAllowlist` and no `ownerShip` configured for approval flow.
-- **Group messages ignored**: channel not discovered or sender not authorized.
-- **Connection errors**: check ship URL is reachable; enable `allowPrivateNetwork` for local ships.
-- **Auth errors**: verify login code is current (codes rotate).
+- **DMs ignored**: sender not in `dmAllowlist` and no `ownerShip` configured for the approval flow.
+- **Group DMs ignored**: approve the club enablement request or configure `clubRules`; check for
+  a deny rule or `clubPolicy: "disabled"`.
+- **Group messages ignored**: channel not discovered/pinned, or sender fails authorization with no
+  `ownerShip` to queue an approval.
+- **Connection errors**: check the ship URL is reachable; set
+  `network.dangerouslyAllowPrivateNetwork` for local ships.
+- **Auth errors**: copy the current login code from your ship.
 
 ## Configuration reference
 
 Full configuration: [Configuration](/gateway/configuration)
 
-Provider options:
-
-- `channels.tlon.enabled`: enable/disable channel startup.
-- `channels.tlon.ship`: bot's Urbit ship name (e.g. `~sampel-palnet`).
-- `channels.tlon.url`: ship URL (e.g. `https://sampel-palnet.tlon.network`).
-- `channels.tlon.code`: ship login code.
-- `channels.tlon.allowPrivateNetwork`: allow localhost/LAN URLs (SSRF bypass).
-- `channels.tlon.ownerShip`: owner ship for approval system (always authorized).
-- `channels.tlon.dmAllowlist`: ships allowed to DM (empty = none).
-- `channels.tlon.autoAcceptDmInvites`: auto-accept DMs from allowlisted ships.
-- `channels.tlon.autoAcceptGroupInvites`: auto-accept all group invites.
-- `channels.tlon.autoDiscoverChannels`: auto-discover group channels (default: true).
-- `channels.tlon.groupChannels`: manually pinned channel nests.
-- `channels.tlon.defaultAuthorizedShips`: ships authorized for all channels.
-- `channels.tlon.authorization.channelRules`: per-channel auth rules.
-- `channels.tlon.showModelSignature`: append model name to messages.
-
-## Notes
-
-- Group replies require a mention (e.g. `~your-bot-ship`) to respond.
-- Thread replies: if the inbound message is in a thread, OpenClaw replies in-thread.
-- Rich text: Markdown formatting (bold, italic, code, headers, lists) is converted to Tlon's native format.
-- Images: URLs are uploaded to Tlon storage and embedded as image blocks.
+| Key                                                    | Meaning                                                                                                                      |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `channels.tlon.enabled`                                | Enable/disable channel startup.                                                                                              |
+| `channels.tlon.ship`                                   | Bot's Urbit ship name (e.g. `~sampel-palnet`).                                                                               |
+| `channels.tlon.url`                                    | Ship URL (e.g. `https://sampel-palnet.tlon.network`).                                                                        |
+| `channels.tlon.code`                                   | Ship login code.                                                                                                             |
+| `channels.tlon.network.dangerouslyAllowPrivateNetwork` | Allow localhost/LAN ship URLs.                                                                                               |
+| `channels.tlon.ownerShip`                              | Owner ship: always authorized, receives approval requests.                                                                   |
+| `channels.tlon.dmAllowlist`                            | Ships allowed to DM (empty = none besides owner).                                                                            |
+| `channels.tlon.clubPolicy`                             | Club admission: `approve-once` (default), `approve-each`, or `disabled`.                                                     |
+| `channels.tlon.clubRules`                              | Club IDs mapped to `allow` or `deny`.                                                                                        |
+| `channels.tlon.autoAcceptDmInvites`                    | Auto-accept DMs from ships in `dmAllowlist`.                                                                                 |
+| `channels.tlon.autoAcceptGroupInvites`                 | Auto-accept group invites from `groupInviteAllowlist`.                                                                       |
+| `channels.tlon.groupInviteAllowlist`                   | Ships whose group invites are auto-accepted.                                                                                 |
+| `channels.tlon.autoDiscoverChannels`                   | Auto-discover joined group channels (default: `false`).                                                                      |
+| `channels.tlon.groupChannels`                          | Manually pinned channel nests.                                                                                               |
+| `channels.tlon.crossChannelCitations`                  | `false` expands only same-channel citations.                                                                                 |
+| `channels.tlon.implicitMentions.threadParticipation`   | Let participated-thread follow-ups bypass mention gating.                                                                    |
+| `channels.tlon.requireMentionInBotThreads`             | Override mention gating in threads this account's ship started.                                                              |
+| `channels.tlon.defaultAuthorizedShips`                 | Ships authorized for all channels (used when no rule matches).                                                               |
+| `channels.tlon.authorization.channelRules`             | Per-channel-nest auth mode, allowlist, and optional `requireMentionInBotThreads`.                                            |
+| `channels.tlon.mediaMaxMb`                             | Per-image limit in MiB.                                                                                                      |
+| `channels.tlon.showModelSignature`                     | Append `_[Generated by <model>]_` to replies.                                                                                |
+| `channels.tlon.responsePrefix`                         | Automatic reply prefix: literal, `"auto"`, or a template such as `"[{model}]"`; account overrides win, and `""` disables it. |
+| `channels.tlon.accounts.<id>`                          | Additional named accounts (multi-ship setups).                                                                               |
 
 ## Related
 
 - [Channels Overview](/channels) — all supported channels
-- [Pairing](/channels/pairing) — DM authentication and pairing flow
 - [Groups](/channels/groups) — group chat behavior and mention gating
-- [Channel Routing](/channels/channel-routing) — session routing for messages
+- [Channel routing](/channels/channel-routing) — session routing for messages
 - [Security](/gateway/security) — access model and hardening

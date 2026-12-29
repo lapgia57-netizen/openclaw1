@@ -1,6 +1,8 @@
-import { normalizeProviderId } from "../agents/provider-id.js";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { loadPluginRegistrySnapshotWithMetadata } from "./plugin-registry.js";
+import type { LoadPluginRegistryParams, PluginRegistrySnapshot } from "./plugin-registry.js";
 import { getPluginRegistryState } from "./runtime-state.js";
-const BUNDLED_SYNTHETIC_AUTH_PROVIDER_REFS = ["claude-cli", "ollama", "xai"] as const;
+import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 
 function uniqueProviderRefs(values: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -17,25 +19,62 @@ function uniqueProviderRefs(values: readonly string[]): string[] {
   return next;
 }
 
-export function resolveRuntimeSyntheticAuthProviderRefs(): string[] {
-  const registry = getPluginRegistryState()?.activeRegistry;
-  if (registry) {
-    return uniqueProviderRefs([
-      ...(registry.providers ?? [])
-        .filter(
-          (entry) =>
-            "resolveSyntheticAuth" in entry.provider &&
-            typeof entry.provider.resolveSyntheticAuth === "function",
-        )
-        .map((entry) => entry.provider.id),
-      ...(registry.cliBackends ?? [])
-        .filter(
-          (entry) =>
-            "resolveSyntheticAuth" in entry.backend &&
-            typeof entry.backend.resolveSyntheticAuth === "function",
-        )
-        .map((entry) => entry.backend.id),
-    ]);
+export function listManifestSyntheticAuthProviderRefs(index: PluginRegistrySnapshot): string[] {
+  return uniqueProviderRefs(index.plugins.flatMap((plugin) => plugin.syntheticAuthRefs ?? []));
+}
+
+export function resolveManifestSyntheticAuthProviderRefState(
+  params: SyntheticAuthProviderRefParams = {},
+): { refs: string[]; complete: boolean } {
+  if (params.index && (params.registryDiagnostics?.length ?? 0) > 0) {
+    return { refs: [], complete: false };
   }
-  return uniqueProviderRefs(BUNDLED_SYNTHETIC_AUTH_PROVIDER_REFS);
+  const result = loadPluginRegistrySnapshotWithMetadata(params);
+  if (result.source !== "persisted" && result.source !== "provided") {
+    return { refs: [], complete: false };
+  }
+  return {
+    refs: listManifestSyntheticAuthProviderRefs(result.snapshot),
+    complete: true,
+  };
+}
+
+type SyntheticAuthProviderRefParams = LoadPluginRegistryParams & {
+  index?: PluginRegistrySnapshot;
+  registryDiagnostics?: readonly unknown[];
+};
+
+export function resolveRuntimeSyntheticAuthProviderRefs(
+  params: SyntheticAuthProviderRefParams = {},
+): string[] {
+  return resolveRuntimeSyntheticAuthProviderRefState(params).refs;
+}
+
+export function resolveRuntimeSyntheticAuthProviderRefState(
+  params: SyntheticAuthProviderRefParams = {},
+): { refs: string[]; complete: boolean } {
+  const registry = getPluginRuntimeGenerationRegistry() ?? getPluginRegistryState()?.activeRegistry;
+  if (registry) {
+    return {
+      refs: uniqueProviderRefs([
+        ...registry.plugins.flatMap((plugin) => plugin.syntheticAuthRefs ?? []),
+        ...(registry.providers ?? [])
+          .filter(
+            (entry) =>
+              typeof entry.provider.resolveSyntheticAuth === "function" ||
+              typeof entry.provider.prepareSyntheticAuth === "function",
+          )
+          .map((entry) => entry.provider.id),
+        ...registry.cliBackends
+          .filter(
+            (entry) =>
+              "resolveSyntheticAuth" in entry.backend &&
+              typeof entry.backend.resolveSyntheticAuth === "function",
+          )
+          .map((entry) => entry.backend.id),
+      ]),
+      complete: true,
+    };
+  }
+  return resolveManifestSyntheticAuthProviderRefState(params);
 }

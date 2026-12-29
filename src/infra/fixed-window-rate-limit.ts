@@ -1,28 +1,22 @@
-export type FixedWindowRateLimiter = {
-  consume: () => {
-    allowed: boolean;
-    retryAfterMs: number;
-    remaining: number;
-  };
-  reset: () => void;
-};
+import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
+import { monotonicNow } from "../shared/monotonic-time.js";
 
-export function createFixedWindowRateLimiter(params: {
+export function createFixedWindowBudget(params: {
   maxRequests: number;
   windowMs: number;
   now?: () => number;
-}): FixedWindowRateLimiter {
-  const maxRequests = Math.max(1, Math.floor(params.maxRequests));
-  const windowMs = Math.max(1, Math.floor(params.windowMs));
-  const now = params.now ?? Date.now;
+}) {
+  const maxRequests = resolveIntegerOption(params.maxRequests, 1, { min: 1 });
+  const windowMs = resolveIntegerOption(params.windowMs, 1, { min: 1 });
+  const now = params.now ?? monotonicNow;
 
   let count = 0;
-  let windowStartMs = 0;
+  let windowStartMs: number | undefined;
 
   return {
     consume() {
       const nowMs = now();
-      if (nowMs - windowStartMs >= windowMs) {
+      if (windowStartMs === undefined || nowMs - windowStartMs >= windowMs) {
         windowStartMs = nowMs;
         count = 0;
       }
@@ -30,19 +24,13 @@ export function createFixedWindowRateLimiter(params: {
         return {
           allowed: false,
           retryAfterMs: Math.max(0, windowStartMs + windowMs - nowMs),
-          remaining: 0,
         };
       }
       count += 1;
       return {
         allowed: true,
         retryAfterMs: 0,
-        remaining: Math.max(0, maxRequests - count),
       };
-    },
-    reset() {
-      count = 0;
-      windowStartMs = 0;
     },
   };
 }

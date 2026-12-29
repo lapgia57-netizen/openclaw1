@@ -1,154 +1,234 @@
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import type { NormalizedUsage } from "../agents/usage.js";
+import type { GetReplyOptions } from "../auto-reply/get-reply-options.types.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type {
   ReplyDispatchKind,
   ReplyDispatcher,
 } from "../auto-reply/reply/reply-dispatcher.types.js";
-import type { FinalizedMsgContext } from "../auto-reply/templating.js";
+import type { PrepareAssistantTranscriptMessage } from "../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { TtsAutoMode } from "../config/types.tts.js";
-import {
-  PLUGIN_PROMPT_MUTATION_RESULT_FIELDS,
-  stripPromptMutationFieldsFromLegacyHookResult,
-} from "./hook-before-agent-start.types.js";
+import type { InstallPolicyRequestKind as PluginInstallRequestKind } from "../security/install-policy.js";
 import type {
-  PluginHookBeforeAgentStartEvent,
-  PluginHookBeforeAgentStartResult,
+  PluginHookAgentContext,
+  PluginHookContextWindow,
+} from "./hook-agent-context.types.js";
+import type {
+  PluginHookAgentEndEvent,
+  PluginHookBeforeAgentFinalizeEvent,
+  PluginHookBeforeAgentFinalizeResult,
+} from "./hook-agent-finalize.types.js";
+import type {
+  PluginHookBeforeAgentRunEvent,
   PluginHookBeforeModelResolveEvent,
   PluginHookBeforeModelResolveResult,
   PluginHookBeforePromptBuildEvent,
   PluginHookBeforePromptBuildResult,
 } from "./hook-before-agent-start.types.js";
+import type { PluginHookBeforeToolCallResult } from "./hook-before-tool-call-result.js";
+import type { PluginHookChannelPairingRequestedHandler } from "./hook-channel-pairing.types.js";
+import type { InputGateDecision } from "./hook-decision-types.js";
 import type {
+  PluginHookCronChangedEvent,
+  PluginHookCronReconciledContext,
+  PluginHookCronReconciledEvent,
+  PluginHookGatewayContext,
+  PluginHookGatewayStartEvent,
+  PluginHookGatewayStopEvent,
+} from "./hook-gateway.types.js";
+import type { AsyncPluginHook } from "./hook-handler.types.js";
+import type {
+  PluginMessageHookHandlerMap,
+  PluginHookMessageContext,
   PluginHookInboundClaimContext,
   PluginHookInboundClaimEvent,
-  PluginHookMessageContext,
-  PluginHookMessageReceivedEvent,
-  PluginHookMessageSendingEvent,
-  PluginHookMessageSendingResult,
-  PluginHookMessageSentEvent,
 } from "./hook-message.types.js";
+import { MODEL_HOOK_METADATA, type ModelRequestHooks } from "./hook-model.types.js";
+import type { PluginHookReplyDispatchEvent } from "./hook-reply-dispatch-event.types.js";
+import type { PluginHookRunStoppedHandler } from "./hook-run-stopped.types.js";
+import type { PluginHookSkillChangedEvent, PluginHookSkillContext } from "./hook-skill.types.js";
+import type {
+  PluginHookBeforeToolCallEvent,
+  PluginHookToolContext,
+} from "./hook-tool-context.types.js";
+import type {
+  PluginAgentTurnPrepareEvent,
+  PluginAgentTurnPrepareResult,
+  PluginHeartbeatPromptContributionEvent,
+  PluginHeartbeatPromptContributionResult,
+} from "./host-hook-turn-types.js";
+import type { SkillInstallSpecMetadata } from "./install-security-scan.types.js";
+import type { PluginHookSessionContext } from "./session-end-transcript.js";
+
+export type { PluginHookReplyDispatchEvent } from "./hook-reply-dispatch-event.types.js";
 
 export type {
-  PluginHookBeforeAgentStartEvent,
-  PluginHookBeforeAgentStartOverrideResult,
-  PluginHookBeforeAgentStartResult,
+  PluginHookAgentContext,
+  PluginHookToolAuthority,
+} from "./hook-agent-context.types.js";
+export type {
+  PluginHookAgentEndEvent,
+  PluginHookBeforeAgentFinalizeEvent,
+  PluginHookBeforeAgentFinalizeResult,
+} from "./hook-agent-finalize.types.js";
+
+export type {
+  PluginHookBeforeAgentRunEvent,
+  PluginHookBeforeModelResolveAttachment,
   PluginHookBeforeModelResolveEvent,
   PluginHookBeforeModelResolveResult,
   PluginHookBeforePromptBuildEvent,
   PluginHookBeforePromptBuildResult,
 } from "./hook-before-agent-start.types.js";
+export type {
+  PluginHookChannelChatContext,
+  PluginHookChannelContext,
+  PluginHookChannelSenderContext,
+} from "./hook-channel-context.types.js";
+export type {
+  PluginAgentTurnPrepareEvent,
+  PluginAgentTurnPrepareResult,
+  PluginHeartbeatPromptContributionEvent,
+  PluginHeartbeatPromptContributionResult,
+} from "./host-hook-turn-types.js";
+export type {
+  PluginHookInboundClaimContext,
+  PluginHookInboundClaimEvent,
+  PluginHookInboundMessageMetadata,
+  PluginHookLocation,
+  PluginHookMediaFact,
+  PluginHookMessageReceivedEvent,
+  PluginHookProviderUpdate,
+} from "./hook-message.types.js";
 export {
-  PLUGIN_PROMPT_MUTATION_RESULT_FIELDS,
-  stripPromptMutationFieldsFromLegacyHookResult,
-} from "./hook-before-agent-start.types.js";
+  PluginApprovalResolutions,
+  type PluginApprovalResolution,
+  type PluginHookBeforeToolCallResult,
+} from "./hook-before-tool-call-result.js";
 export type {
-  PluginHookInboundClaimContext,
-  PluginHookInboundClaimEvent,
-  PluginHookMessageContext,
-  PluginHookMessageReceivedEvent,
-  PluginHookMessageSendingEvent,
-  PluginHookMessageSendingResult,
-  PluginHookMessageSentEvent,
-} from "./hook-message.types.js";
+  PluginHookSkillArtifact,
+  PluginHookSkillChangedEvent,
+  PluginHookSkillContext,
+} from "./hook-skill.types.js";
 
-export type PluginHookName =
-  | "before_model_resolve"
-  | "before_prompt_build"
-  | "before_agent_start"
-  | "before_agent_reply"
-  | "llm_input"
-  | "llm_output"
-  | "agent_end"
-  | "before_compaction"
-  | "after_compaction"
-  | "before_reset"
-  | "inbound_claim"
-  | "message_received"
-  | "message_sending"
-  | "message_sent"
-  | "before_tool_call"
-  | "after_tool_call"
-  | "tool_result_persist"
-  | "before_message_write"
-  | "session_start"
-  | "session_end"
-  | "subagent_spawning"
-  | "subagent_delivery_target"
-  | "subagent_spawned"
-  | "subagent_ended"
-  | "gateway_start"
-  | "gateway_stop"
-  | "before_dispatch"
-  | "reply_dispatch"
-  | "before_install";
+export type PluginHookName = keyof PluginHookHandlerMap;
 
-export const PLUGIN_HOOK_NAMES = [
-  "before_model_resolve",
-  "before_prompt_build",
-  "before_agent_start",
-  "before_agent_reply",
-  "llm_input",
-  "llm_output",
-  "agent_end",
-  "before_compaction",
-  "after_compaction",
-  "before_reset",
-  "inbound_claim",
-  "message_received",
-  "message_sending",
-  "message_sent",
-  "before_tool_call",
-  "after_tool_call",
-  "tool_result_persist",
-  "before_message_write",
-  "session_start",
-  "session_end",
-  "subagent_spawning",
-  "subagent_delivery_target",
-  "subagent_spawned",
-  "subagent_ended",
-  "gateway_start",
-  "gateway_stop",
-  "before_dispatch",
-  "reply_dispatch",
-  "before_install",
-] as const satisfies readonly PluginHookName[];
+type PluginHookMetadata = {
+  conversationAccess?: boolean;
+  conversationContent?: boolean;
+  promptInjection?: boolean;
+  voidTimeoutMs?: number;
+  modifyingTimeoutMs?: number;
+};
 
-type MissingPluginHookNames = Exclude<PluginHookName, (typeof PLUGIN_HOOK_NAMES)[number]>;
-type AssertAllPluginHookNamesListed = MissingPluginHookNames extends never ? true : never;
-const assertAllPluginHookNamesListed: AssertAllPluginHookNamesListed = true;
-void assertAllPluginHookNamesListed;
-
-const pluginHookNameSet = new Set<PluginHookName>(PLUGIN_HOOK_NAMES);
+export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMetadata>> = {
+  before_model_resolve: { conversationAccess: true },
+  ...MODEL_HOOK_METADATA,
+  agent_turn_prepare: { conversationAccess: true, promptInjection: true },
+  before_prompt_build: {
+    conversationAccess: true,
+    promptInjection: true,
+    modifyingTimeoutMs: 15_000,
+  },
+  before_agent_reply: { conversationAccess: true },
+  before_agent_finalize: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
+  agent_end: { conversationAccess: true, voidTimeoutMs: 30_000 },
+  before_compaction: { conversationContent: true, voidTimeoutMs: 30_000 },
+  after_compaction: { voidTimeoutMs: 30_000 },
+  before_reset: { conversationContent: true },
+  before_channel_ingress: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
+  inbound_claim: {},
+  channel_pairing_requested: { voidTimeoutMs: 2_000 },
+  message_received: {},
+  message_sending: { modifyingTimeoutMs: 15_000 },
+  reply_payload_sending: { modifyingTimeoutMs: 15_000 },
+  message_sent: {},
+  before_tool_call: { modifyingTimeoutMs: 15_000 },
+  after_tool_call: {},
+  tool_result_persist: {},
+  before_message_write: {},
+  public_session_published: { voidTimeoutMs: 100 },
+  public_session_card_media: { modifyingTimeoutMs: 100 },
+  session_start: {},
+  session_end: { conversationContent: true },
+  run_stopped: {},
+  subagent_delivery_target: {},
+  subagent_spawned: {},
+  subagent_progress: {},
+  subagent_ended: {},
+  gateway_start: {},
+  gateway_stop: { voidTimeoutMs: 5_000 },
+  heartbeat_prompt_contribution: { promptInjection: true },
+  cron_reconciled: {},
+  cron_changed: {},
+  skill_changed: { voidTimeoutMs: 30_000 },
+  before_dispatch: {},
+  reply_dispatch: {},
+  before_install: { modifyingTimeoutMs: 15_000 },
+  before_agent_run: { conversationAccess: true, modifyingTimeoutMs: 15_000 },
+  resolve_exec_env: { modifyingTimeoutMs: 15_000 },
+};
 
 export const isPluginHookName = (hookName: unknown): hookName is PluginHookName =>
-  typeof hookName === "string" && pluginHookNameSet.has(hookName as PluginHookName);
-
-export const PROMPT_INJECTION_HOOK_NAMES = [
-  "before_prompt_build",
-  "before_agent_start",
-] as const satisfies readonly PluginHookName[];
-
-export type PromptInjectionHookName = (typeof PROMPT_INJECTION_HOOK_NAMES)[number];
-
-const promptInjectionHookNameSet = new Set<PluginHookName>(PROMPT_INJECTION_HOOK_NAMES);
+  typeof hookName === "string" && Object.hasOwn(PLUGIN_HOOK_METADATA, hookName);
 
 export const isPromptInjectionHookName = (hookName: PluginHookName): boolean =>
-  promptInjectionHookNameSet.has(hookName);
+  PLUGIN_HOOK_METADATA[hookName]?.promptInjection === true;
 
-export type PluginHookAgentContext = {
-  runId?: string;
-  agentId?: string;
-  sessionKey?: string;
-  sessionId?: string;
-  workspaceDir?: string;
-  modelProviderId?: string;
-  modelId?: string;
-  messageProvider?: string;
-  trigger?: string;
-  channelId?: string;
-};
+const PLUGIN_HOOK_AGENT_TRIGGERS = ["cron", "heartbeat", "user"] as const;
+
+export type PluginHookAgentTrigger = (typeof PLUGIN_HOOK_AGENT_TRIGGERS)[number];
+
+const pluginHookAgentTriggerSet = new Set<PluginHookAgentTrigger>(PLUGIN_HOOK_AGENT_TRIGGERS);
+
+export const isPluginHookAgentTrigger = (trigger: unknown): trigger is PluginHookAgentTrigger =>
+  typeof trigger === "string" && pluginHookAgentTriggerSet.has(trigger as PluginHookAgentTrigger);
+
+export type PluginHookReplyDispatchKind = "agent" | "acp";
+
+export const isPluginHookReplyDispatchKind = (kind: unknown): kind is PluginHookReplyDispatchKind =>
+  kind === "agent" || kind === "acp";
+
+export type PluginToolMatcher = readonly [string, ...string[]];
+
+type PromptHookToolAuthority = true | "after-prefilter";
+
+export type PluginHookRegistrationOptions<K extends PluginHookName> = {
+  priority?: number;
+  registrationId?: string;
+  timeoutMs?: number;
+} & (K extends "before_agent_reply"
+  ? {
+      eligibleTriggers?: readonly [PluginHookAgentTrigger, ...PluginHookAgentTrigger[]];
+    }
+  : { eligibleTriggers?: never }) &
+  (K extends "reply_dispatch"
+    ? {
+        eligibleDispatchKinds?: readonly [
+          PluginHookReplyDispatchKind,
+          ...PluginHookReplyDispatchKind[],
+        ];
+      }
+    : { eligibleDispatchKinds?: never }) &
+  (K extends "before_tool_call" | "after_tool_call"
+    ? { matcher?: PluginToolMatcher }
+    : { matcher?: never }) &
+  (K extends "before_prompt_build"
+    ? {
+        requiresToolAuthority?: PromptHookToolAuthority;
+      }
+    : { requiresToolAuthority?: never });
+
+type PluginHookUsage = Pick<
+  NormalizedUsage,
+  | "input"
+  | "output"
+  | "cacheRead"
+  | "cacheWrite"
+  | "cacheTelemetry"
+  | "cacheUnmeasuredInput"
+  | "total"
+>;
 
 export type PluginHookBeforeAgentReplyEvent = {
   cleanedBody: string;
@@ -169,32 +249,49 @@ export type PluginHookLlmInputEvent = {
   prompt: string;
   historyMessages: unknown[];
   imagesCount: number;
+  tools?: unknown[];
 };
 
-export type PluginHookLlmOutputEvent = {
+type PluginHookModelCallBaseEvent = PluginHookContextWindow & {
+  runId: string;
+  callId: string;
+  sessionKey?: string;
+  sessionId?: string;
+  provider: string;
+  model: string;
+  api?: string;
+  transport?: string;
+};
+
+export type PluginHookModelCallStartedEvent = PluginHookModelCallBaseEvent;
+
+export type PluginHookModelCallEndedEvent = PluginHookModelCallBaseEvent & {
+  durationMs: number;
+  outcome: "completed" | "error";
+  errorCategory?: string;
+  failureKind?: "aborted" | "connection_closed" | "connection_reset" | "terminated" | "timeout";
+  requestPayloadBytes?: number;
+  responseStreamBytes?: number;
+  timeToFirstByteMs?: number;
+  upstreamRequestIdHash?: string;
+};
+
+export type PluginHookLlmOutputEvent = PluginHookContextWindow & {
   runId: string;
   sessionId: string;
   provider: string;
   model: string;
+  resolvedRef?: string;
+  harnessId?: string;
+  prompt?: string;
   assistantTexts: string[];
   lastAssistant?: unknown;
-  usage?: {
-    input?: number;
-    output?: number;
-    cacheRead?: number;
-    cacheWrite?: number;
-    total?: number;
-  };
+  usage?: PluginHookUsage;
+  reasoningEffort?: string;
+  fastMode?: boolean;
 };
 
-export type PluginHookAgentEndEvent = {
-  messages: unknown[];
-  success: boolean;
-  error?: string;
-  durationMs?: number;
-};
-
-export type PluginHookBeforeCompactionEvent = {
+type PluginHookBeforeCompactionEvent = {
   messageCount: number;
   compactingCount?: number;
   tokenCount?: number;
@@ -202,39 +299,53 @@ export type PluginHookBeforeCompactionEvent = {
   sessionFile?: string;
 };
 
-export type PluginHookBeforeResetEvent = {
+type PluginHookBeforeResetEvent = {
   sessionFile?: string;
   messages?: unknown[];
   reason?: string;
 };
 
-export type PluginHookAfterCompactionEvent = {
+type PluginHookAfterCompactionEvent = {
   messageCount: number;
   tokenCount?: number;
   compactedCount: number;
   sessionFile?: string;
+  previousSessionId?: string;
 };
 
 export type PluginHookInboundClaimResult = {
   handled: boolean;
+  reply?: ReplyPayload;
 };
 
 export type PluginHookBeforeDispatchEvent = {
+  messageId?: string;
   content: string;
   body?: string;
   channel?: string;
   sessionKey?: string;
   senderId?: string;
+  replyToId?: string;
+  replyToIdFull?: string;
+  replyToBody?: string;
+  replyToSender?: string;
+  replyToIsQuote?: boolean;
   isGroup?: boolean;
   timestamp?: number;
 };
 
 export type PluginHookBeforeDispatchContext = {
+  messageId?: string;
   channelId?: string;
   accountId?: string;
   conversationId?: string;
   sessionKey?: string;
   senderId?: string;
+  replyToId?: string;
+  replyToIdFull?: string;
+  replyToBody?: string;
+  replyToSender?: string;
+  replyToIsQuote?: boolean;
 };
 
 export type PluginHookBeforeDispatchResult = {
@@ -242,27 +353,18 @@ export type PluginHookBeforeDispatchResult = {
   text?: string;
 };
 
-export type PluginHookReplyDispatchEvent = {
-  ctx: FinalizedMsgContext;
-  runId?: string;
-  sessionKey?: string;
-  inboundAudio: boolean;
-  sessionTtsAuto?: TtsAutoMode;
-  ttsChannel?: string;
-  suppressUserDelivery?: boolean;
-  shouldRouteToOriginating: boolean;
-  originatingChannel?: string;
-  originatingTo?: string;
-  shouldSendToolSummaries: boolean;
-  sendPolicy: "allow" | "deny";
-  isTailDispatch?: boolean;
-};
-
 export type PluginHookReplyDispatchContext = {
+  dispatchKind?: PluginHookReplyDispatchKind;
   cfg: OpenClawConfig;
   dispatcher: ReplyDispatcher;
   abortSignal?: AbortSignal;
   onReplyStart?: () => Promise<void> | void;
+  /** @deprecated Use onPreparedAgentRunStart. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  onAgentRunStart?: GetReplyOptions["onAgentRunStart"];
+  onPreparedAgentRunStart?: GetReplyOptions["onPreparedAgentRunStart"];
+  turnAdoption?: { adopt: () => Promise<void>; assertCurrent: () => void };
+  userTurnTranscriptRecorder?: GetReplyOptions["userTurnTranscriptRecorder"];
+  prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   recordProcessed: (
     outcome: "completed" | "skipped" | "error",
     opts?: {
@@ -279,47 +381,54 @@ export type PluginHookReplyDispatchResult = {
   counts: Record<ReplyDispatchKind, number>;
 };
 
-export type PluginHookToolContext = {
+export type PluginHookReplyUsageState = {
+  provider?: string;
+  model?: string;
+  resolvedRef?: string;
+  reasoningEffort?: string;
+  fastMode?: boolean;
+  fallbackUsed?: boolean;
   agentId?: string;
-  sessionKey?: string;
   sessionId?: string;
+  chatType?: string;
+  authMode?: string;
+  overrideSource?: string;
+  requested?: string;
+  turnUsd?: number;
+  durationMs?: number;
+  identity?: { name?: string; emoji?: string; avatar?: string };
+  compactionCount?: number;
+  contextTokenBudget?: number;
+  contextUsedTokens?: number;
+  usage?: PluginHookUsage;
+  lastUsage?: PluginHookUsage;
+};
+
+export type PluginHookReplyPayloadSendingEvent = {
+  payload: PluginHookReplyPayload;
+  kind: ReplyDispatchKind;
+  channel?: string;
+  sessionKey?: string;
   runId?: string;
-  toolName: string;
-  toolCallId?: string;
+  usageState?: PluginHookReplyUsageState;
 };
 
-export type PluginHookBeforeToolCallEvent = {
-  toolName: string;
-  params: Record<string, unknown>;
-  runId?: string;
-  toolCallId?: string;
+export type PluginHookReplyPayload = Omit<ReplyPayload, "trustedLocalMedia">;
+export type PluginHookReplyPayloadSendingContext = PluginHookMessageContext;
+
+export type PluginHookReplyPayloadSendingResult = {
+  payload?: PluginHookReplyPayload;
+  cancel?: boolean;
+  reason?: string;
 };
 
-export const PluginApprovalResolutions = {
-  ALLOW_ONCE: "allow-once",
-  ALLOW_ALWAYS: "allow-always",
-  DENY: "deny",
-  TIMEOUT: "timeout",
-  CANCELLED: "cancelled",
-} as const;
-
-export type PluginApprovalResolution =
-  (typeof PluginApprovalResolutions)[keyof typeof PluginApprovalResolutions];
-
-export type PluginHookBeforeToolCallResult = {
-  params?: Record<string, unknown>;
-  block?: boolean;
-  blockReason?: string;
-  requireApproval?: {
-    title: string;
-    description: string;
-    severity?: "info" | "warning" | "critical";
-    timeoutMs?: number;
-    timeoutBehavior?: "allow" | "deny";
-    pluginId?: string;
-    onResolution?: (decision: PluginApprovalResolution) => Promise<void> | void;
-  };
-};
+export type {
+  PluginHookBeforeToolCallEvent,
+  PluginHookToolKind,
+  PluginHookToolInputKind,
+  PluginHookToolRequesterContext,
+  PluginHookToolContext,
+} from "./hook-tool-context.types.js";
 
 export type PluginHookAfterToolCallEvent = {
   toolName: string;
@@ -360,12 +469,6 @@ export type PluginHookBeforeMessageWriteResult = {
   message?: AgentMessage;
 };
 
-export type PluginHookSessionContext = {
-  agentId?: string;
-  sessionId: string;
-  sessionKey?: string;
-};
-
 export type PluginHookSessionStartEvent = {
   sessionId: string;
   sessionKey?: string;
@@ -379,6 +482,8 @@ export type PluginHookSessionEndReason =
   | "daily"
   | "compaction"
   | "deleted"
+  | "shutdown"
+  | "restart"
   | "unknown";
 
 export type PluginHookSessionEndEvent = {
@@ -393,41 +498,33 @@ export type PluginHookSessionEndEvent = {
   nextSessionKey?: string;
 };
 
-export type PluginHookSubagentContext = {
+type PluginHookSubagentContext = {
   runId?: string;
   childSessionKey?: string;
   requesterSessionKey?: string;
 };
 
-export type PluginHookSubagentTargetKind = "subagent" | "acp";
+type PluginHookSubagentTargetKind = "subagent" | "acp";
+
+type PluginHookSubagentRequester = {
+  channel?: string;
+  accountId?: string;
+  to?: string;
+  threadId?: string | number;
+  channelId?: string | number;
+  messageId?: string | number;
+};
 
 type PluginHookSubagentSpawnBase = {
   childSessionKey: string;
   agentId: string;
   label?: string;
   mode: "run" | "session";
-  requester?: {
-    channel?: string;
-    accountId?: string;
-    to?: string;
-    threadId?: string | number;
-  };
+  requester?: PluginHookSubagentRequester;
   threadRequested: boolean;
 };
 
-export type PluginHookSubagentSpawningEvent = PluginHookSubagentSpawnBase;
-
-export type PluginHookSubagentSpawningResult =
-  | {
-      status: "ok";
-      threadBindingReady?: boolean;
-    }
-  | {
-      status: "error";
-      error: string;
-    };
-
-export type PluginHookSubagentDeliveryTargetEvent = {
+type PluginHookSubagentDeliveryTargetEvent = {
   childSessionKey: string;
   requesterSessionKey: string;
   requesterOrigin?: {
@@ -441,6 +538,11 @@ export type PluginHookSubagentDeliveryTargetEvent = {
   expectsCompletionMessage: boolean;
 };
 
+/**
+ * @deprecated Core route projection resolves subagent delivery targets from
+ * `SessionBindingRecord` and channel `resolveDeliveryTarget`. This hook result
+ * remains for plugin compatibility during the transition.
+ */
 export type PluginHookSubagentDeliveryTargetResult = {
   origin?: {
     channel?: string;
@@ -450,11 +552,28 @@ export type PluginHookSubagentDeliveryTargetResult = {
   };
 };
 
-export type PluginHookSubagentSpawnedEvent = PluginHookSubagentSpawnBase & {
+type PluginHookSubagentSpawnedEvent = PluginHookSubagentSpawnBase & {
   runId: string;
+  resolvedModel?: string;
+  resolvedProvider?: string;
 };
 
-export type PluginHookSubagentEndedEvent = {
+type PluginHookSubagentProgressEvent =
+  | {
+      phase: "started";
+      runId: string;
+      childSessionKey: string;
+      requester?: PluginHookSubagentRequester;
+    }
+  | {
+      phase: "ended";
+      runId: string;
+      childSessionKey: string;
+      outcome: "ok" | "error" | "timeout" | "killed" | "unknown";
+      requester?: PluginHookSubagentRequester;
+    };
+
+type PluginHookSubagentEndedEvent = {
   targetSessionKey: string;
   targetKind: PluginHookSubagentTargetKind;
   reason: string;
@@ -466,28 +585,10 @@ export type PluginHookSubagentEndedEvent = {
   error?: string;
 };
 
-export type PluginHookGatewayContext = {
-  port?: number;
-};
-
-export type PluginHookGatewayStartEvent = {
-  port: number;
-};
-
-export type PluginHookGatewayStopEvent = {
-  reason?: string;
-};
-
 export type PluginInstallTargetType = "skill" | "plugin";
-export type PluginInstallRequestKind =
-  | "skill-install"
-  | "plugin-dir"
-  | "plugin-archive"
-  | "plugin-file"
-  | "plugin-npm";
 export type PluginInstallSourcePathKind = "file" | "directory";
 
-export type PluginInstallFinding = {
+type PluginInstallFinding = {
   ruleId: string;
   severity: "info" | "warn" | "critical";
   file: string;
@@ -501,6 +602,7 @@ export type PluginHookBeforeInstallRequest = {
   requestedSpecifier?: string;
 };
 
+/** @public Part of the stable native plugin contract facade. */
 export type PluginHookBeforeInstallBuiltinScan = {
   status: "ok" | "error";
   scannedFiles: number;
@@ -511,25 +613,9 @@ export type PluginHookBeforeInstallBuiltinScan = {
   error?: string;
 };
 
-export type PluginHookBeforeInstallSkillInstallSpec = {
-  id?: string;
-  kind: "brew" | "node" | "go" | "uv" | "download";
-  label?: string;
-  bins?: string[];
-  os?: string[];
-  formula?: string;
-  package?: string;
-  module?: string;
-  url?: string;
-  archive?: string;
-  extract?: boolean;
-  stripComponents?: number;
-  targetDir?: string;
-};
-
 export type PluginHookBeforeInstallSkill = {
   installId: string;
-  installSpec?: PluginHookBeforeInstallSkillInstallSpec;
+  installSpec?: SkillInstallSpecMetadata;
 };
 
 export type PluginHookBeforeInstallPlugin = {
@@ -559,82 +645,85 @@ export type PluginHookBeforeInstallEvent = {
   plugin?: PluginHookBeforeInstallPlugin;
 };
 
-export type PluginHookBeforeInstallResult = {
+type PluginHookBeforeInstallResult = {
   findings?: PluginInstallFinding[];
   block?: boolean;
   blockReason?: string;
 };
 
-export type PluginHookHandlerMap = {
-  before_model_resolve: (
-    event: PluginHookBeforeModelResolveEvent,
-    ctx: PluginHookAgentContext,
-  ) =>
-    | Promise<PluginHookBeforeModelResolveResult | void>
-    | PluginHookBeforeModelResolveResult
-    | void;
-  before_prompt_build: (
-    event: PluginHookBeforePromptBuildEvent,
-    ctx: PluginHookAgentContext,
-  ) => Promise<PluginHookBeforePromptBuildResult | void> | PluginHookBeforePromptBuildResult | void;
-  before_agent_start: (
-    event: PluginHookBeforeAgentStartEvent,
-    ctx: PluginHookAgentContext,
-  ) => Promise<PluginHookBeforeAgentStartResult | void> | PluginHookBeforeAgentStartResult | void;
-  before_agent_reply: (
-    event: PluginHookBeforeAgentReplyEvent,
-    ctx: PluginHookAgentContext,
-  ) => Promise<PluginHookBeforeAgentReplyResult | void> | PluginHookBeforeAgentReplyResult | void;
-  llm_input: (event: PluginHookLlmInputEvent, ctx: PluginHookAgentContext) => Promise<void> | void;
-  llm_output: (
-    event: PluginHookLlmOutputEvent,
-    ctx: PluginHookAgentContext,
-  ) => Promise<void> | void;
-  agent_end: (event: PluginHookAgentEndEvent, ctx: PluginHookAgentContext) => Promise<void> | void;
-  before_compaction: (
-    event: PluginHookBeforeCompactionEvent,
-    ctx: PluginHookAgentContext,
-  ) => Promise<void> | void;
-  after_compaction: (
-    event: PluginHookAfterCompactionEvent,
-    ctx: PluginHookAgentContext,
-  ) => Promise<void> | void;
-  before_reset: (
-    event: PluginHookBeforeResetEvent,
-    ctx: PluginHookAgentContext,
-  ) => Promise<void> | void;
-  inbound_claim: (
-    event: PluginHookInboundClaimEvent,
-    ctx: PluginHookInboundClaimContext,
-  ) => Promise<PluginHookInboundClaimResult | void> | PluginHookInboundClaimResult | void;
-  before_dispatch: (
-    event: PluginHookBeforeDispatchEvent,
-    ctx: PluginHookBeforeDispatchContext,
-  ) => Promise<PluginHookBeforeDispatchResult | void> | PluginHookBeforeDispatchResult | void;
-  reply_dispatch: (
-    event: PluginHookReplyDispatchEvent,
-    ctx: PluginHookReplyDispatchContext,
-  ) => Promise<PluginHookReplyDispatchResult | void> | PluginHookReplyDispatchResult | void;
-  message_received: (
-    event: PluginHookMessageReceivedEvent,
-    ctx: PluginHookMessageContext,
-  ) => Promise<void> | void;
-  message_sending: (
-    event: PluginHookMessageSendingEvent,
-    ctx: PluginHookMessageContext,
-  ) => Promise<PluginHookMessageSendingResult | void> | PluginHookMessageSendingResult | void;
-  message_sent: (
-    event: PluginHookMessageSentEvent,
-    ctx: PluginHookMessageContext,
-  ) => Promise<void> | void;
-  before_tool_call: (
-    event: PluginHookBeforeToolCallEvent,
-    ctx: PluginHookToolContext,
-  ) => Promise<PluginHookBeforeToolCallResult | void> | PluginHookBeforeToolCallResult | void;
-  after_tool_call: (
-    event: PluginHookAfterToolCallEvent,
-    ctx: PluginHookToolContext,
-  ) => Promise<void> | void;
+type PluginHookBeforeAgentRunResult = InputGateDecision | void;
+
+export type PluginHookResolveExecEnvEvent = {
+  sessionKey?: string;
+  toolName: "exec";
+  host: "gateway" | "sandbox" | "node";
+};
+
+export type PluginHookResolveExecEnvContext = PluginHookAgentContext;
+
+type RuntimeHooks = PluginMessageHookHandlerMap & ModelRequestHooks;
+
+export type PluginHookHandlerMap = RuntimeHooks & {
+  agent_turn_prepare: AsyncPluginHook<
+    PluginAgentTurnPrepareEvent,
+    PluginHookAgentContext,
+    PluginAgentTurnPrepareResult
+  >;
+  before_model_resolve: AsyncPluginHook<
+    PluginHookBeforeModelResolveEvent,
+    PluginHookAgentContext,
+    PluginHookBeforeModelResolveResult
+  >;
+  before_prompt_build: AsyncPluginHook<
+    PluginHookBeforePromptBuildEvent,
+    PluginHookAgentContext,
+    PluginHookBeforePromptBuildResult
+  >;
+  before_agent_reply: AsyncPluginHook<
+    PluginHookBeforeAgentReplyEvent,
+    PluginHookAgentContext,
+    PluginHookBeforeAgentReplyResult
+  >;
+  model_call_started: AsyncPluginHook<PluginHookModelCallStartedEvent, PluginHookAgentContext>;
+  model_call_ended: AsyncPluginHook<PluginHookModelCallEndedEvent, PluginHookAgentContext>;
+  llm_input: AsyncPluginHook<PluginHookLlmInputEvent, PluginHookAgentContext>;
+  llm_output: AsyncPluginHook<PluginHookLlmOutputEvent, PluginHookAgentContext>;
+  before_agent_finalize: AsyncPluginHook<
+    PluginHookBeforeAgentFinalizeEvent,
+    PluginHookAgentContext,
+    PluginHookBeforeAgentFinalizeResult
+  >;
+  agent_end: AsyncPluginHook<PluginHookAgentEndEvent, PluginHookAgentContext>;
+  before_compaction: AsyncPluginHook<PluginHookBeforeCompactionEvent, PluginHookAgentContext>;
+  after_compaction: AsyncPluginHook<PluginHookAfterCompactionEvent, PluginHookAgentContext>;
+  before_reset: AsyncPluginHook<PluginHookBeforeResetEvent, PluginHookAgentContext>;
+  inbound_claim: AsyncPluginHook<
+    PluginHookInboundClaimEvent,
+    PluginHookInboundClaimContext,
+    PluginHookInboundClaimResult
+  >;
+  channel_pairing_requested: PluginHookChannelPairingRequestedHandler;
+  before_dispatch: AsyncPluginHook<
+    PluginHookBeforeDispatchEvent,
+    PluginHookBeforeDispatchContext,
+    PluginHookBeforeDispatchResult
+  >;
+  reply_dispatch: AsyncPluginHook<
+    PluginHookReplyDispatchEvent,
+    PluginHookReplyDispatchContext,
+    PluginHookReplyDispatchResult
+  >;
+  reply_payload_sending: AsyncPluginHook<
+    PluginHookReplyPayloadSendingEvent,
+    PluginHookReplyPayloadSendingContext,
+    PluginHookReplyPayloadSendingResult
+  >;
+  before_tool_call: AsyncPluginHook<
+    PluginHookBeforeToolCallEvent,
+    PluginHookToolContext,
+    PluginHookBeforeToolCallResult
+  >;
+  after_tool_call: AsyncPluginHook<PluginHookAfterToolCallEvent, PluginHookToolContext>;
   tool_result_persist: (
     event: PluginHookToolResultPersistEvent,
     ctx: PluginHookToolResultPersistContext,
@@ -643,51 +732,72 @@ export type PluginHookHandlerMap = {
     event: PluginHookBeforeMessageWriteEvent,
     ctx: { agentId?: string; sessionKey?: string },
   ) => PluginHookBeforeMessageWriteResult | void;
-  session_start: (
-    event: PluginHookSessionStartEvent,
-    ctx: PluginHookSessionContext,
-  ) => Promise<void> | void;
-  session_end: (
-    event: PluginHookSessionEndEvent,
-    ctx: PluginHookSessionContext,
-  ) => Promise<void> | void;
-  subagent_spawning: (
-    event: PluginHookSubagentSpawningEvent,
-    ctx: PluginHookSubagentContext,
-  ) => Promise<PluginHookSubagentSpawningResult | void> | PluginHookSubagentSpawningResult | void;
-  subagent_delivery_target: (
-    event: PluginHookSubagentDeliveryTargetEvent,
-    ctx: PluginHookSubagentContext,
-  ) =>
-    | Promise<PluginHookSubagentDeliveryTargetResult | void>
-    | PluginHookSubagentDeliveryTargetResult
-    | void;
-  subagent_spawned: (
-    event: PluginHookSubagentSpawnedEvent,
-    ctx: PluginHookSubagentContext,
-  ) => Promise<void> | void;
-  subagent_ended: (
-    event: PluginHookSubagentEndedEvent,
-    ctx: PluginHookSubagentContext,
-  ) => Promise<void> | void;
-  gateway_start: (
-    event: PluginHookGatewayStartEvent,
-    ctx: PluginHookGatewayContext,
-  ) => Promise<void> | void;
-  gateway_stop: (
-    event: PluginHookGatewayStopEvent,
-    ctx: PluginHookGatewayContext,
-  ) => Promise<void> | void;
-  before_install: (
-    event: PluginHookBeforeInstallEvent,
-    ctx: PluginHookBeforeInstallContext,
-  ) => Promise<PluginHookBeforeInstallResult | void> | PluginHookBeforeInstallResult | void;
+  public_session_published: AsyncPluginHook<
+    { publicationId: string; title: string },
+    { agentId: string }
+  >;
+  public_session_card_media: AsyncPluginHook<
+    { publicationId: string; title: string; revision?: string },
+    { agentId: string },
+    {
+      revision: string;
+      video: Uint8Array;
+      poster: Uint8Array;
+      width: number;
+      height: number;
+      site?: string;
+      title?: string;
+      pending?: boolean;
+    }
+  >;
+  session_start: AsyncPluginHook<PluginHookSessionStartEvent, PluginHookSessionContext>;
+  session_end: AsyncPluginHook<PluginHookSessionEndEvent, PluginHookSessionContext>;
+  run_stopped: PluginHookRunStoppedHandler;
+  subagent_delivery_target: AsyncPluginHook<
+    PluginHookSubagentDeliveryTargetEvent,
+    PluginHookSubagentContext,
+    PluginHookSubagentDeliveryTargetResult
+  >;
+  subagent_spawned: AsyncPluginHook<PluginHookSubagentSpawnedEvent, PluginHookSubagentContext>;
+  subagent_progress: AsyncPluginHook<PluginHookSubagentProgressEvent, PluginHookSubagentContext>;
+  subagent_ended: AsyncPluginHook<PluginHookSubagentEndedEvent, PluginHookSubagentContext>;
+  gateway_start: AsyncPluginHook<PluginHookGatewayStartEvent, PluginHookGatewayContext>;
+  gateway_stop: AsyncPluginHook<PluginHookGatewayStopEvent, PluginHookGatewayContext>;
+  heartbeat_prompt_contribution: AsyncPluginHook<
+    PluginHeartbeatPromptContributionEvent,
+    PluginHookAgentContext,
+    PluginHeartbeatPromptContributionResult
+  >;
+  cron_reconciled: AsyncPluginHook<PluginHookCronReconciledEvent, PluginHookCronReconciledContext>;
+  cron_changed: AsyncPluginHook<PluginHookCronChangedEvent, PluginHookGatewayContext>;
+  skill_changed: AsyncPluginHook<PluginHookSkillChangedEvent, PluginHookSkillContext>;
+  before_install: AsyncPluginHook<
+    PluginHookBeforeInstallEvent,
+    PluginHookBeforeInstallContext,
+    PluginHookBeforeInstallResult
+  >;
+  before_agent_run: (
+    event: PluginHookBeforeAgentRunEvent,
+    ctx: PluginHookAgentContext,
+  ) => Promise<PluginHookBeforeAgentRunResult> | PluginHookBeforeAgentRunResult;
+  resolve_exec_env: AsyncPluginHook<
+    PluginHookResolveExecEnvEvent,
+    PluginHookResolveExecEnvContext,
+    Record<string, string>
+  >;
 };
 
 export type PluginHookRegistration<K extends PluginHookName = PluginHookName> = {
   pluginId: string;
+  registrationId?: string;
   hookName: K;
   handler: PluginHookHandlerMap[K];
+  matcher?: PluginToolMatcher;
   priority?: number;
+  timeoutMs?: number;
+  eligibleTriggers?: readonly PluginHookAgentTrigger[];
+  eligibleDispatchKinds?: readonly PluginHookReplyDispatchKind[];
+  requiresToolAuthority?: PromptHookToolAuthority;
+  conversationAccessAllowed?: true;
   source: string;
 };

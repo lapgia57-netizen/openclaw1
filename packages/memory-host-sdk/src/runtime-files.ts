@@ -1,1 +1,7 @@
-export * from "../../../src/memory-host-sdk/runtime-files.js";
+export { readAgentMemoryFile } from "./host/read-file.js";
+export { resolveMemoryBackendConfig } from "./host/backend-config.js";
+export type {
+  MemoryEntryProvenance,
+  MemorySearchRuntimeDebug,
+  MemorySearchResult,
+} from "./host/types.js";

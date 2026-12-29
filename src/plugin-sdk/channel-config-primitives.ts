@@ -1,16 +1,17 @@
-/** Narrow channel config-schema primitives without provider-schema re-exports. */
 export {
   AllowFromListSchema,
-  buildChannelConfigSchema,
-  buildCatchallMultiAccountChannelSchema,
-  buildNestedDmConfigSchema,
-} from "../channels/plugins/config-schema.js";
-export {
+  ChannelGroupEntrySchema,
   BlockStreamingCoalesceSchema,
+  buildCatchallMultiAccountChannelSchema,
+  buildChannelConfigSchema,
+  buildNestedDmConfigSchema,
+  buildGroupEntrySchema,
+  buildMultiAccountChannelSchema,
   DmConfigSchema,
   DmPolicySchema,
   GroupPolicySchema,
   MarkdownConfigSchema,
   ReplyRuntimeConfigSchemaShape,
+  requireAllowlistAllowFrom,
   requireOpenAllowFrom,
-} from "../config/zod-schema.core.js";
+} from "./channel-config-schema.js";

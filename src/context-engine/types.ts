@@ -1,15 +1,89 @@
-import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { AgentMessage } from "../../packages/agent-core/src/types.js";
+import type { NormalizedUsage } from "../agents/usage.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
 
-// Result types
-
 export type AssembleResult = {
-  /** Ordered messages to use as model context */
   messages: AgentMessage[];
-  /** Estimated total tokens in assembled context */
   estimatedTokens: number;
-  /** Optional context-engine-provided instructions prepended to the runtime system prompt */
+  promptAuthority?: "assembled" | "preassembly_may_overflow";
   systemPromptAddition?: string;
+  contextProjection?: ContextEngineProjection;
+  requestCompaction?: boolean;
+};
+
+export type ContextEngineAssembleBudget = {
+  contextWindowTokens: number;
+  reserveTokens: number;
+  promptTokens: number;
+  source: "provider_context_usage" | "transcript_estimate";
+  measuredTokens?: number;
+  compactionDeclined: boolean;
+};
+
+export type ContextEngineProjection = {
+  mode: "per_turn" | "thread_bootstrap";
+  epoch?: string;
+  fingerprint?: string;
+};
+
+export type ContextEngineOperation = "agent-run" | "manual-compact" | "subagent-spawn";
+
+type ContextEngineRuntimeMode = "normal" | "fallback" | "degraded";
+
+export type ContextEngineSelectionSource = "configured" | "default" | "unknown";
+
+export type ContextEngineRuntimeReasonCode =
+  | "provider_timeout"
+  | "provider_unavailable"
+  | "rate_limited"
+  | "context_overflow"
+  | "runtime_unavailable"
+  | "unknown";
+
+export type ContextEngineHostCapability =
+  | "bootstrap"
+  | "assemble-before-prompt"
+  | "after-turn"
+  | "maintain"
+  | "compact"
+  | "runtime-llm-complete"
+  | "thread-bootstrap-projection";
+
+export type ContextEngineHostRequirements = {
+  requiredCapabilities: ContextEngineHostCapability[];
+  unsupportedMessage?: string;
+};
+
+export type ContextEngineRuntimeSettings = {
+  schemaVersion: 1;
+  runtime: {
+    host: "openclaw";
+    mode: ContextEngineRuntimeMode;
+    harnessId: string | null;
+    runtimeId: string | null;
+  };
+  model: {
+    requested: string | null;
+    resolved: string | null;
+    provider: string | null;
+    family: string | null;
+  };
+  contextEngineSelection: {
+    selectedId: string | null;
+    source: ContextEngineSelectionSource;
+  };
+  executionHost: {
+    id: string | null;
+    label: string | null;
+  };
+  limits: {
+    promptTokenBudget: number | null;
+    maxOutputTokens: number | null;
+  };
+  diagnostics: {
+    fallbackReason: ContextEngineRuntimeReasonCode | null;
+    degradedReason: ContextEngineRuntimeReasonCode | null;
+  };
 };
 
 export type CompactResult = {
@@ -22,25 +96,42 @@ export type CompactResult = {
     tokensBefore: number;
     tokensAfter?: number;
     details?: unknown;
+    sessionId?: string;
+    sessionTarget?: ContextEngineSessionTarget;
+    /**
+     * Raw session file path after compaction.
+     *
+     * @deprecated Use `sessionTarget`. Shipped plugin-sdk contract: released
+     * third-party context engines (v2026.6.x and earlier) report rotated
+     * transcripts through this field. Remove once typed session targets are
+     * the only successor contract.
+     */
+    sessionFile?: string;
   };
 };
 
+export function resolveCompactionSuccessorTranscript(result: CompactResult): {
+  sessionId?: string;
+  sessionFile?: string;
+} {
+  const target = result.result?.sessionTarget;
+  return {
+    sessionId: target?.sessionId ?? result.result?.sessionId,
+    sessionFile: result.result?.sessionFile,
+  };
+}
+
 export type IngestResult = {
-  /** Whether the message was ingested (false if duplicate or no-op) */
   ingested: boolean;
 };
 
 export type IngestBatchResult = {
-  /** Number of messages ingested from the supplied batch */
   ingestedCount: number;
 };
 
 export type BootstrapResult = {
-  /** Whether bootstrap ran and initialized the engine's store */
   bootstrapped: boolean;
-  /** Number of historical messages imported (if applicable) */
   importedMessages?: number;
-  /** Optional reason when bootstrap was skipped */
   reason?: string;
 };
 
@@ -48,57 +139,60 @@ export type ContextEngineInfo = {
   id: string;
   name: string;
   version?: string;
-  /** True when the engine manages its own compaction lifecycle. */
+  acceptedHostParams?: string[];
+  transcriptSemantics?: {
+    currentTurnFence?: "before-current-turn-entry-v1";
+    turnAdvancementIdempotency?: "atomic-idempotent-v1";
+  };
   ownsCompaction?: boolean;
+  activeTurnProjection?: "tool-results";
+  turnMaintenanceMode?: "foreground" | "background";
+  hostRequirements?: Partial<Record<ContextEngineOperation, ContextEngineHostRequirements>>;
 };
 
 export type SubagentSpawnPreparation = {
-  /** Roll back pre-spawn setup when subagent launch fails. */
   rollback: () => void | Promise<void>;
 };
 
 export type SubagentEndReason = "deleted" | "completed" | "swept" | "released";
 
 export type TranscriptRewriteReplacement = {
-  /** Existing transcript entry id to replace on the active branch. */
   entryId: string;
-  /** Replacement message content for that entry. */
   message: AgentMessage;
 };
 
-export type TranscriptRewriteRequest = {
-  /** Message entry replacements to apply in one branch-and-reappend pass. */
+type TranscriptRewriteRequest = {
   replacements: TranscriptRewriteReplacement[];
+  allowedRewriteSuffixEntryIds?: string[];
 };
 
 export type TranscriptRewriteResult = {
-  /** Whether the active branch changed. */
   changed: boolean;
-  /** Estimated bytes removed from the active branch message payloads. */
   bytesFreed: number;
-  /** Number of transcript message entries rewritten. */
   rewrittenEntries: number;
-  /** Optional reason when no rewrite occurred. */
   reason?: string;
 };
 
 export type ContextEngineMaintenanceResult = TranscriptRewriteResult;
 
-export type ContextEnginePromptCacheRetention = "none" | "short" | "long" | "in_memory" | "24h";
+type ContextEnginePromptCacheRetention = "none" | "short" | "long" | "in_memory" | "24h";
 
-export type ContextEnginePromptCacheUsage = {
-  input?: number;
-  output?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-  total?: number;
-};
+type ContextEnginePromptCacheUsage = Pick<
+  NormalizedUsage,
+  "input" | "output" | "cacheRead" | "cacheWrite" | "contextUsage" | "total"
+>;
 
-export type ContextEnginePromptCacheObservationChangeCode =
+type ContextEnginePromptCacheObservationChangeCode =
+  | "historyRewrite"
+  | "compaction"
+  | "pruning"
+  | "runtimeContextCarrier"
+  | "aggregateToolResultTruncation"
   | "cacheRetention"
   | "model"
   | "streamStrategy"
   | "systemPrompt"
+  | "systemPromptSuffix"
   | "tools"
   | "transport";
 
@@ -107,7 +201,7 @@ export type ContextEnginePromptCacheObservationChange = {
   detail: string;
 };
 
-export type ContextEnginePromptCacheObservation = {
+type ContextEnginePromptCacheObservation = {
   broke: boolean;
   previousCacheRead?: number;
   cacheRead?: number;
@@ -115,167 +209,149 @@ export type ContextEnginePromptCacheObservation = {
 };
 
 export type ContextEnginePromptCacheInfo = {
-  /** Runtime-resolved retention for the actual provider/model/request path. */
   retention?: ContextEnginePromptCacheRetention;
-  /** Usage from the most recent API call, not accumulated retry/tool-loop totals. */
   lastCallUsage?: ContextEnginePromptCacheUsage;
-  /** Result from the runtime's prompt-cache observability heuristic. */
   observation?: ContextEnginePromptCacheObservation;
-  /** Last known cache-touch timestamp from runtime-managed cache-TTL bookkeeping. */
   lastCacheTouchAt?: number;
-  /** Known cache expiry time when the runtime can source it confidently. */
   expiresAt?: number;
 };
 
+type ContextEngineTranscriptStorageInfo = {
+  kind: "sqlite";
+};
+
+export type ContextEngineSessionTarget = {
+  agentId?: string;
+  sessionId?: string;
+  sessionKey?: string;
+  storePath?: string;
+  threadId?: string | number;
+};
+
+type ContextEngineCompactionReason = "manual" | "preflight" | "overflow" | "budget" | "timeout";
+
 export type ContextEngineRuntimeContext = Record<string, unknown> & {
-  /** Optional prompt-cache telemetry for cache-aware engines. */
+  cwd?: string;
+  allowDeferredCompactionExecution?: boolean;
+  tokenBudget?: number;
+  agentHarnessId?: string;
+  currentTokenCount?: number;
+  requestFromEntryId?: string;
   promptCache?: ContextEnginePromptCacheInfo;
-  /**
-   * Safe transcript rewrite helper implemented by the runtime.
-   *
-   * Engines decide what is safe to rewrite; the runtime owns how the session
-   * DAG is updated on disk.
-   */
+  transcriptStorage?: ContextEngineTranscriptStorageInfo;
+  sessionTarget?: ContextEngineSessionTarget;
   rewriteTranscriptEntries?: (
     request: TranscriptRewriteRequest,
   ) => Promise<TranscriptRewriteResult>;
+  llm?: {
+    complete: (
+      params: import("../plugins/runtime/runtime-llm.types.js").LlmCompleteParams,
+    ) => Promise<import("../plugins/runtime/runtime-llm.types.js").LlmCompleteResult>;
+  };
 };
 
-/**
- * ContextEngine defines the pluggable contract for context management.
- *
- * Required methods define a generic lifecycle; optional methods allow engines
- * to provide additional capabilities (retrieval, lineage, etc.).
- */
 export interface ContextEngine {
-  /** Engine identifier and metadata */
   readonly info: ContextEngineInfo;
 
-  /**
-   * Initialize engine state for a session, optionally importing historical context.
-   */
   bootstrap?(params: {
     sessionId: string;
     sessionKey?: string;
+    sessionTarget?: ContextEngineSessionTarget;
     sessionFile: string;
+    runtimeSettings?: ContextEngineRuntimeSettings;
+    runtimeContext?: ContextEngineRuntimeContext;
   }): Promise<BootstrapResult>;
 
-  /**
-   * Run transcript maintenance after bootstrap, successful turns, or compaction.
-   *
-   * Engines can use runtimeContext.rewriteTranscriptEntries() to request safe
-   * branch-and-reappend transcript rewrites without depending on Pi internals.
-   */
   maintain?(params: {
     sessionId: string;
     sessionKey?: string;
+    sessionTarget?: ContextEngineSessionTarget;
     sessionFile: string;
+    runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
+    abortSignal?: AbortSignal;
   }): Promise<ContextEngineMaintenanceResult>;
 
-  /**
-   * Ingest a single message into the engine's store.
-   */
   ingest(params: {
     sessionId: string;
     sessionKey?: string;
     message: AgentMessage;
-    /** True when the message belongs to a heartbeat run. */
-    isHeartbeat?: boolean;
   }): Promise<IngestResult>;
 
-  /**
-   * Ingest a completed turn batch as a single unit.
-   */
   ingestBatch?(params: {
     sessionId: string;
     sessionKey?: string;
     messages: AgentMessage[];
-    /** True when the batch belongs to a heartbeat run. */
-    isHeartbeat?: boolean;
   }): Promise<IngestBatchResult>;
 
-  /**
-   * Execute optional post-turn lifecycle work after a run attempt completes.
-   * Engines can use this to persist canonical context and trigger background
-   * compaction decisions.
-   */
   afterTurn?(params: {
     sessionId: string;
     sessionKey?: string;
+    sessionTarget?: ContextEngineSessionTarget;
     sessionFile: string;
     messages: AgentMessage[];
-    /** Number of messages that existed before the prompt was sent. */
     prePromptMessageCount: number;
-    /** Optional auto-compaction summary emitted by the runtime. */
     autoCompactionSummary?: string;
-    /** True when this turn belongs to a heartbeat run. */
-    isHeartbeat?: boolean;
-    /** Optional model context token budget for proactive compaction. */
     tokenBudget?: number;
-    /** Optional runtime-owned context for engines that need caller state. */
+    runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
   }): Promise<void>;
 
-  /**
-   * Assemble model context under a token budget.
-   * Returns an ordered set of messages ready for the model.
-   */
+  commitTurn?(params: {
+    advancementKey: string;
+    admission: import("../config/sessions/transcript-entry-anchor.js").TranscriptTurnAdmission;
+    terminal: import("../config/sessions/transcript-entry-anchor.js").TranscriptEntryAnchor;
+    messages: AgentMessage[];
+    sessionId: string;
+    sessionKey?: string;
+    sessionTarget?: ContextEngineSessionTarget;
+    runtimeSettings?: ContextEngineRuntimeSettings;
+    runtimeContext?: ContextEngineRuntimeContext;
+  }): Promise<{ status: "committed" | "duplicate" }>;
+
   assemble(params: {
     sessionId: string;
     sessionKey?: string;
     messages: AgentMessage[];
     tokenBudget?: number;
-    /** Tool names available for this run so engines can align prompt guidance with runtime tool access. */
     availableTools?: Set<string>;
-    /** Active memory citation mode when engines want to mirror memory prompt guidance. */
     citationsMode?: MemoryCitationsMode;
-    /** Current model identifier (e.g. "claude-opus-4", "gpt-4o", "qwen2.5-7b").
-     *  Allows context engine plugins to adapt formatting per model. */
     model?: string;
-    /** The incoming user prompt for this turn (useful for retrieval-oriented engines). */
     prompt?: string;
+    runtimeSettings?: ContextEngineRuntimeSettings;
+    runtimeContext?: ContextEngineRuntimeContext;
+    budget?: ContextEngineAssembleBudget;
   }): Promise<AssembleResult>;
 
-  /**
-   * Compact context to reduce token usage.
-   * May create summaries, prune old turns, etc.
-   */
   compact(params: {
     sessionId: string;
-    sessionKey?: string;
-    sessionFile: string;
+    sessionKey: string;
+    agentId?: string;
+    sessionTarget?: ContextEngineSessionTarget;
     tokenBudget?: number;
-    /** Force compaction even below the default trigger threshold. */
     force?: boolean;
-    /** Optional live token estimate from the caller's active context. */
+    reason?: ContextEngineCompactionReason;
     currentTokenCount?: number;
-    /** Controls convergence target; defaults to budget. */
     compactionTarget?: "budget" | "threshold";
     customInstructions?: string;
-    /** Optional runtime-owned context for engines that need caller state. */
+    runtimeSettings?: ContextEngineRuntimeSettings;
     runtimeContext?: ContextEngineRuntimeContext;
+    abortSignal?: AbortSignal;
+    onProgress?: () => void;
   }): Promise<CompactResult>;
 
-  /**
-   * Prepare context-engine-managed subagent state before the child run starts.
-   *
-   * Implementations can return a rollback handle that is invoked when spawn
-   * fails after preparation succeeds.
-   */
   prepareSubagentSpawn?(params: {
     parentSessionKey: string;
     childSessionKey: string;
+    contextMode?: "isolated" | "fork";
+    parentSessionId?: string;
+    parentSessionFile?: string;
+    childSessionId?: string;
+    childSessionFile?: string;
     ttlMs?: number;
   }): Promise<SubagentSpawnPreparation | undefined>;
 
-  /**
-   * Notify the context engine that a subagent lifecycle ended.
-   */
   onSubagentEnded?(params: { childSessionKey: string; reason: SubagentEndReason }): Promise<void>;
 
-  /**
-   * Dispose of any resources held by the engine.
-   */
   dispose?(): Promise<void>;
 }

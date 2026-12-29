@@ -1,38 +1,49 @@
 ---
-title: "Builtin Memory Engine"
+doc-schema-version: 1
 summary: "The default SQLite-based memory backend with keyword, vector, and hybrid search"
+title: "Builtin memory engine"
 read_when:
   - You want to understand the default memory backend
   - You want to configure embedding providers or hybrid search
+  - You are migrating from the removed QMD memory backend
 ---
 
-# Builtin Memory Engine
-
-The builtin engine is the default memory backend. It stores your memory index in
-a per-agent SQLite database and needs no extra dependencies to get started.
+The builtin engine is the default memory backend. It stores the memory index in the
+agent's SQLite database and needs no setup. If your agents use PostgreSQL, see
+[PostgreSQL search and requirements](/gateway/postgresql#search-on-postgresql).
 
 ## What it provides
 
-- **Keyword search** via FTS5 full-text indexing (BM25 scoring).
-- **Vector search** via embeddings from any supported provider.
-- **Hybrid search** that combines both for best results.
-- **CJK support** via trigram tokenization for Chinese, Japanese, and Korean.
-- **sqlite-vec acceleration** for in-database vector queries (optional).
+- **Keyword search**, including Chinese, Japanese, and Korean.
+- **Vector search** with embeddings from any supported provider.
+- **Hybrid search** that combines both, ranks by relevance, age, and importance, and
+  reduces near-duplicate results.
+- **Trigger recall** that adds matching memories before a reply without a model call.
+- **sqlite-vec acceleration** for faster vector search (optional).
+
+It does not rerank results with a model.
+
+If vector search takes longer than 30 seconds, `memory_search` returns the keyword
+matches from memory files with a partial-result warning.
+
+<a id="when-to-use" />
+
+It suits most users. Consider [Honcho](/concepts/memory-honcho) if you want automatic user
+modeling across sessions.
 
 ## Getting started
 
-If you have an API key for OpenAI, Gemini, Voyage, or Mistral, the builtin
-engine auto-detects it and enables vector search. No config needed.
+By default, the builtin engine uses OpenAI embeddings. If `OPENAI_API_KEY` or
+`models.providers.openai.apiKey` is already configured, vector search works
+with no extra memory config.
 
 To set a provider explicitly:
 
 ```json5
 {
-  agents: {
-    defaults: {
-      memorySearch: {
-        provider: "openai",
-      },
+  memory: {
+    search: {
+      provider: "openai",
     },
   },
 }
@@ -40,66 +51,227 @@ To set a provider explicitly:
 
 Without an embedding provider, only keyword search is available.
 
+To force local GGUF embeddings, configure the bundled
+[llama.cpp provider](/plugins/llama-cpp), then point `local.modelPath` at a
+GGUF file:
+
+```json5
+{
+  memory: {
+    search: {
+      provider: "local",
+      fallback: "none",
+      local: {
+        modelPath: "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf",
+      },
+    },
+  },
+}
+```
+
+If you already have a local index, read
+[upgrading local embeddings](/plugins/llama-cpp#upgrading-local-embeddings) before you
+change the model.
+
 ## Supported embedding providers
 
-| Provider | ID        | Auto-detected | Notes                               |
-| -------- | --------- | ------------- | ----------------------------------- |
-| OpenAI   | `openai`  | Yes           | Default: `text-embedding-3-small`   |
-| Gemini   | `gemini`  | Yes           | Supports multimodal (image + audio) |
-| Voyage   | `voyage`  | Yes           |                                     |
-| Mistral  | `mistral` | Yes           |                                     |
-| Ollama   | `ollama`  | No            | Local, set explicitly               |
-| Local    | `local`   | Yes (first)   | GGUF model, ~0.6 GB download        |
+<!-- openclaw-plugin-inventory:embedding-start -->
 
-Auto-detection picks the first provider whose API key can be resolved, in the
-order shown. Set `memorySearch.provider` to override.
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve memory embeddings, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer embedding providers` to see providers on this host.
+
+| Provider id      | Plugin                                              | Availability                                                         |
+| ---------------- | --------------------------------------------------- | -------------------------------------------------------------------- |
+| `bedrock`        | [amazon-bedrock](/plugins/reference/amazon-bedrock) | [Install separately](/plugins/reference/amazon-bedrock#distribution) |
+| `clawrouter`     | [clawrouter](/plugins/reference/clawrouter)         | Included in OpenClaw                                                 |
+| `deepinfra`      | [deepinfra](/plugins/reference/deepinfra)           | [Install separately](/plugins/reference/deepinfra#distribution)      |
+| `gemini`         | [google](/plugins/reference/google)                 | Included in OpenClaw                                                 |
+| `github-copilot` | [github-copilot](/plugins/reference/github-copilot) | Included in OpenClaw                                                 |
+| `google`         | [google](/plugins/reference/google)                 | Included in OpenClaw                                                 |
+| `lmstudio`       | [lmstudio](/plugins/reference/lmstudio)             | Included in OpenClaw                                                 |
+| `local`          | [llama-cpp](/plugins/llama-cpp)                     | Included in OpenClaw                                                 |
+| `mistral`        | [mistral](/plugins/reference/mistral)               | [Install separately](/plugins/reference/mistral#distribution)        |
+| `ollama`         | [ollama](/plugins/reference/ollama)                 | Included in OpenClaw                                                 |
+| `omlx`           | [omlx](/plugins/reference/omlx)                     | Included in OpenClaw                                                 |
+| `openai`         | [openai](/plugins/reference/openai)                 | Included in OpenClaw                                                 |
+| `qianfan`        | [qianfan](/plugins/reference/qianfan)               | [Install separately](/plugins/reference/qianfan#distribution)        |
+| `voyage`         | [voyage](/plugins/reference/voyage)                 | [Install separately](/plugins/reference/voyage#distribution)         |
+
+<!-- openclaw-plugin-inventory:embedding-end -->
+
+For any other OpenAI-compatible `/v1/embeddings` endpoint, use `openai-compatible`.
 
 ## How indexing works
 
-OpenClaw indexes `MEMORY.md` and `memory/*.md` into chunks (~400 tokens with
-80-token overlap) and stores them in a per-agent SQLite database.
+OpenClaw indexes `MEMORY.md`, `USER.md` if it exists, and `memory/*.md`. It stores the
+index in `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`. Text is split into
+chunks of 400 tokens with an 80-token overlap by default.
 
-- **Index location:** `~/.openclaw/memory/<agentId>.sqlite`
-- **File watching:** changes to memory files trigger a debounced reindex (1.5s).
-- **Auto-reindex:** when the embedding provider, model, or chunking config
-  changes, the entire index is rebuilt automatically.
-- **Reindex on demand:** `openclaw memory index --force`
+**When changes become searchable**
+
+| Source              | Indexed                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------------------ |
+| Memory files        | About 1.5 seconds after a change, by default                                                     |
+| Session transcripts | After the agent has been idle for 30 seconds, or between turns if it is busy for about 5 minutes |
+
+After a Gateway start, this begins when the agent first uses memory.
+
+If results are out of date, search returns a warning. OpenClaw also checks for missed
+changes every five minutes. `openclaw memory search` updates the index before it returns.
+
+**When you must rebuild**
+
+After you add, remove, or exclude a folder, OpenClaw rebuilds the index on its own, starting
+with the next search. Until it finishes, search returns notes that were already indexed, with a
+warning. Notes in removed or excluded folders disappear at once.
+
+If you change the embedding provider, model, or sources, search can stop until you
+rebuild. See [provider selection](/reference/memory-config#provider-selection). To rebuild:
+
+```bash
+openclaw memory index --force --agent <id>
+```
+
+Search keeps using the old index during a rebuild, and if the rebuild fails.
+
+**When the embedding provider fails**
+
+Keyword search still works. OpenClaw tries again on its own. Failed session indexing is
+tried again after 1, 5, and 15 minutes.
+
+**File watching**
+
+If the system cannot watch files, OpenClaw checks for changes on a timer and logs a
+warning. Fix the problem and restart the Gateway to use native watching again. The
+default check interval is 30 seconds. `CHOKIDAR_USEPOLLING` forces this mode, and
+`CHOKIDAR_INTERVAL` sets the interval in milliseconds (minimum 20). Short intervals use
+more CPU.
+
+**After an upgrade**
+
+Automatic recall can stay empty for a while as OpenClaw updates older entries in the
+background. Replies continue as normal. Before you go back to an older build, read
+[database versioning and rollback](/reference/database-schemas/versioning).
+
+If you use another memory plugin, that plugin handles recall and this index is not used.
 
 <Info>
 You can also index Markdown files outside the workspace with
-`memorySearch.extraPaths`. See the
+`memory.search.extraPaths`. See the
 [configuration reference](/reference/memory-config#additional-memory-paths).
 </Info>
 
-## When to use
+## Migrating from QMD
 
-The builtin engine is the right choice for most users:
+The QMD memory backend was removed. Run:
 
-- Works out of the box with no extra dependencies.
-- Handles keyword and vector search well.
-- Supports all embedding providers.
-- Hybrid search combines the best of both retrieval approaches.
+```bash
+openclaw doctor --fix
+```
 
-Consider switching to [QMD](/concepts/memory-qmd) if you need reranking, query
-expansion, or want to index directories outside the workspace.
+Doctor removes the `memory.backend`, `memory.qmd`, and `memory.search.qmd` settings. It
+moves QMD paths and collections to `memory.search.extraPaths`. If QMD indexed your
+sessions, Doctor turns on session indexing here too.
 
-Consider [Honcho](/concepts/memory-honcho) if you want cross-session memory with
-automatic user modeling.
+Your memory files are not changed. OpenClaw indexes them again on the next sync.
+
+Doctor does not delete QMD folders that contain files. You can delete
+`~/.openclaw/agents/<agentId>/qmd/` yourself after you back it up and check that no
+separate QMD install uses it. Leaving it there does no harm.
+
+QMD's model-based reranking and HyDE are not available. If you used QMD's local
+embeddings, set up the [llama.cpp provider](/plugins/llama-cpp) and set
+`memory.search.provider: "local"`. Without an embedding provider, only keyword search
+works.
 
 ## Troubleshooting
 
 **Memory search disabled?** Check `openclaw memory status`. If no provider is
 detected, set one explicitly or add an API key.
 
-**Stale results?** Run `openclaw memory index --force` to rebuild. The watcher
-may miss changes in rare edge cases.
+**Local provider not detected?** Run the interactive
+[llama.cpp](/plugins/llama-cpp) setup once with `openclaw onboard`, confirm the
+local path exists, and run:
 
-**sqlite-vec not loading?** OpenClaw falls back to in-process cosine similarity
-automatically. Check logs for the specific load error.
+```bash
+openclaw memory status --deep --agent main
+openclaw memory index --force --agent main
+```
+
+**Stale results?** Run `openclaw memory index --force` to rebuild.
+
+**Vector search not working?** Run `openclaw memory status --deep`:
+
+- `Embeddings: unavailable`: check the provider, its credentials, and the model.
+- `Vector store: unavailable`: sqlite-vec did not load. Search still works, but more
+  slowly. The logs show the error.
+
+### Safe index recovery
+
+To rebuild after stale results or an embedding-provider change, select the
+affected agent explicitly:
+
+```bash
+openclaw memory status --agent <agent-id> --deep
+openclaw memory index --agent <agent-id> --force --verbose
+openclaw memory status --agent <agent-id> --deep
+```
+
+<Warning>
+The index shares `openclaw-agent.sqlite` with stored sessions, transcripts,
+and other durable agent state. Never delete that database or its `-wal`, `-shm`,
+or `-journal` sidecars to reset memory. Memory indexing cannot reconstruct
+conversation history lost this way.
+</Warning>
+
+To discard the derived index and embedding cache before rebuilding, use
+[`memory reset`](/cli/memory#memory-reset):
+
+```bash
+openclaw memory reset --agent <agent-id>
+openclaw memory index --agent <agent-id>
+```
+
+Reset asks for confirmation; add `--yes` to skip that. It keeps your sessions,
+transcripts, and memory files. If indexing is busy, wait and try again. Reset does not
+make the database file smaller.
+
+If indexing fails or the database grows unexpectedly, keep the database files and
+[create and verify a backup](/cli/backup) first. Reindexing cannot bring back session
+history. If history is missing,
+[restore a backup](/install/backups#restore-a-full-archive).
+
+### Reclaim disk space
+
+Run `openclaw memory status --agent <agent-id> --json` to see the database size, the
+reusable (free) space inside it, and the size of the embedding cache and of each source
+(`sourceCounts[].chunkBytes`).
+
+To shrink the database, create and verify a [backup](/cli/backup). Then stop the Gateway and
+anything else that writes to the database. Keep them stopped until you finish:
+
+```bash
+openclaw memory reset --agent <agent-id> --yes
+openclaw doctor --session-sqlite compact --session-sqlite-agent <agent-id>
+openclaw memory index --agent <agent-id>
+openclaw memory status --agent <agent-id>
+```
+
+Then start the Gateway again.
+
+- To free only unused space, skip `memory reset` and `memory index`. This keeps the index.
+- Compaction needs free disk space while it runs.
+- Rebuilding can call the embedding provider and cost money.
+- Your stored sessions are not removed.
 
 ## Configuration
 
-For embedding provider setup, hybrid search tuning (weights, MMR, temporal
-decay), batch indexing, multimodal memory, sqlite-vec, extra paths, and all
-other config knobs, see the
-[Memory configuration reference](/reference/memory-config).
+See the [Memory configuration reference](/reference/memory-config) for all settings.
+
+## Related
+
+- [Memory overview](/concepts/memory)
+- [Memory search](/concepts/memory-search)
+- [Active memory](/concepts/active-memory)

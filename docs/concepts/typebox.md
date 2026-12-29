@@ -5,19 +5,13 @@ read_when:
 title: "TypeBox"
 ---
 
-# TypeBox as protocol source of truth
+[TypeBox](https://github.com/sinclairzx81/typebox) schemas define the **Gateway WebSocket protocol**: handshake, requests, responses, and events. Runtime validation, the JSON Schema export, and the Swift and Kotlin models are all generated from them. This page is for people who write clients or change the protocol.
 
-Last updated: 2026-01-10
+For the protocol overview, start with [Gateway architecture](/concepts/architecture).
 
-TypeBox is a TypeScript-first schema library. We use it to define the **Gateway
-WebSocket protocol** (handshake, request/response, server events). Those schemas
-drive **runtime validation**, **JSON Schema export**, and **Swift codegen** for
-the macOS app. One source of truth; everything else is generated.
+<a id="mental-model-30-seconds" />
 
-If you want the higher-level protocol context, start with
-[Gateway architecture](/concepts/architecture).
-
-## Mental model (30 seconds)
+## Frames
 
 Every Gateway WS message is one of three frames:
 
@@ -25,13 +19,11 @@ Every Gateway WS message is one of three frames:
 - **Response**: `{ type: "res", id, ok, payload | error }`
 - **Event**: `{ type: "event", event, payload, seq?, stateVersion? }`
 
-The first frame **must** be a `connect` request. After that, clients can call
-methods (e.g. `health`, `send`, `chat.send`) and subscribe to events (e.g.
-`presence`, `tick`, `agent`).
+The first frame **must** be a `connect` request. After that, clients call methods (e.g. `health`, `send`, `chat.send`) and subscribe to events (e.g. `presence`, `tick`, `agent`).
 
 Connection flow (minimal):
 
-```
+```text
 Client                    Gateway
   |---- req:connect -------->|
   |<---- res:hello-ok --------|
@@ -40,53 +32,21 @@ Client                    Gateway
   |<---- res:health ----------|
 ```
 
-Common methods + events:
+Common methods and events:
 
-| Category   | Examples                                                   | Notes                              |
-| ---------- | ---------------------------------------------------------- | ---------------------------------- |
-| Core       | `connect`, `health`, `status`                              | `connect` must be first            |
-| Messaging  | `send`, `agent`, `agent.wait`, `system-event`, `logs.tail` | side-effects need `idempotencyKey` |
-| Chat       | `chat.history`, `chat.send`, `chat.abort`                  | WebChat uses these                 |
-| Sessions   | `sessions.list`, `sessions.patch`, `sessions.delete`       | session admin                      |
-| Automation | `wake`, `cron.list`, `cron.run`, `cron.runs`               | wake + cron control                |
-| Nodes      | `node.list`, `node.invoke`, `node.pair.*`                  | Gateway WS + node actions          |
-| Events     | `tick`, `presence`, `agent`, `chat`, `health`, `shutdown`  | server push                        |
+| Category   | Examples                                                   | Notes                                        |
+| ---------- | ---------------------------------------------------------- | -------------------------------------------- |
+| Core       | `connect`, `health`, `status`                              | `connect` must be first                      |
+| Messaging  | `send`, `agent`, `agent.wait`, `system-event`, `logs.tail` | side-effecting methods need `idempotencyKey` |
+| Chat       | `chat.history`, `chat.send`, `chat.abort`                  | WebChat uses these                           |
+| Sessions   | `sessions.list`, `sessions.patch`, `sessions.delete`       | session admin                                |
+| Automation | `wake`, `cron.list`, `cron.run`, `cron.runs`               | wake and cron control                        |
+| Nodes      | `node.list`, `node.invoke`, `node.pair.*`                  | Gateway WS plus node actions                 |
+| Events     | `tick`, `presence`, `agent`, `chat`, `health`, `shutdown`  | server push                                  |
 
-Authoritative advertised **discovery** inventory lives in
-`src/gateway/server-methods-list.ts` (`listGatewayMethods`, `GATEWAY_EVENTS`).
+`hello-ok` lists methods and events in `features.methods` and `features.events`. That list is conservative: some helper methods work without being advertised.
 
-## Where the schemas live
-
-- Source: `src/gateway/protocol/schema.ts`
-- Runtime validators (AJV): `src/gateway/protocol/index.ts`
-- Advertised feature/discovery registry: `src/gateway/server-methods-list.ts`
-- Server handshake + method dispatch: `src/gateway/server.impl.ts`
-- Node client: `src/gateway/client.ts`
-- Generated JSON Schema: `dist/protocol.schema.json`
-- Generated Swift models: `apps/macos/Sources/OpenClawProtocol/GatewayModels.swift`
-
-## Current pipeline
-
-- `pnpm protocol:gen`
-  - writes JSON Schema (draft‑07) to `dist/protocol.schema.json`
-- `pnpm protocol:gen:swift`
-  - generates Swift gateway models
-- `pnpm protocol:check`
-  - runs both generators and verifies the output is committed
-
-## How the schemas are used at runtime
-
-- **Server side**: every inbound frame is validated with AJV. The handshake only
-  accepts a `connect` request whose params match `ConnectParams`.
-- **Client side**: the JS client validates event and response frames before
-  using them.
-- **Feature discovery**: the Gateway sends a conservative `features.methods`
-  and `features.events` list in `hello-ok` from `listGatewayMethods()` and
-  `GATEWAY_EVENTS`.
-- That discovery list is not a generated dump of every callable helper in
-  `coreGatewayHandlers`; some helper RPCs are implemented in
-  `src/gateway/server-methods/*.ts` without being enumerated in the advertised
-  feature list.
+Every inbound frame is validated against its schema.
 
 ## Example frames
 
@@ -99,7 +59,7 @@ Connect (first message):
   "method": "connect",
   "params": {
     "minProtocol": 3,
-    "maxProtocol": 3,
+    "maxProtocol": 4,
     "client": {
       "id": "openclaw-macos",
       "displayName": "macos",
@@ -121,7 +81,7 @@ Hello-ok response:
   "ok": true,
   "payload": {
     "type": "hello-ok",
-    "protocol": 3,
+    "protocol": 4,
     "server": { "version": "dev", "connId": "ws-1" },
     "features": { "methods": ["health"], "events": ["tick"] },
     "snapshot": {
@@ -130,12 +90,13 @@ Hello-ok response:
       "stateVersion": { "presence": 0, "health": 0 },
       "uptimeMs": 0
     },
+    "auth": { "role": "operator", "scopes": ["operator.read"] },
     "policy": { "maxPayload": 1048576, "maxBufferedBytes": 1048576, "tickIntervalMs": 30000 }
   }
 }
 ```
 
-Request + response:
+Request and response:
 
 ```json
 { "type": "req", "id": "r1", "method": "health" }
@@ -167,8 +128,8 @@ ws.on("open", () => {
       id: "c1",
       method: "connect",
       params: {
-        minProtocol: 3,
-        maxProtocol: 3,
+        minProtocol: 4,
+        maxProtocol: 4,
         client: {
           id: "cli",
           displayName: "example",
@@ -193,115 +154,111 @@ ws.on("message", (data) => {
 });
 ```
 
-## Worked example: add a method end-to-end
+## Versioning and compatibility
 
-Example: add a new `system.echo` request that returns `{ ok: true, text }`.
+- The current protocol version is `4` (`PROTOCOL_VERSION` in `packages/gateway-protocol/src/version.ts`).
+- Clients send `minProtocol` and `maxProtocol`. The server rejects ranges that do not include its version.
+- Clients should tolerate unknown frame types.
 
-1. **Schema (source of truth)**
+## Schema conventions
 
-Add to `src/gateway/protocol/schema.ts`:
+<a id="schema-patterns-and-conventions" />
 
-```ts
-export const SystemEchoParamsSchema = Type.Object(
-  { text: NonEmptyString },
-  { additionalProperties: false },
-);
+- Most objects use `additionalProperties: false`, so unknown fields are rejected.
+- IDs and method or event names use `NonEmptyString`.
+- Methods with side effects usually require an `idempotencyKey` (for example `send`, `poll`, `agent`, and `chat.send`).
+- The `internalEvents` field on `agent` is internal. Do not use it from clients.
 
-export const SystemEchoResultSchema = Type.Object(
-  { ok: Type.Boolean(), text: NonEmptyString },
-  { additionalProperties: false },
-);
-```
+## JSON Schema
 
-Add both to `ProtocolSchemas` and export types:
+<a id="live-schema-json" />
 
-```ts
-  SystemEchoParams: SystemEchoParamsSchema,
-  SystemEchoResult: SystemEchoResultSchema,
-```
+The export uses JSON Schema draft-07. The published beta schema is at [`protocol.schema.json`](https://unpkg.com/@openclaw/gateway-protocol@beta/protocol.schema.json). To build it from a checkout, run `pnpm protocol:gen`; the output is `dist/protocol.schema.json`.
 
-```ts
-export type SystemEchoParams = Static<typeof SystemEchoParamsSchema>;
-export type SystemEchoResult = Static<typeof SystemEchoResultSchema>;
-```
+<a id="how-the-schemas-are-used-at-runtime" />
 
-2. **Validation**
+## Where the schemas live
 
-In `src/gateway/protocol/index.ts`, export an AJV validator:
+| What                                         | Path                                                                |
+| -------------------------------------------- | ------------------------------------------------------------------- |
+| Schemas                                      | `packages/gateway-protocol/src/schema/*.ts`                         |
+| Shared export list                           | `packages/gateway-protocol/src/schema-modules.ts`                   |
+| Schemas excluded from the generated protocol | `packages/gateway-protocol/src/schema/protocol-schema-selection.ts` |
+| Runtime validators                           | `packages/gateway-protocol/src/validator-registry.ts`               |
+| Advertised methods and events                | `src/gateway/server-methods-list.ts`, `src/gateway/events.ts`       |
+| Method scopes                                | `src/gateway/method-scopes.ts`                                      |
+| Node client                                  | `src/gateway/client.ts`                                             |
 
-```ts
-export const validateSystemEchoParams = ajv.compile<SystemEchoParams>(SystemEchoParamsSchema);
-```
+## Add a method
 
-3. **Server behavior**
+<a id="worked-example-add-a-method-end-to-end" />
+<a id="when-you-change-schemas" />
 
-Add a handler in `src/gateway/server-methods/system.ts`:
+This example adds a `system.echo` request that returns `{ ok: true, text }`.
 
-```ts
-export const systemHandlers: GatewayRequestHandlers = {
-  "system.echo": ({ params, respond }) => {
-    const text = String(params.text ?? "");
-    respond(true, { ok: true, text });
-  },
-};
-```
+1. Add the schemas and their types to the closest module, here `packages/gateway-protocol/src/schema/system-info.ts`:
 
-Register it in `src/gateway/server-methods.ts` (already merges `systemHandlers`),
-then add `"system.echo"` to `listGatewayMethods` input in
-`src/gateway/server-methods-list.ts`.
+   ```ts
+   export const SystemEchoParamsSchema = Type.Object(
+     { text: NonEmptyString },
+     { additionalProperties: false },
+   );
 
-If the method is callable by operator or node clients, also classify it in
-`src/gateway/method-scopes.ts` so scope enforcement and `hello-ok` feature
-advertising stay aligned.
+   export const SystemEchoResultSchema = Type.Object(
+     { ok: Type.Boolean(), text: NonEmptyString },
+     { additionalProperties: false },
+   );
 
-4. **Regenerate**
+   export type SystemEchoParams = Static<typeof SystemEchoParamsSchema>;
+   export type SystemEchoResult = Static<typeof SystemEchoResultSchema>;
+   ```
 
-```bash
-pnpm protocol:check
-```
+   Every `*Schema` export in `schema-modules.ts` joins the generated protocol. Export new modules there, and add helper-only schemas to `EXCLUDED_SCHEMA_EXPORTS`.
 
-5. **Tests + docs**
+2. Export a validator from `packages/gateway-protocol/src/validator-registry.ts`:
 
-Add a server test in `src/gateway/server.*.test.ts` and note the method in docs.
+   ```ts
+   export const validateSystemEchoParams = compile(S.SystemEchoParamsSchema);
+   ```
 
-## Swift codegen behavior
+3. Add the handler in `src/gateway/server-methods/system.ts`:
 
-The Swift generator emits:
+   ```ts
+   export const systemHandlers: GatewayRequestHandlers = {
+     "system.echo": ({ params, respond }) => {
+       const text = String(params.text ?? "");
+       respond(true, { ok: true, text });
+     },
+   };
+   ```
 
-- `GatewayFrame` enum with `req`, `res`, `event`, and `unknown` cases
-- Strongly typed payload structs/enums
-- `ErrorCode` values and `GATEWAY_PROTOCOL_VERSION`
+   `src/gateway/server-methods.ts` already merges `systemHandlers`. Register a new handler group there.
 
-Unknown frame types are preserved as raw payloads for forward compatibility.
+4. Add `"system.echo"` to `listGatewayMethods` in `src/gateway/server-methods-list.ts`. For an event, use `src/gateway/events.ts`.
+5. If operators or nodes can call the method, classify it in `src/gateway/method-scopes.ts`.
+6. Run `pnpm protocol:check`.
+7. Add a server test in `src/gateway/server.*.test.ts` and document the method.
 
-## Versioning + compatibility
+Commit the schema and generator changes together. Do not commit generated output.
 
-- `PROTOCOL_VERSION` lives in `src/gateway/protocol/schema.ts`.
-- Clients send `minProtocol` + `maxProtocol`; the server rejects mismatches.
-- The Swift models keep unknown frame types to avoid breaking older clients.
+## Generate the models
 
-## Schema patterns and conventions
+<a id="current-pipeline" />
+<a id="swift-codegen-behavior" />
 
-- Most objects use `additionalProperties: false` for strict payloads.
-- `NonEmptyString` is the default for IDs and method/event names.
-- The top-level `GatewayFrame` uses a **discriminator** on `type`.
-- Methods with side effects usually require an `idempotencyKey` in params
-  (example: `send`, `poll`, `agent`, `chat.send`).
-- `agent` accepts optional `internalEvents` for runtime-generated orchestration context
-  (for example subagent/cron task completion handoff); treat this as internal API surface.
+`pnpm install`, `pnpm build`, and the native app builds generate the models for you.
 
-## Live schema JSON
+| Command                                                   | Does                                                                             |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `pnpm protocol:gen`                                       | Writes the JSON Schema.                                                          |
+| `pnpm protocol:gen:swift`                                 | Writes Swift models under `apps/shared/OpenClawKit/.build/protocol`.             |
+| `pnpm protocol:gen:kotlin`                                | Writes Kotlin models under `apps/android/app/build/generated/openclaw-protocol`. |
+| `pnpm protocol:check`                                     | Checks the schemas and all generated output.                                     |
+| `pnpm protocol:check:swift`, `pnpm protocol:check:kotlin` | Checks one platform.                                                             |
 
-Generated JSON Schema is in the repo at `dist/protocol.schema.json`. The
-published raw file is typically available at:
+When you change schemas, review the generated Swift declarations for renamed types.
 
-- [https://raw.githubusercontent.com/openclaw/openclaw/main/dist/protocol.schema.json](https://raw.githubusercontent.com/openclaw/openclaw/main/dist/protocol.schema.json)
+## Related
 
-## When you change schemas
-
-1. Update the TypeBox schemas.
-2. Register the method/event in `src/gateway/server-methods-list.ts`.
-3. Update `src/gateway/method-scopes.ts` when the new RPC needs operator or
-   node scope classification.
-4. Run `pnpm protocol:check`.
-5. Commit the regenerated schema + Swift models.
+- [Rich output protocol](/reference/rich-output-protocol)
+- [RPC adapters](/reference/rpc)

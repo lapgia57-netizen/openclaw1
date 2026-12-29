@@ -1,3 +1,19 @@
+import { escapeRegExp } from "../shared/regexp.js";
+
+export const MEMORY_IMPORT_PATH_PATTERN =
+  "^(?:MEMORY\\.md|memory/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[a-z0-9]+)*\\.md)$";
+const memoryImportPath = new RegExp(MEMORY_IMPORT_PATH_PATTERN, "u");
+
+export function memoryImportSourceForPath(path: string): "memory-md" | "daily-notes" | undefined {
+  if (!memoryImportPath.test(path)) {
+    return undefined;
+  }
+  if (path === "MEMORY.md") {
+    return "memory-md";
+  }
+  return "daily-notes";
+}
+
 export type ManagedMarkdownBlockParams = {
   original: string;
   body: string;
@@ -6,8 +22,8 @@ export type ManagedMarkdownBlockParams = {
   heading?: string;
 };
 
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function isLineWhitespace(value: string): boolean {
+  return /^[\t \r\n]*$/.test(value);
 }
 
 export function withTrailingNewline(content: string): string {
@@ -17,13 +33,31 @@ export function withTrailingNewline(content: string): string {
 export function replaceManagedMarkdownBlock(params: ManagedMarkdownBlockParams): string {
   const headingPrefix = params.heading ? `${params.heading}\n` : "";
   const managedBlock = `${headingPrefix}${params.startMarker}\n${params.body}\n${params.endMarker}`;
+  const headingPattern = params.heading
+    ? `${escapeRegExp(params.heading)}(?:[ \t]*(?:\r\n|\n|\r))+[ \t]*`
+    : "";
   const existingPattern = new RegExp(
-    `${params.heading ? `${escapeRegex(params.heading)}\\n` : ""}${escapeRegex(params.startMarker)}[\\s\\S]*?${escapeRegex(params.endMarker)}`,
-    "m",
+    `${headingPattern}${escapeRegExp(params.startMarker)}[\\s\\S]*?${escapeRegExp(params.endMarker)}`,
+    "g",
   );
+  const matches = Array.from(params.original.matchAll(existingPattern));
 
-  if (existingPattern.test(params.original)) {
-    return params.original.replace(existingPattern, managedBlock);
+  if (matches.length > 0) {
+    let updated = "";
+    let lastEnd = 0;
+    matches.forEach((match, index) => {
+      const matchStart = match.index;
+      const matchEnd = matchStart + match[0].length;
+      const betweenMatches = params.original.slice(lastEnd, matchStart);
+      if (index === 0) {
+        updated += params.original.slice(0, matchStart);
+        updated += managedBlock;
+      } else if (!isLineWhitespace(betweenMatches)) {
+        updated += betweenMatches;
+      }
+      lastEnd = matchEnd;
+    });
+    return updated + params.original.slice(lastEnd);
   }
 
   const trimmed = params.original.trimEnd();

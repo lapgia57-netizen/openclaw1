@@ -1,63 +1,99 @@
 ---
-title: "Runway"
 summary: "Runway video generation setup in OpenClaw"
+title: "Runway"
 read_when:
   - You want to use Runway video generation in OpenClaw
   - You need the Runway API key/env setup
   - You want to make Runway the default video provider
 ---
 
-# Runway
+OpenClaw includes the `runway` provider for hosted video generation, enabled by default.
 
-OpenClaw ships a bundled `runway` provider for hosted video generation.
+| Property        | Value                                                 |
+| --------------- | ----------------------------------------------------- |
+| Provider id     | `runway`                                              |
+| Auth env vars   | `RUNWAYML_API_SECRET` (preferred) or `RUNWAY_API_KEY` |
+| Onboarding flag | `--auth-choice runway-api-key`                        |
+| Direct CLI flag | `--runway-api-key <key>`                              |
+| Default model   | `runway/gen4.5`                                       |
 
-- Provider id: `runway`
-- Auth: `RUNWAYML_API_SECRET` (canonical) or `RUNWAY_API_KEY`
-- API: Runway task-based video generation (`GET /v1/tasks/{id}` polling)
+<a id="configuration" />
 
-## Quick start
+## Getting started
 
-1. Set the API key:
+<Steps>
+  <Step title="Set the API key">
+    ```bash
+    openclaw onboard --auth-choice runway-api-key
+    ```
+  </Step>
+  <Step title="Set Runway as the default video provider">
+    ```bash
+    openclaw config set agents.defaults.mediaModels.video.primary "runway/gen4.5"
+    ```
+  </Step>
+  <Step title="Generate a video">
+    Ask the agent to generate a video. Runway will be used automatically.
+  </Step>
+</Steps>
 
-```bash
-openclaw onboard --auth-choice runway-api-key
-```
+## Supported modes and models
 
-2. Set Runway as the default video provider:
+The same model id can serve more than one mode.
 
-```bash
-openclaw config set agents.defaults.videoGenerationModel.primary "runway/gen4.5"
-```
+| Mode           | Models                                                  | Reference input         |
+| -------------- | ------------------------------------------------------- | ----------------------- |
+| Text-to-video  | `gen4.5` (default), `veo3.1`, `veo3.1_fast`, `veo3`     | None                    |
+| Image-to-video | `gen4.5`, `gen4_turbo`, `veo3.1`, `veo3.1_fast`, `veo3` | 1 local or remote image |
+| Video-to-video | `aleph2`                                                | 1 local or remote video |
 
-3. Ask the agent to generate a video. Runway will be used automatically.
+Remote images and videos keep their original URLs. Large local files are sent
+through [Runway's temporary uploads](https://docs.dev.runwayml.com/assets/uploads/),
+which require purchased credits.
 
-## Supported modes
+`veo3.1` and `veo3.1_fast` default to 4 seconds and accept 4, 6, or 8 seconds.
+Fractional durations are rounded first. Both generate audio by default, which
+affects pricing. Set `audio: false` in `video_generate` for silent video.
 
-| Mode           | Model              | Reference input         |
-| -------------- | ------------------ | ----------------------- |
-| Text-to-video  | `gen4.5` (default) | None                    |
-| Image-to-video | `gen4.5`           | 1 local or remote image |
-| Video-to-video | `gen4_aleph`       | 1 local or remote video |
+The older `veo3` model accepts only 8 seconds. For new requests, use a model in
+[Runway's current catalog](https://docs.dev.runwayml.com/guides/models/).
 
-- Local image and video references are supported via data URIs.
-- Video-to-video currently requires `runway/gen4_aleph` specifically.
-- Text-only runs currently expose `16:9` and `9:16` aspect ratios.
+| Aspect ratios                        | Allowed values                                            |
+| ------------------------------------ | --------------------------------------------------------- |
+| Text-to-video and Veo image-to-video | `16:9`, `9:16`                                            |
+| Other image-to-video                 | `1:1`, `16:9`, `9:16`, `3:4`, `4:3`, `21:9`               |
+| Aleph video edits                    | `1:1`, `16:9`, `9:16`, `3:4`, `4:3`, `21:9`, `3:2`, `2:3` |
 
-## Configuration
+For a square image-to-video output, use `runway/gen4.5` or `runway/gen4_turbo`.
+With Veo, `video_generate` changes a square hint to a supported ratio.
 
-```json5
-{
-  agents: {
-    defaults: {
-      videoGenerationModel: {
-        primary: "runway/gen4.5",
-      },
-    },
-  },
-}
-```
+Veo videos are 720p by default. For 1080p, set `size` to `1920x1080` or
+`1080x1920` in `video_generate`.
+
+Runway [retired `gen4_aleph` and `gen3a_turbo`](https://docs.dev.runwayml.com/changelog/#gen-3-alpha-turbo-and-gen-4-aleph-sunset).
+Use `runway/aleph2` for video edits, or `runway/gen4.5` or `runway/gen4_turbo`
+for image animation. For Aleph edits, omit the aspect ratio to keep the input
+framing.
+
+## Recovering a finished video
+
+If Runway finishes a video but its download stalls or disconnects, the error includes
+the Runway task ID. Use that ID to retrieve the completed video through the Runway API instead
+of starting another generation. The failed download does not return a local file.
+
+## Advanced configuration
+
+Set custom headers, proxy settings, and private-network policy for Runway API
+requests in `models.providers.runway.request`. Generated video downloads do not
+use those credentials or private-network exceptions.
 
 ## Related
 
-- [Video Generation](/tools/video-generation) -- shared tool parameters, provider selection, and async behavior
-- [Configuration Reference](/gateway/configuration-reference#agent-defaults)
+<CardGroup cols={2}>
+  <Card title="Video generation" href="/tools/video-generation" icon="video">
+    Shared tool parameters, provider selection, and async behavior.
+  </Card>
+  <Card title="Configuration reference" href="/gateway/config-agents#agent-defaults" icon="gear">
+    Agent default settings including `mediaModels.video`.
+  </Card>
+</CardGroup>

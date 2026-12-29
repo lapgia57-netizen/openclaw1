@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
 import { vi } from "vitest";
 
-type BaileysExports = typeof import("@whiskeysockets/baileys");
+type BaileysExports = typeof import("baileys");
 type FetchLatestBaileysVersionFn = BaileysExports["fetchLatestBaileysVersion"];
+type FetchLatestWaWebVersionFn = BaileysExports["fetchLatestWaWebVersion"];
 type MakeCacheableSignalKeyStoreFn = BaileysExports["makeCacheableSignalKeyStore"];
 type MakeWASocketFn = BaileysExports["makeWASocket"];
 type UseMultiFileAuthStateFn = BaileysExports["useMultiFileAuthState"];
@@ -25,10 +26,15 @@ export type MockBaileysSocket = {
   user?: { id?: string };
 };
 
-export type MockBaileysModule = {
+type MockBaileysModule = {
+  BufferJSON: {
+    replacer: (key: string, value: unknown) => unknown;
+    reviver: (key: string, value: unknown) => unknown;
+  };
   DisconnectReason: { loggedOut: number };
   extractMessageContent: ReturnType<typeof vi.fn<ExtractMessageContentFn>>;
   fetchLatestBaileysVersion: ReturnType<typeof vi.fn<FetchLatestBaileysVersionFn>>;
+  fetchLatestWaWebVersion: ReturnType<typeof vi.fn<FetchLatestWaWebVersionFn>>;
   getContentType: ReturnType<typeof vi.fn<GetContentTypeFn>>;
   isJidGroup: ReturnType<typeof vi.fn<IsJidGroupFn>>;
   makeCacheableSignalKeyStore: ReturnType<typeof vi.fn<MakeCacheableSignalKeyStoreFn>>;
@@ -148,12 +154,19 @@ export function createMockBaileys(): {
   });
 
   const mod: MockBaileysModule = {
+    BufferJSON: {
+      replacer: (_key: string, value: unknown) => value,
+      reviver: (_key: string, value: unknown) => value,
+    },
     DisconnectReason: { loggedOut: 401 },
     extractMessageContent: vi.fn<ExtractMessageContentFn>((message) =>
       mockExtractMessageContent(message),
     ),
     fetchLatestBaileysVersion: vi
       .fn<FetchLatestBaileysVersionFn>()
+      .mockResolvedValue({ version: [1, 2, 3], isLatest: true }),
+    fetchLatestWaWebVersion: vi
+      .fn<FetchLatestWaWebVersionFn>()
       .mockResolvedValue({ version: [1, 2, 3], isLatest: true }),
     getContentType: vi.fn<GetContentTypeFn>((message) => mockGetContentType(message)),
     isJidGroup: vi.fn<IsJidGroupFn>((jid) => mockIsJidGroup(jid)),

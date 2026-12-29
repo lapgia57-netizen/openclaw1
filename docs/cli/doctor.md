@@ -3,61 +3,40 @@ summary: "CLI reference for `openclaw doctor` (health checks + guided repairs)"
 read_when:
   - You have connectivity/auth issues and want guided fixes
   - You updated and want a sanity check
-title: "doctor"
+title: "Doctor CLI"
 ---
 
 # `openclaw doctor`
 
-Health checks + quick fixes for the gateway and channels.
-
-Related:
-
-- Troubleshooting: [Troubleshooting](/gateway/troubleshooting)
-- Security audit: [Security](/gateway/security)
-
-## Examples
+Check the Gateway, channels, plugins, skills, models, local state, and config, and repair common problems. Start here when something does not work.
 
 ```bash
-openclaw doctor
-openclaw doctor --repair
-openclaw doctor --deep
-openclaw doctor --repair --non-interactive
-openclaw doctor --generate-gateway-token
+openclaw doctor          # check and ask before repairs
+openclaw doctor --lint   # check only, change nothing
+openclaw doctor --fix    # apply the recommended repairs
 ```
 
-## Options
+Plain `openclaw doctor` can also update old config and state. Use `--lint` if nothing may change.
 
-- `--no-workspace-suggestions`: disable workspace memory/search suggestions
-- `--yes`: accept defaults without prompting
-- `--repair`: apply recommended repairs without prompting
-- `--fix`: alias for `--repair`
-- `--force`: apply aggressive repairs, including overwriting custom service config when needed
-- `--non-interactive`: run without prompts; safe migrations only
-- `--generate-gateway-token`: generate and configure a gateway token
-- `--deep`: scan system services for extra gateway installs
+Doctor also shows how much space old recovery copies use. See [recovery-copy disk usage](/cli/status#recovery-copy-disk-usage).
 
-Notes:
+## Doctor pages
 
-- Interactive prompts (like keychain/OAuth fixes) only run when stdin is a TTY and `--non-interactive` is **not** set. Headless runs (cron, Telegram, no terminal) will skip prompts.
-- `--fix` (alias for `--repair`) writes a backup to `~/.openclaw/openclaw.json.bak` and drops unknown config keys, listing each removal.
-- State integrity checks now detect orphan transcript files in the sessions directory and can archive them as `.deleted.<timestamp>` to reclaim space safely.
-- Doctor also scans `~/.openclaw/cron/jobs.json` (or `cron.store`) for legacy cron job shapes and can rewrite them in place before the scheduler has to auto-normalize them at runtime.
-- Doctor auto-migrates legacy flat Talk config (`talk.voiceId`, `talk.modelId`, and friends) into `talk.provider` + `talk.providers.<provider>`.
-- Repeat `doctor --fix` runs no longer report/apply Talk normalization when the only difference is object key order.
-- Doctor includes a memory-search readiness check and can recommend `openclaw configure --section model` when embedding credentials are missing.
-- If sandbox mode is enabled but Docker is unavailable, doctor reports a high-signal warning with remediation (`install Docker` or `openclaw config set agents.defaults.sandbox.mode off`).
-- If `gateway.auth.token`/`gateway.auth.password` are SecretRef-managed and unavailable in the current command path, doctor reports a read-only warning and does not write plaintext fallback credentials.
-- If channel SecretRef inspection fails in a fix path, doctor continues and reports a warning instead of exiting early.
-- Telegram `allowFrom` username auto-resolution (`doctor --fix`) requires a resolvable Telegram token in the current command path. If token inspection is unavailable, doctor reports a warning and skips auto-resolution for that pass.
+| Page                                                                                                                                                                                                                                                                      | Read it when                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| <a id="postures" /><a id="examples" /><a id="options" />[Run doctor](/cli/doctor/running)                                                                                                                                                                                 | You want to choose a mode, copy an example, or look up an option.                  |
+| <a id="gateway-service-recovery" /><a id="remote-gateway-recovery" /><a id="control-ui-assets" /><a id="invalid-gateway-tokens" /><a id="macos%3A-launchctl-env-overrides" /><a id="macos-launchctl-env-overrides" />[Gateway and service recovery](/cli/doctor/recovery) | The Gateway service, remote connection, Control UI, or Gateway token needs repair. |
+| <a id="lint-mode" /><a id="check-selection" /><a id="post-upgrade-mode" />[Lint and post-upgrade modes](/cli/doctor/lint)                                                                                                                                                 | You want read-only results for CI, or plugin checks after an upgrade.              |
+| <a id="legacy-state-migration" />[Legacy state migration](/cli/doctor/state-migrations)                                                                                                                                                                                   | Moving old state files to SQLite is blocked.                                       |
+| <a id="shared-state-sqlite-compaction" /><a id="session-sqlite-migration" /><a id="downgrading-after-session-sqlite-migration" />[SQLite maintenance and session migration](/cli/doctor/sqlite-maintenance)                                                               | You compact a database, or import, check, or recover session history.              |
+| <a id="notes" />[Other checks and repairs](/cli/doctor/checks)                                                                                                                                                                                                            | Doctor reports something that you do not recognize.                                |
+| <a id="structured-health-checks" />[Structured health check contract](/cli/doctor/health-contract)                                                                                                                                                                        | You write a check for Doctor or a plugin.                                          |
 
-## macOS: `launchctl` env overrides
+## Related
 
-If you previously ran `launchctl setenv OPENCLAW_GATEWAY_TOKEN ...` (or `...PASSWORD`), that value overrides your config file and can cause persistent “unauthorized” errors.
-
-```bash
-launchctl getenv OPENCLAW_GATEWAY_TOKEN
-launchctl getenv OPENCLAW_GATEWAY_PASSWORD
-
-launchctl unsetenv OPENCLAW_GATEWAY_TOKEN
-launchctl unsetenv OPENCLAW_GATEWAY_PASSWORD
-```
+- [CLI reference](/cli)
+- [Gateway doctor](/gateway/doctor)
+- [Troubleshooting](/gateway/troubleshooting)
+- [Security](/gateway/security)
+- [`openclaw policy`](/cli/policy)
+- [`openclaw status`](/cli/status)

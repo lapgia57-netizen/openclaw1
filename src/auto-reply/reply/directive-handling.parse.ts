@@ -1,200 +1,233 @@
-import type { ExecAsk, ExecSecurity, ExecTarget } from "../../infra/exec-approvals.js";
-import { extractModelDirective } from "../model.js";
-import type { ElevatedLevel, ReasoningLevel, ThinkLevel, VerboseLevel } from "./directives.js";
+import { extractModelDirective, scanModelDirective } from "../model.js";
+import { isSessionDefaultDirectiveValue } from "../thinking.shared.js";
+import type { DirectiveRemoval } from "./directive-parsing.js";
 import {
   extractElevatedDirective,
   extractExecDirective,
   extractFastDirective,
   extractReasoningDirective,
   extractStatusDirective,
+  extractTraceDirective,
   extractThinkDirective,
   extractVerboseDirective,
 } from "./directives.js";
 import { extractQueueDirective } from "./queue/directive.js";
-import type { QueueDropPolicy, QueueMode } from "./queue/types.js";
 
-export type InlineDirectives = {
-  cleaned: string;
-  hasThinkDirective: boolean;
-  thinkLevel?: ThinkLevel;
-  rawThinkLevel?: string;
-  hasVerboseDirective: boolean;
-  verboseLevel?: VerboseLevel;
-  rawVerboseLevel?: string;
-  hasFastDirective: boolean;
-  fastMode?: boolean;
-  rawFastMode?: string;
-  hasReasoningDirective: boolean;
-  reasoningLevel?: ReasoningLevel;
-  rawReasoningLevel?: string;
-  hasElevatedDirective: boolean;
-  elevatedLevel?: ElevatedLevel;
-  rawElevatedLevel?: string;
-  hasExecDirective: boolean;
-  execHost?: ExecTarget;
-  execSecurity?: ExecSecurity;
-  execAsk?: ExecAsk;
-  execNode?: string;
-  rawExecHost?: string;
-  rawExecSecurity?: string;
-  rawExecAsk?: string;
-  rawExecNode?: string;
-  hasExecOptions: boolean;
-  invalidExecHost: boolean;
-  invalidExecSecurity: boolean;
-  invalidExecAsk: boolean;
-  invalidExecNode: boolean;
-  hasStatusDirective: boolean;
-  hasModelDirective: boolean;
-  rawModelDirective?: string;
-  rawModelProfile?: string;
-  hasQueueDirective: boolean;
-  queueMode?: QueueMode;
-  queueReset: boolean;
-  rawQueueMode?: string;
-  debounceMs?: number;
-  cap?: number;
-  dropPolicy?: QueueDropPolicy;
-  rawDebounce?: string;
-  rawCap?: string;
-  rawDrop?: string;
-  hasQueueOptions: boolean;
+const REPLY_DIRECTIVE_COMMANDS = {
+  think: "hasThinkDirective",
+  verbose: "hasVerboseDirective",
+  trace: "hasTraceDirective",
+  fast: "hasFastDirective",
+  reasoning: "hasReasoningDirective",
+  elevated: "hasElevatedDirective",
+  exec: "hasExecDirective",
+  model: "hasModelDirective",
+  queue: "hasQueueDirective",
+} as const;
+const SESSION_DIRECTIVE_ENTRIES = Object.entries(REPLY_DIRECTIVE_COMMANDS);
+
+type ReplyDirectiveCommand = keyof typeof REPLY_DIRECTIVE_COMMANDS;
+
+export function resolveReplyDirectiveCommand(
+  commandKey: string | undefined,
+): ReplyDirectiveCommand | undefined {
+  return commandKey && Object.hasOwn(REPLY_DIRECTIVE_COMMANDS, commandKey)
+    ? (commandKey as ReplyDirectiveCommand)
+    : undefined;
+}
+
+export function isModelIndependentDirectiveCommand(
+  name: ReplyDirectiveCommand,
+  args: string,
+): boolean {
+  const directives = scanSessionDirectives(
+    `/${name} ${args}`,
+    {
+      command: { kind: "text", name },
+    },
+    scanModelDirective,
+  );
+  return directives.command !== undefined || directives.cleaned.trim() === "";
+}
+
+type SessionDirectiveOptions = {
+  modelAliases?: string[];
+  isKnownInlineModel?: (raw: string) => boolean;
+  allowStatusDirective?: boolean;
+  onRemove?: DirectiveRemoval;
+  command?: { kind: "native" | "text"; name: ReplyDirectiveCommand };
 };
 
-export function parseInlineDirectives(
-  body: string,
-  options?: {
-    modelAliases?: string[];
-    disableElevated?: boolean;
-    allowStatusDirective?: boolean;
-  },
-): InlineDirectives {
-  const {
-    cleaned: thinkCleaned,
-    thinkLevel,
-    rawLevel: rawThinkLevel,
-    hasDirective: hasThinkDirective,
-  } = extractThinkDirective(body);
-  const {
-    cleaned: verboseCleaned,
-    verboseLevel,
-    rawLevel: rawVerboseLevel,
-    hasDirective: hasVerboseDirective,
-  } = extractVerboseDirective(thinkCleaned);
-  const {
-    cleaned: fastCleaned,
-    fastMode,
-    rawLevel: rawFastMode,
-    hasDirective: hasFastDirective,
-  } = extractFastDirective(verboseCleaned);
-  const {
-    cleaned: reasoningCleaned,
-    reasoningLevel,
-    rawLevel: rawReasoningLevel,
-    hasDirective: hasReasoningDirective,
-  } = extractReasoningDirective(fastCleaned);
-  const {
-    cleaned: elevatedCleaned,
-    elevatedLevel,
-    rawLevel: rawElevatedLevel,
-    hasDirective: hasElevatedDirective,
-  } = options?.disableElevated
-    ? {
-        cleaned: reasoningCleaned,
-        elevatedLevel: undefined,
-        rawLevel: undefined,
-        hasDirective: false,
-      }
-    : extractElevatedDirective(reasoningCleaned);
-  const {
-    cleaned: execCleaned,
-    execHost,
-    execSecurity,
-    execAsk,
-    execNode,
-    rawExecHost,
-    rawExecSecurity,
-    rawExecAsk,
-    rawExecNode,
-    hasExecOptions,
-    invalidHost: invalidExecHost,
-    invalidSecurity: invalidExecSecurity,
-    invalidAsk: invalidExecAsk,
-    invalidNode: invalidExecNode,
-    hasDirective: hasExecDirective,
-  } = extractExecDirective(elevatedCleaned);
-  const allowStatusDirective = options?.allowStatusDirective !== false;
-  const { cleaned: statusCleaned, hasDirective: hasStatusDirective } = allowStatusDirective
-    ? extractStatusDirective(execCleaned)
-    : { cleaned: execCleaned, hasDirective: false };
-  const {
-    cleaned: modelCleaned,
-    rawModel,
-    rawProfile,
-    hasDirective: hasModelDirective,
-  } = extractModelDirective(statusCleaned, {
-    aliases: options?.modelAliases,
-  });
-  const {
-    cleaned: queueCleaned,
-    queueMode,
-    queueReset,
-    rawMode,
-    debounceMs,
-    cap,
-    dropPolicy,
-    rawDebounce,
-    rawCap,
-    rawDrop,
-    hasDirective: hasQueueDirective,
-    hasOptions: hasQueueOptions,
-  } = extractQueueDirective(modelCleaned);
+type DirectiveMatch = { cleaned: string; hasDirective: boolean };
 
-  return {
-    cleaned: queueCleaned,
-    hasThinkDirective,
-    thinkLevel,
-    rawThinkLevel,
-    hasVerboseDirective,
-    verboseLevel,
-    rawVerboseLevel,
-    hasFastDirective,
-    fastMode,
-    rawFastMode,
-    hasReasoningDirective,
-    reasoningLevel,
-    rawReasoningLevel,
-    hasElevatedDirective,
-    elevatedLevel,
-    rawElevatedLevel,
-    hasExecDirective,
-    execHost,
-    execSecurity,
-    execAsk,
-    execNode,
-    rawExecHost,
-    rawExecSecurity,
-    rawExecAsk,
-    rawExecNode,
-    hasExecOptions,
-    invalidExecHost,
-    invalidExecSecurity,
-    invalidExecAsk,
-    invalidExecNode,
-    hasStatusDirective,
-    hasModelDirective,
-    rawModelDirective: rawModel,
-    rawModelProfile: rawProfile,
-    hasQueueDirective,
-    queueMode,
-    queueReset,
-    rawQueueMode: rawMode,
-    debounceMs,
-    cap,
-    dropPolicy,
-    rawDebounce,
-    rawCap,
-    rawDrop,
-    hasQueueOptions,
+function scanSessionDirectives<TModel extends DirectiveMatch>(
+  body: string,
+  options: SessionDirectiveOptions | undefined,
+  parseModel: (value: string) => TModel,
+) {
+  const invocation = options?.command;
+  const textExec =
+    invocation?.kind === "text" && invocation.name === "exec"
+      ? extractExecDirective(body)
+      : undefined;
+  const command =
+    invocation?.kind === "native"
+      ? invocation.name
+      : textExec?.hasDirective && !textExec.hasExecOptions && textExec.cleaned
+        ? "exec"
+        : undefined;
+  let cleaned = body;
+  let hasAnyDirective = false;
+  const parseScopedDirective = <T extends DirectiveMatch>(
+    commandName: ReplyDirectiveCommand,
+    extract: (value: string, options: { strict: boolean; onRemove?: DirectiveRemoval }) => T,
+  ): T => {
+    const parsed =
+      !command || command === commandName
+        ? extract(cleaned, { strict: command === commandName, onRemove: options?.onRemove })
+        : ({ cleaned, hasDirective: false } as T);
+    cleaned = parsed.cleaned;
+    hasAnyDirective ||= parsed.hasDirective;
+    return parsed;
   };
+  // A quoted model or account ID can contain the spelling of another directive.
+  const initialModel = parseScopedDirective("model", parseModel);
+  let exposesCompactDirective = false;
+  const think = parseScopedDirective("think", (value, parseOptions) =>
+    extractThinkDirective(value, {
+      ...parseOptions,
+      onRemove: (start, end, syntaxStart, syntaxEnd) => {
+        exposesCompactDirective = value[syntaxEnd] === "/";
+        parseOptions.onRemove?.(start, end, syntaxStart, syntaxEnd);
+      },
+    }),
+  );
+  const model =
+    !initialModel.hasDirective && think.thinkLevel && exposesCompactDirective
+      ? parseScopedDirective("model", parseModel)
+      : initialModel;
+  const verbose = parseScopedDirective("verbose", extractVerboseDirective);
+  const trace = parseScopedDirective("trace", extractTraceDirective);
+  const fast = parseScopedDirective("fast", extractFastDirective);
+  const reasoning = parseScopedDirective("reasoning", extractReasoningDirective);
+  const elevated = parseScopedDirective("elevated", extractElevatedDirective);
+  const exec = parseScopedDirective("exec", extractExecDirective);
+  const allowStatusDirective = options?.allowStatusDirective !== false && !command;
+  const { cleaned: statusCleaned, hasDirective: hasStatusDirective } = allowStatusDirective
+    ? extractStatusDirective(cleaned, options?.onRemove)
+    : { cleaned, hasDirective: false };
+  cleaned = statusCleaned;
+  hasAnyDirective ||= hasStatusDirective;
+  const queue = parseScopedDirective("queue", extractQueueDirective);
+  return {
+    cleaned,
+    command: hasAnyDirective ? command : undefined,
+    think,
+    verbose,
+    trace,
+    fast,
+    reasoning,
+    elevated,
+    exec,
+    hasStatusDirective,
+    model,
+    queue,
+  };
+}
+
+export function parseInlineSessionDirectives(body: string, options?: SessionDirectiveOptions) {
+  const {
+    cleaned,
+    command,
+    think,
+    verbose,
+    trace,
+    fast,
+    reasoning,
+    elevated,
+    exec,
+    hasStatusDirective,
+    model,
+    queue,
+  } = scanSessionDirectives(body, options, (value) =>
+    extractModelDirective(value, {
+      aliases: options?.modelAliases,
+      isKnownInlineModel: options?.isKnownInlineModel,
+      onRemove: options?.onRemove,
+    }),
+  );
+  return {
+    cleaned,
+    ...(command
+      ? {
+          command: {
+            name: command,
+            ...(cleaned ? { unconsumedArguments: cleaned } : {}),
+          },
+        }
+      : {}),
+    hasThinkDirective: think.hasDirective,
+    thinkLevel: think.thinkLevel,
+    rawThinkLevel: think.rawLevel,
+    clearThinkLevel: think.hasDirective && isSessionDefaultDirectiveValue(think.rawLevel),
+    hasVerboseDirective: verbose.hasDirective,
+    verboseLevel: verbose.verboseLevel,
+    rawVerboseLevel: verbose.rawLevel,
+    hasTraceDirective: trace.hasDirective,
+    traceLevel: trace.traceLevel,
+    rawTraceLevel: trace.rawLevel,
+    hasFastDirective: fast.hasDirective,
+    fastMode: fast.fastMode,
+    rawFastMode: fast.rawLevel,
+    clearFastMode: fast.hasDirective && isSessionDefaultDirectiveValue(fast.rawLevel),
+    hasReasoningDirective: reasoning.hasDirective,
+    reasoningLevel: reasoning.reasoningLevel,
+    rawReasoningLevel: reasoning.rawLevel,
+    hasElevatedDirective: elevated.hasDirective,
+    elevatedLevel: elevated.elevatedLevel,
+    rawElevatedLevel: elevated.rawLevel,
+    hasExecDirective: exec.hasDirective,
+    execHost: exec.execHost,
+    execSecurity: exec.execSecurity,
+    execAsk: exec.execAsk,
+    execNode: exec.execNode,
+    rawExecHost: exec.rawExecHost,
+    rawExecSecurity: exec.rawExecSecurity,
+    rawExecAsk: exec.rawExecAsk,
+    rawExecNode: exec.rawExecNode,
+    hasExecOptions: exec.hasExecOptions,
+    invalidExecHost: exec.invalidHost,
+    invalidExecSecurity: exec.invalidSecurity,
+    invalidExecAsk: exec.invalidAsk,
+    invalidExecNode: exec.invalidNode,
+    hasStatusDirective,
+    hasModelDirective: model.hasDirective,
+    rawModelDirective: model.rawModel,
+    rawModelProfile: model.rawProfile,
+    ...(model.numericProfileConflict ? { numericProfileConflict: true } : {}),
+    rawModelRuntime: model.rawRuntime,
+    modelDirectiveSource: model.source,
+    modelScope: model.scope,
+    modelScopeConflict: model.scopeConflict,
+    hasQueueDirective: queue.hasDirective,
+    queueMode: queue.queueMode,
+    queueReset: queue.queueReset,
+    rawQueueMode: queue.rawMode,
+    debounceMs: queue.debounceMs,
+    cap: queue.cap,
+    dropPolicy: queue.dropPolicy,
+    rawDebounce: queue.rawDebounce,
+    rawCap: queue.rawCap,
+    rawDrop: queue.rawDrop,
+    hasQueueOptions: queue.hasOptions,
+  };
+}
+
+export type InlineDirectives = ReturnType<typeof parseInlineSessionDirectives>;
+
+export function hasSessionDirectives(
+  directives: InlineDirectives,
+  except?: ReplyDirectiveCommand,
+): boolean {
+  return SESSION_DIRECTIVE_ENTRIES.some(([name, flag]) => name !== except && directives[flag]);
 }

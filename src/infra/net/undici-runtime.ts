@@ -1,13 +1,25 @@
-import { createRequire } from "node:module";
-
-export const TEST_UNDICI_RUNTIME_DEPS_KEY = "__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { matchesNoProxy } from "./proxy-env.js";
+import {
+  buildHttp1AgentOptions,
+  buildHttp1ProxyAgentOptions,
+  buildProxyConnectOptions,
+  loadUndiciModule,
+} from "./undici-dispatcher-options.js";
+import { withUndiciErrorDiagnostics } from "./undici-error-diagnostics.js";
 
 export type UndiciRuntimeDeps = {
   Agent: typeof import("undici").Agent;
   EnvHttpProxyAgent: typeof import("undici").EnvHttpProxyAgent;
+  FormData?: typeof import("undici").FormData;
   ProxyAgent: typeof import("undici").ProxyAgent;
   fetch: typeof import("undici").fetch;
 };
+
+export type UndiciGlobalDispatcherDeps = Pick<
+  typeof import("undici"),
+  "getGlobalDispatcher" | "setGlobalDispatcher"
+>;
 
 type UndiciAgentOptions = ConstructorParameters<UndiciRuntimeDeps["Agent"]>[0];
 type UndiciEnvHttpProxyAgentOptions = ConstructorParameters<
@@ -15,72 +27,186 @@ type UndiciEnvHttpProxyAgentOptions = ConstructorParameters<
 >[0];
 type UndiciProxyAgentOptions = ConstructorParameters<UndiciRuntimeDeps["ProxyAgent"]>[0];
 
-// Guarded fetch dispatchers intentionally stay on HTTP/1.1. Undici 8 enables
-// HTTP/2 ALPN by default, but our guarded paths rely on dispatcher overrides
-// that have not been reliable on the HTTP/2 path yet.
-const HTTP1_ONLY_DISPATCHER_OPTIONS = Object.freeze({
-  allowH2: false as const,
-});
-
-function isUndiciRuntimeDeps(value: unknown): value is UndiciRuntimeDeps {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as UndiciRuntimeDeps).Agent === "function" &&
-    typeof (value as UndiciRuntimeDeps).EnvHttpProxyAgent === "function" &&
-    typeof (value as UndiciRuntimeDeps).ProxyAgent === "function" &&
-    typeof (value as UndiciRuntimeDeps).fetch === "function"
-  );
-}
-
 export function loadUndiciRuntimeDeps(): UndiciRuntimeDeps {
-  const override = (globalThis as Record<string, unknown>)[TEST_UNDICI_RUNTIME_DEPS_KEY];
-  if (isUndiciRuntimeDeps(override)) {
-    return override;
-  }
-
-  const require = createRequire(import.meta.url);
-  const undici = require("undici") as typeof import("undici");
-  return {
-    Agent: undici.Agent,
-    EnvHttpProxyAgent: undici.EnvHttpProxyAgent,
-    ProxyAgent: undici.ProxyAgent,
-    fetch: undici.fetch,
-  };
+  return loadUndiciModule(["Agent", "EnvHttpProxyAgent", "ProxyAgent", "fetch"]);
 }
 
-function withHttp1OnlyDispatcherOptions<T extends object | undefined>(
-  options?: T,
-): (T extends object ? T : Record<never, never>) & { allowH2: false } {
-  if (!options) {
-    return { ...HTTP1_ONLY_DISPATCHER_OPTIONS } as (T extends object ? T : Record<never, never>) & {
-      allowH2: false;
-    };
-  }
-  return {
-    ...options,
-    ...HTTP1_ONLY_DISPATCHER_OPTIONS,
-  } as (T extends object ? T : Record<never, never>) & { allowH2: false };
+export function loadUndiciGlobalDispatcherDeps(): UndiciGlobalDispatcherDeps {
+  return loadUndiciModule(["getGlobalDispatcher", "setGlobalDispatcher"]);
 }
 
-export function createHttp1Agent(options?: UndiciAgentOptions): import("undici").Agent {
+export function createHttp1Agent(
+  options?: UndiciAgentOptions,
+  timeoutMs?: number,
+): import("undici").Agent {
   const { Agent } = loadUndiciRuntimeDeps();
-  return new Agent(withHttp1OnlyDispatcherOptions(options));
+  return withUndiciErrorDiagnostics(new Agent(buildHttp1AgentOptions(options, timeoutMs)));
+}
+
+function isSocksProxy(uri: string | undefined): boolean {
+  return uri !== undefined && ["socks:", "socks5:"].includes(URL.parse(uri)?.protocol ?? "");
+}
+
+function createSocksProxyAgent(
+  options: Exclude<UndiciProxyAgentOptions, string | URL>,
+  timeoutMs?: number,
+): import("undici").Dispatcher {
+  const { Agent, Socks5ProxyAgent, buildConnector, errors } = loadUndiciModule([
+    "Agent",
+    "Socks5ProxyAgent",
+    "buildConnector",
+  ]);
+  if (typeof options.clientFactory !== "function") {
+    throw new errors.InvalidArgumentError("Proxy opts.clientFactory must be a function.");
+  }
+  if (options.auth && options.token) {
+    throw new errors.InvalidArgumentError(
+      "opts.auth cannot be used in combination with opts.token",
+    );
+  }
+  const connect = buildConnector(buildProxyConnectOptions(options, timeoutMs));
+  class SocksProxyAgent extends Agent {}
+  const agent = withUndiciErrorDiagnostics(
+    new SocksProxyAgent({
+      ...options,
+      factory: () =>
+        withUndiciErrorDiagnostics(new Socks5ProxyAgent(options.uri, { ...options, connect })),
+    }),
+  );
+  const defaults = {
+    connections: options.connections,
+    pipelining: options.pipelining,
+    bodyTimeout: options.bodyTimeout,
+    headersTimeout: options.headersTimeout,
+  };
+  return agent.compose((dispatch) => (request, handler) => {
+    const headers = request.headers;
+    const names = Array.isArray(headers) ? headers.filter((_, index) => index % 2 === 0) : [];
+    if (!Array.isArray(headers)) {
+      for (const name in headers) {
+        names.push(name);
+      }
+    }
+    if (
+      names.some((name) => typeof name === "string" && name.toLowerCase() === "proxy-authorization")
+    ) {
+      throw new errors.InvalidArgumentError(
+        "Proxy-Authorization should be sent in ProxyAgent constructor",
+      );
+    }
+    return dispatch({ ...defaults, ...request }, handler);
+  });
+}
+
+type LifecycleCallback = (error: Error | null, data: null) => void;
+function completeProxyLifecycle(
+  start: () => Promise<unknown>,
+  callback?: LifecycleCallback,
+): Promise<void> | void {
+  if (callback !== undefined && typeof callback !== "function") {
+    const { errors } = loadUndiciModule([]);
+    throw new errors.InvalidArgumentError("invalid callback");
+  }
+  const completion = start().then(() => undefined);
+  if (callback) {
+    void completion.then(
+      () => callback(null, null),
+      (error: unknown) => callback(toErrorObject(error, "Proxy shutdown failed"), null),
+    );
+  } else {
+    return completion;
+  }
 }
 
 export function createHttp1EnvHttpProxyAgent(
   options?: UndiciEnvHttpProxyAgentOptions,
+  timeoutMs?: number,
+  managedTlsEnv?: NodeJS.ProcessEnv,
 ): import("undici").EnvHttpProxyAgent {
   const { EnvHttpProxyAgent } = loadUndiciRuntimeDeps();
-  return new EnvHttpProxyAgent(withHttp1OnlyDispatcherOptions(options));
+  const httpProxy = options?.httpProxy ?? process.env.http_proxy ?? process.env.HTTP_PROXY;
+  const httpsProxy =
+    (options?.httpsProxy ?? process.env.https_proxy ?? process.env.HTTPS_PROXY) || httpProxy;
+  const proxies = new Map<string, import("undici").Dispatcher>();
+  for (const uri of [httpProxy, httpsProxy]) {
+    if (uri && !proxies.has(uri)) {
+      proxies.set(uri, createHttp1ProxyAgent({ ...options, uri }, timeoutMs, managedTlsEnv));
+    }
+  }
+  const dispatcher = withUndiciErrorDiagnostics(
+    new EnvHttpProxyAgent({
+      ...buildHttp1AgentOptions(options, timeoutMs),
+      httpProxy: "",
+      httpsProxy: "",
+      noProxy: "*",
+    }),
+  );
+  if (proxies.size === 0) {
+    return dispatcher;
+  }
+  const owned = [dispatcher, ...proxies.values()];
+  const isDestroyed = () => owned.every((agent) => Reflect.get(agent, "destroyed") === true);
+  let closing: Promise<void[]> | undefined;
+  return new Proxy(dispatcher, {
+    get(target, property, receiver) {
+      if (property === "destroyed") {
+        return isDestroyed();
+      }
+      if (property === "dispatch") {
+        return (
+          request: Parameters<typeof target.dispatch>[0],
+          handler: Parameters<typeof target.dispatch>[1],
+        ) => {
+          const origin = request?.origin ? URL.parse(String(request.origin)) : null;
+          const uri = origin?.protocol === "https:" ? httpsProxy : httpProxy;
+          const proxy = uri && proxies.get(uri);
+          const bypassEnv =
+            options?.noProxy === undefined ? process.env : { no_proxy: options.noProxy };
+          return proxy && origin && !matchesNoProxy(origin, bypassEnv)
+            ? proxy.dispatch(request, handler)
+            : target.dispatch(request, handler);
+        };
+      }
+      if (property === "close") {
+        return (callback?: LifecycleCallback) =>
+          completeProxyLifecycle(
+            () =>
+              isDestroyed()
+                ? target.close()
+                : (closing ??= Promise.all(owned.map((agent) => agent.close())).finally(() => {
+                    closing = undefined;
+                  })),
+            callback,
+          );
+      }
+      if (property === "destroy") {
+        return (error?: Error | null | LifecycleCallback, callback?: LifecycleCallback) =>
+          completeProxyLifecycle(
+            () =>
+              Promise.all(
+                owned.map((agent) =>
+                  agent.destroy(typeof error === "function" ? null : (error ?? null)),
+                ),
+              ),
+            typeof error === "function" ? error : callback,
+          );
+      }
+      return Reflect.get(target, property, receiver);
+    },
+  });
 }
 
 export function createHttp1ProxyAgent(
   options: UndiciProxyAgentOptions,
-): import("undici").ProxyAgent {
-  const { ProxyAgent } = loadUndiciRuntimeDeps();
-  if (typeof options === "string" || options instanceof URL) {
-    return new ProxyAgent(withHttp1OnlyDispatcherOptions({ uri: options.toString() }));
+  timeoutMs?: number,
+  managedTlsEnv?: NodeJS.ProcessEnv,
+): import("undici").Dispatcher {
+  const prepared = buildHttp1ProxyAgentOptions(options, timeoutMs, managedTlsEnv);
+  if (isSocksProxy(prepared.uri)) {
+    return createSocksProxyAgent(prepared, timeoutMs);
   }
-  return new ProxyAgent(withHttp1OnlyDispatcherOptions(options));
+  const { ProxyAgent } = loadUndiciRuntimeDeps();
+  return withUndiciErrorDiagnostics(
+    new ProxyAgent({ ...prepared, proxyTls: buildProxyConnectOptions(prepared, timeoutMs) }),
+  );
 }

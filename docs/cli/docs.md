@@ -2,27 +2,32 @@
 summary: "CLI reference for `openclaw docs` (search the live docs index)"
 read_when:
   - You want to search the live OpenClaw docs from the terminal
-title: "docs"
+  - You need to know which hosted search API the docs CLI calls
+title: "Docs"
 ---
 
 # `openclaw docs`
 
-Search the live docs index.
-
-Arguments:
-
-- `[query...]`: search terms to send to the live docs index
-
-Examples:
+Search the OpenClaw docs from the terminal.
 
 ```bash
-openclaw docs
 openclaw docs browser existing-session
-openclaw docs sandbox allowHostControl
+openclaw docs browser existing-session --json
+openclaw docs plugin --limit 5
 openclaw docs gateway token secretref
 ```
 
-Notes:
+| Argument/option   | Description                                                  |
+| ----------------- | ------------------------------------------------------------ |
+| `[query...]`      | Search words. Without them, the command prints the docs URL. |
+| `--json`          | Print one JSON object with `query` and `results`.            |
+| `--limit <count>` | Show at most this many results. Default: all.                |
 
-- With no query, `openclaw docs` opens the live docs search entrypoint.
-- Multi-word queries are passed through as one search request.
+Your query is sent to `https://docs.openclaw.ai/api/search`, with a 30 second timeout. When you pipe the output, results are printed as a Markdown list.
+
+The command exits `0` when the search works, even without results, and `1` when it fails. With `--json`, failures use the [CLI JSON failure envelope](/cli#json-failures).
+
+## Related
+
+- [CLI reference](/cli)
+- [Live docs](https://docs.openclaw.ai)

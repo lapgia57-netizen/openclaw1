@@ -1,31 +1,81 @@
-import { loggingState } from "../logging/state.js";
-import type { PluginRegistryScope } from "./plugin-registry.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { LocalAgentPluginScopeOptions } from "../plugins/local-agent-plugin-ids.js";
+import { createLazyImportLoader } from "../shared/lazy-promise.js";
+import type { CliPluginRegistryScope } from "./command-catalog-types.js";
+import { measureCliCommandStartup } from "./command-startup-timing.js";
+import { withConsoleLogsRoutedToStderr } from "./json-output-mode.js";
+import { retainCliRootPluginRegistry } from "./runtime-cleanup-scope.js";
 
-let pluginRegistryModulePromise: Promise<typeof import("./plugin-registry.js")> | undefined;
+const pluginRegistryModuleLoader = createLazyImportLoader(
+  () => import("../plugins/runtime/runtime-registry-loader.js"),
+);
+const sandboxRegistryModuleLoader = createLazyImportLoader(
+  () => import("../agents/sandbox/registry.js"),
+);
 
-function loadPluginRegistryModule() {
-  pluginRegistryModulePromise ??= import("./plugin-registry.js");
-  return pluginRegistryModulePromise;
+async function readPersistedSandboxBackendIds(): Promise<string[]> {
+  const { readRegistry } = await sandboxRegistryModuleLoader.load();
+  const registry = await readRegistry();
+  return [...new Set(registry.entries.map((entry) => entry.backendId ?? "docker"))].toSorted();
 }
 
-export function resolvePluginRegistryScopeForCommandPath(
-  commandPath: string[],
-): Exclude<PluginRegistryScope, "configured-channels"> {
-  return commandPath[0] === "status" || commandPath[0] === "health" ? "channels" : "all";
+function readNonEmptyStringOption(
+  options: Readonly<Record<string, unknown>>,
+  key: string,
+): string | undefined {
+  const value = options[key];
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function resolveLocalAgentScopeOptions(
+  options: Readonly<Record<string, unknown>> | undefined,
+): LocalAgentPluginScopeOptions | undefined {
+  if (!options) {
+    return undefined;
+  }
+  const model = readNonEmptyStringOption(options, "model");
+  const channelIds = [
+    readNonEmptyStringOption(options, "channel"),
+    readNonEmptyStringOption(options, "replyChannel"),
+  ].filter((value): value is string => value !== undefined);
+  if (!model && channelIds.length === 0) {
+    return undefined;
+  }
+  return {
+    ...(model ? { model } : {}),
+    ...(channelIds.length > 0 ? { channelIds } : {}),
+  };
 }
 
 export async function ensureCliPluginRegistryLoaded(params: {
-  scope: PluginRegistryScope;
+  scope: CliPluginRegistryScope;
   routeLogsToStderr?: boolean;
+  config?: OpenClawConfig;
+  options?: Readonly<Record<string, unknown>>;
 }) {
-  const { ensurePluginRegistryLoaded } = await loadPluginRegistryModule();
-  const previousForceStderr = loggingState.forceConsoleToStderr;
-  if (params.routeLogsToStderr) {
-    loggingState.forceConsoleToStderr = true;
-  }
-  try {
-    ensurePluginRegistryLoaded({ scope: params.scope });
-  } finally {
-    loggingState.forceConsoleToStderr = previousForceStderr;
-  }
+  const persistedSandboxBackendIds =
+    params.scope === "sandbox-management"
+      ? await measureCliCommandStartup("sandbox-registry-read", readPersistedSandboxBackendIds)
+      : undefined;
+  const localAgent =
+    params.scope === "local-agent" ? resolveLocalAgentScopeOptions(params.options) : undefined;
+  const { ensurePluginRegistryLoaded } = await measureCliCommandStartup(
+    "plugin-registry-module-import",
+    pluginRegistryModuleLoader.load,
+  );
+  const load = () =>
+    ensurePluginRegistryLoaded({
+      scope: params.scope === "sandbox-management" ? "sandbox-backends" : params.scope,
+      ...(params.config ? { config: params.config } : {}),
+      ...(persistedSandboxBackendIds ? { persistedSandboxBackendIds } : {}),
+      ...(localAgent ? { localAgent } : {}),
+    });
+  const close = await measureCliCommandStartup("plugin-registry-runtime-load", () =>
+    params.routeLogsToStderr ? withConsoleLogsRoutedToStderr(load) : load(),
+  );
+  retainCliRootPluginRegistry(close);
 }

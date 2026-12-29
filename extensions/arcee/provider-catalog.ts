@@ -2,21 +2,24 @@ import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-sha
 import { buildArceeModelDefinition, ARCEE_BASE_URL, ARCEE_MODEL_CATALOG } from "./models.js";
 
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+const OPENROUTER_LEGACY_BASE_URL = "https://openrouter.ai/v1";
+const ARCEE_OPENROUTER_MODEL_IDS = new Set(["trinity-large-preview", "trinity-large-thinking"]);
 
-function normalizeBaseUrl(baseUrl: string | undefined): string {
-  return (baseUrl ?? "").trim().replace(/\/+$/, "");
-}
-
-export function isArceeOpenRouterBaseUrl(baseUrl: string | undefined): boolean {
-  return normalizeBaseUrl(baseUrl) === OPENROUTER_BASE_URL;
+export function normalizeArceeOpenRouterBaseUrl(baseUrl: string | undefined): string | undefined {
+  const normalized = (baseUrl ?? "").trim().replace(/\/+$/, "");
+  if (normalized === OPENROUTER_BASE_URL || normalized === OPENROUTER_LEGACY_BASE_URL) {
+    return OPENROUTER_BASE_URL;
+  }
+  return undefined;
 }
 
 export function toArceeOpenRouterModelId(modelId: string): string {
   const normalized = modelId.trim();
-  if (!normalized || normalized.startsWith("arcee/")) {
+  if (!normalized || normalized.startsWith("arcee-ai/")) {
     return normalized;
   }
-  return `arcee/${normalized}`;
+  const bareId = normalized.startsWith("arcee/") ? normalized.slice("arcee/".length) : normalized;
+  return `arcee-ai/${bareId}`;
 }
 
 export function buildArceeCatalogModels(): NonNullable<ModelProviderConfig["models"]> {
@@ -24,10 +27,9 @@ export function buildArceeCatalogModels(): NonNullable<ModelProviderConfig["mode
 }
 
 export function buildArceeOpenRouterCatalogModels(): NonNullable<ModelProviderConfig["models"]> {
-  return buildArceeCatalogModels().map((model) => ({
-    ...model,
-    id: toArceeOpenRouterModelId(model.id),
-  }));
+  return buildArceeCatalogModels()
+    .filter((model) => ARCEE_OPENROUTER_MODEL_IDS.has(model.id))
+    .map((model) => Object.assign({}, model, { id: toArceeOpenRouterModelId(model.id) }));
 }
 
 export function buildArceeProvider(): ModelProviderConfig {

@@ -1,51 +1,43 @@
 ---
-summary: "Location command for nodes (location.get), permission modes, and Android foreground behavior"
+summary: "Location command for nodes, platform permission modes, and Linux GeoClue setup"
 read_when:
   - Adding location node support or permissions UI
   - Designing Android location permissions or foreground behavior
-title: "Location Command"
+title: "Location command"
 ---
 
-# Location command (nodes)
+<a id="tldr" />
 
-## TL;DR
-
-- `location.get` is a node command (via `node.invoke`).
-- Off by default.
-- Android app settings use a selector: Off / While Using.
-- Separate toggle: Precise Location.
-
-## Why a selector (not just a switch)
-
-OS permissions are multi-level. We can expose a selector in-app, but the OS still decides the actual grant.
-
-- iOS/macOS may expose **While Using** or **Always** in system prompts/Settings.
-- Android app currently supports foreground location only.
-- Precise location is a separate grant (iOS 14+ “Precise”, Android “fine” vs “coarse”).
-
-Selector in UI drives our requested mode; actual grant lives in OS settings.
+Agents can read a node's location with `location.get`. It is off by default. Turn it on in the app's settings.
 
 ## Settings model
 
-Per node device:
+| Setting                   | Values                        |
+| ------------------------- | ----------------------------- |
+| `location.enabledMode`    | `off`, `whileUsing`, `always` |
+| `location.preciseEnabled` | `true`, `false`               |
 
-- `location.enabledMode`: `off | whileUsing`
-- `location.preciseEnabled`: bool
+The operating system makes the final decision. If it grants less than you asked for, the app shows the level you actually have.
 
-UI behavior:
+On Android:
 
-- Selecting `whileUsing` requests foreground permission.
-- If OS denies requested level, revert to the highest granted level and show status.
+- **Always** exists only in the third-party build, not in the Play build. It also needs the **Allow all the time** permission in the Android app settings.
+- With Precise Location off, shared positions are blurred to a 2 km grid, without altitude, speed, or direction. Locations that were already shared are not changed.
 
 ## Permissions mapping (node.permissions)
 
-Optional. macOS node reports `location` via the permissions map; iOS/Android may omit it.
+The macOS node reports `location` in the `permissions` map of `node.list` and `node.describe`. iOS and Android may omit it.
 
 ## Command: `location.get`
 
-Called via `node.invoke`.
+Use `node.invoke`, or the CLI:
 
-Params (suggested):
+```bash
+openclaw nodes location get --node <idOrNameOrIp>
+openclaw nodes location get --node <idOrNameOrIp> --accuracy precise --max-age 15000 --location-timeout 10000
+```
+
+Params:
 
 ```json
 {
@@ -54,6 +46,8 @@ Params (suggested):
   "desiredAccuracy": "coarse|balanced|precise"
 }
 ```
+
+The matching CLI flags are `--location-timeout`, `--max-age`, and `--accuracy`.
 
 Response payload:
 
@@ -75,24 +69,44 @@ Errors (stable codes):
 
 - `LOCATION_DISABLED`: selector is off.
 - `LOCATION_PERMISSION_REQUIRED`: permission missing for requested mode.
-- `LOCATION_BACKGROUND_UNAVAILABLE`: app is backgrounded but only While Using allowed.
+- `LOCATION_BACKGROUND_UNAVAILABLE`: app is backgrounded but only While Using is granted.
 - `LOCATION_TIMEOUT`: no fix in time.
-- `LOCATION_UNAVAILABLE`: system failure / no providers.
+- `LOCATION_UNAVAILABLE`: system failure or no providers.
 
 ## Background behavior
 
-- Android app denies `location.get` while backgrounded.
-- Keep OpenClaw open when requesting location on Android.
-- Other node platforms may differ.
+On Android, `location.get` works in the background only with **Always**. The node's notification then shows `Location: Always`. Other platforms may differ.
+
+## Linux node host
+
+The bundled Linux Node plugin adds `location.get` to `openclaw node`, including on headless hosts. It is off by default. Turn it on, then restart the node service:
+
+```json5
+{
+  plugins: {
+    entries: {
+      "linux-node": {
+        config: {
+          location: { enabled: true },
+        },
+      },
+    },
+  },
+}
+```
+
+Install GeoClue2 and its `where-am-i` demo (`geoclue-2-demo` on Debian and Ubuntu). The host's GeoClue policy must allow the node's service user.
+
+On Linux, `source` is always `unknown`, and `isPrecise` is true only when the accuracy is 100 meters or better.
 
 ## Model/tooling integration
 
-- Tool surface: `nodes` tool adds `location_get` action (node required).
-- CLI: `openclaw nodes location get --node <id>`.
-- Agent guidelines: only call when user enabled location and understands the scope.
+Agents use the `location_get` action of the `nodes` tool and must name a node. `locationTimeoutMs` sets how long to wait for a location.
 
-## UX copy (suggested)
+## Related
 
-- Off: “Location sharing is disabled.”
-- While Using: “Only when OpenClaw is open.”
-- Precise: “Use precise GPS location. Toggle off to share approximate location.”
+- [Nodes overview](/nodes)
+- [Channel location parsing](/channels/location)
+- [Camera capture](/nodes/camera)
+- [Talk mode](/nodes/talk)
+- [Node troubleshooting](/nodes/troubleshooting)

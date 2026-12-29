@@ -6,190 +6,67 @@ read_when:
 title: "MiniMax"
 ---
 
-# MiniMax
+The bundled `minimax` plugin provides chat, image, music, and video generation, image understanding, speech, and web search.
 
-OpenClaw's MiniMax provider defaults to **MiniMax M2.7**.
+| Provider ID      | Auth    | Model refs               | Capabilities       |
+| ---------------- | ------- | ------------------------ | ------------------ |
+| `minimax`        | API key | `minimax/<model>`        | All                |
+| `minimax-portal` | OAuth   | `minimax-portal/<model>` | All but web search |
 
-MiniMax also provides:
+<Tip>
+Referral link for MiniMax Coding Plan (10% off): [MiniMax Coding Plan](https://platform.minimax.io/subscribe/coding-plan?code=DbXJTRClnb&source=link)
+</Tip>
 
-- bundled speech synthesis via T2A v2
-- bundled image understanding via `MiniMax-VL-01`
-- bundled music generation via `music-2.5+`
-- bundled `web_search` through the MiniMax Coding Plan search API
+## Built-in catalog
 
-Provider split:
+| Chat model                   | Description                                                              |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| `MiniMax-M3`                 | Default hosted reasoning model                                           |
+| `MiniMax-M4`                 | Adjustable effort, text and image input, 1,000,000-token context         |
+| `MiniMax-M3.1-Flash`         | Adjustable effort, text and image input, 1,000,000-token context         |
+| `MiniMax-M3.1-Flash-Preview` | Legacy ID for saved configurations. Use `MiniMax-M3.1-Flash` in new ones |
 
-- `minimax`: API-key text provider, plus bundled image generation, image understanding, speech, and web search
-- `minimax-portal`: OAuth text provider, plus bundled image generation and image understanding
+`MiniMax-M3.1-Flash` costs $0.15 input, $0.60 output, and $0.015 cache read per 1M tokens, and also works with Token Plan and MiniMax Code. The Preview ID shows zero cost because MiniMax published no per-token price; it is not free.
 
-## Model lineup
+MiniMax retired the M2 generation (M2 through M2.7); requests to those IDs return 404.
 
-- `MiniMax-M2.7`: default hosted reasoning model.
-- `MiniMax-M2.7-highspeed`: faster M2.7 reasoning tier.
-- `image-01`: image generation model (generate and image-to-image editing).
+OpenClaw caps bundled M4 requests at 131,072 output tokens. Lower limits and disabled capabilities reported by your account take precedence.
 
-## Image generation
+For `MiniMax-M3.1-Flash` on the MiniMax Anthropic-compatible route, OpenClaw uses the model's output limit, bounded by MiniMax's published 512K maximum (524,288 tokens), when no request limit is set. The bundled default remains 128K (131,072 tokens); smaller model limits and explicit request limits still apply. Thinking is included in this budget, not added on top. Sources checked 2026-12-29: [model limits](https://platform.minimax.io/docs/guides/text-models-matrix.md), [token units](https://platform.minimax.io/docs/m-plan/codex.md), and [thinking accounting](https://platform.minimax.io/docs/api-reference/text-anthropic-api.md). This does not change arbitrary custom-provider IDs.
 
-The MiniMax plugin registers the `image-01` model for the `image_generate` tool. It supports:
+For international pay-as-you-go API keys, OpenClaw estimates M4 cost at [MiniMax's published USD rates](https://platform.minimax.io/docs/pricing/overview): $0.80 input, $3.10 output, and $0.05 cache read per million tokens. MiniMax does not publish a cache-write rate. Usage without a known rate, including China and subscription accounts, keeps its token counts and shows as unpriced rather than free.
 
-- **Text-to-image generation** with aspect ratio control.
-- **Image-to-image editing** (subject reference) with aspect ratio control.
-- Up to **9 output images** per request.
-- Up to **1 reference image** per edit request.
-- Supported aspect ratios: `1:1`, `16:9`, `4:3`, `3:2`, `2:3`, `3:4`, `9:16`, `21:9`.
+M4, M3.1 Flash, and M3 turn on [Code Mode](/tools/code-mode) automatically unless you configure it. For media models, see [Capabilities](#capabilities).
 
-To use MiniMax for image generation, set it as the image generation provider:
+## Getting started
 
-```json5
-{
-  agents: {
-    defaults: {
-      imageGenerationModel: { primary: "minimax/image-01" },
-    },
-  },
-}
-```
+Run onboarding for your auth method and region:
 
-The plugin uses the same `MINIMAX_API_KEY` or OAuth auth as the text models. No additional configuration is needed if MiniMax is already set up.
+| Auth                | Region        | Command                                               | API host           |
+| ------------------- | ------------- | ----------------------------------------------------- | ------------------ |
+| OAuth (Coding Plan) | International | `openclaw onboard --auth-choice minimax-global-oauth` | `api.minimax.io`   |
+| OAuth (Coding Plan) | China         | `openclaw onboard --auth-choice minimax-cn-oauth`     | `api.minimaxi.com` |
+| API key             | International | `openclaw onboard --auth-choice minimax-global-api`   | `api.minimax.io`   |
+| API key             | China         | `openclaw onboard --auth-choice minimax-cn-api`       | `api.minimaxi.com` |
 
-Both `minimax` and `minimax-portal` register `image_generate` with the same
-`image-01` model. API-key setups use `MINIMAX_API_KEY`; OAuth setups can use
-the bundled `minimax-portal` auth path instead.
-
-When onboarding or API-key setup writes explicit `models.providers.minimax`
-entries, OpenClaw materializes `MiniMax-M2.7` and
-`MiniMax-M2.7-highspeed` with `input: ["text", "image"]`.
-
-The built-in bundled MiniMax text catalog itself stays text-only metadata until
-that explicit provider config exists. Image understanding is exposed separately
-through the plugin-owned `MiniMax-VL-01` media provider.
-
-See [Image Generation](/tools/image-generation) for the shared tool
-parameters, provider selection, and failover behavior.
-
-## Music generation
-
-The bundled `minimax` plugin also registers music generation through the shared
-`music_generate` tool.
-
-- Default music model: `minimax/music-2.5+`
-- Also supports `minimax/music-2.5` and `minimax/music-2.0`
-- Prompt controls: `lyrics`, `instrumental`, `durationSeconds`
-- Output format: `mp3`
-- Session-backed runs detach through the shared task/status flow, including `action: "status"`
-
-To use MiniMax as the default music provider:
-
-```json5
-{
-  agents: {
-    defaults: {
-      musicGenerationModel: {
-        primary: "minimax/music-2.5+",
-      },
-    },
-  },
-}
-```
-
-See [Music Generation](/tools/music-generation) for the shared tool
-parameters, provider selection, and failover behavior.
-
-## Video generation
-
-The bundled `minimax` plugin also registers video generation through the shared
-`video_generate` tool.
-
-- Default video model: `minimax/MiniMax-Hailuo-2.3`
-- Modes: text-to-video and single-image reference flows
-- Supports `aspectRatio` and `resolution`
-
-To use MiniMax as the default video provider:
-
-```json5
-{
-  agents: {
-    defaults: {
-      videoGenerationModel: {
-        primary: "minimax/MiniMax-Hailuo-2.3",
-      },
-    },
-  },
-}
-```
-
-See [Video Generation](/tools/video-generation) for the shared tool
-parameters, provider selection, and failover behavior.
-
-## Image understanding
-
-The MiniMax plugin registers image understanding separately from the text
-catalog:
-
-- `minimax`: default image model `MiniMax-VL-01`
-- `minimax-portal`: default image model `MiniMax-VL-01`
-
-That is why automatic media routing can use MiniMax image understanding even
-when the bundled text-provider catalog still shows text-only M2.7 chat refs.
-
-## Web search
-
-The MiniMax plugin also registers `web_search` through the MiniMax Coding Plan
-search API.
-
-- Provider id: `minimax`
-- Structured results: titles, URLs, snippets, related queries
-- Preferred env var: `MINIMAX_CODE_PLAN_KEY`
-- Accepted env alias: `MINIMAX_CODING_API_KEY`
-- Compatibility fallback: `MINIMAX_API_KEY` when it already points at a coding-plan token
-- Region reuse: `plugins.entries.minimax.config.webSearch.region`, then `MINIMAX_API_HOST`, then MiniMax provider base URLs
-- Search stays on provider id `minimax`; OAuth CN/global setup can still steer region indirectly through `models.providers.minimax-portal.baseUrl`
-
-Config lives under `plugins.entries.minimax.config.webSearch.*`.
-See [MiniMax Search](/tools/minimax-search).
-
-## Choose a setup
-
-### MiniMax OAuth (Coding Plan) - recommended
-
-**Best for:** quick setup with MiniMax Coding Plan via OAuth, no API key required.
-
-Authenticate with the explicit regional OAuth choice:
+Then check the models and choose one:
 
 ```bash
-openclaw onboard --auth-choice minimax-global-oauth
-# or
-openclaw onboard --auth-choice minimax-cn-oauth
+openclaw models list --provider minimax          # API key
+openclaw models list --provider minimax-portal   # OAuth
+openclaw models set minimax/MiniMax-M3
 ```
 
-Choice mapping:
+If an OAuth refresh is refused, run `openclaw models auth login --provider minimax-portal` again. This happens for older saved sign-ins, or when `models.providers.minimax-portal.baseUrl` points to the other region.
 
-- `minimax-global-oauth`: International users (`api.minimax.io`)
-- `minimax-cn-oauth`: Users in China (`api.minimaxi.com`)
+### Config example
 
-See the MiniMax plugin package README in the OpenClaw repo for details.
-
-### MiniMax M2.7 (API key)
-
-**Best for:** hosted MiniMax with Anthropic-compatible API.
-
-Configure via CLI:
-
-- Interactive onboarding:
-
-```bash
-openclaw onboard --auth-choice minimax-global-api
-# or
-openclaw onboard --auth-choice minimax-cn-api
-```
-
-- `minimax-global-api`: International users (`api.minimax.io`)
-- `minimax-cn-api`: Users in China (`api.minimaxi.com`)
+Set `baseUrl` to your region's host:
 
 ```json5
 {
-  env: { MINIMAX_API_KEY: "sk-..." },
-  agents: { defaults: { model: { primary: "minimax/MiniMax-M2.7" } } },
+  env: { vars: { MINIMAX_API_KEY: "sk-..." } },
+  agents: { defaults: { model: { primary: "minimax/MiniMax-M3" } } },
   models: {
     mode: "merge",
     providers: {
@@ -199,21 +76,13 @@ openclaw onboard --auth-choice minimax-cn-api
         api: "anthropic-messages",
         models: [
           {
-            id: "MiniMax-M2.7",
-            name: "MiniMax M2.7",
+            id: "MiniMax-M3",
+            name: "MiniMax M3",
             reasoning: true,
             input: ["text", "image"],
-            cost: { input: 0.3, output: 1.2, cacheRead: 0.06, cacheWrite: 0.375 },
-            contextWindow: 204800,
-            maxTokens: 131072,
-          },
-          {
-            id: "MiniMax-M2.7-highspeed",
-            name: "MiniMax M2.7 Highspeed",
-            reasoning: true,
-            input: ["text", "image"],
-            cost: { input: 0.6, output: 2.4, cacheRead: 0.06, cacheWrite: 0.375 },
-            contextWindow: 204800,
+            compat: { codeMode: "preferred" },
+            cost: { input: 0.6, output: 2.4, cacheRead: 0.12, cacheWrite: 0 },
+            contextWindow: 1000000,
             maxTokens: 131072,
           },
         ],
@@ -223,117 +92,156 @@ openclaw onboard --auth-choice minimax-cn-api
 }
 ```
 
-On the Anthropic-compatible streaming path, OpenClaw now disables MiniMax
-thinking by default unless you explicitly set `thinking` yourself. MiniMax's
-streaming endpoint emits `reasoning_content` in OpenAI-style delta chunks
-instead of native Anthropic thinking blocks, which can leak internal reasoning
-into visible output if left enabled implicitly.
+<a id="configure-via-openclaw-configure" />
 
-### MiniMax M2.7 as fallback (example)
+You can also run `openclaw configure` and choose **Model/auth**.
 
-**Best for:** keep your strongest latest-generation model as primary, fail over to MiniMax M2.7.
-Example below uses Opus as a concrete primary; swap to your preferred latest-gen primary model.
+## Capabilities
+
+Select a media model in `agents.defaults.mediaModels`. With OAuth, use `minimax-portal/` refs, for example `minimax-portal/music-2.6`:
 
 ```json5
 {
-  env: { MINIMAX_API_KEY: "sk-..." },
   agents: {
     defaults: {
-      models: {
-        "anthropic/claude-opus-4-6": { alias: "primary" },
-        "minimax/MiniMax-M2.7": { alias: "minimax" },
-      },
-      model: {
-        primary: "anthropic/claude-opus-4-6",
-        fallbacks: ["minimax/MiniMax-M2.7"],
+      mediaModels: {
+        image: { primary: "minimax/MiniMax-H3-Image" },
+        music: { primary: "minimax/music-2.6" },
+        video: { primary: "minimax/MiniMax-Hailuo-2.3" },
       },
     },
   },
 }
 ```
 
-## Configure via `openclaw configure`
+### Image generation
 
-Use the interactive config wizard to set MiniMax without editing JSON:
+|                  | `image-01`                                                | `MiniMax-H3-Image`, `MiniMax-H3-Image-Highspeed`                                                                                       |
+| ---------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Output images    | Up to 9                                                   | Up to 10 (`maxCount`)                                                                                                                  |
+| Reference images | 1 per edit                                                | Up to 16 per edit                                                                                                                      |
+| `aspectRatio`    | `1:1`, `16:9`, `4:3`, `3:2`, `2:3`, `3:4`, `9:16`, `21:9` | Any integer ratio from `1:3` to `3:1`, or `auto`                                                                                       |
+| Size             |                                                           | `resolution` `1K`, `2K`, or `4K` (default), or `size` as `WIDTHxHEIGHT` (655,360–20,000,000 pixels) without `aspectRatio`/`resolution` |
+| `outputFormat`   |                                                           | `png`, `jpeg` (default), or `webp`                                                                                                     |
 
-1. Run `openclaw configure`.
-2. Select **Model/auth**.
-3. Choose a **MiniMax** auth option.
-4. Pick your default model when prompted.
+H3 output is capped at 20,000,000 total pixels for `png` and 80,000,000 for `jpeg`/`webp`. H3 requests wait up to 610 seconds by default.
 
-Current MiniMax auth choices in the wizard/CLI:
+Image generation ignores `models.providers.minimax.baseUrl`. Set `MINIMAX_API_HOST=https://api.minimaxi.com` for the China endpoint. See [Image Generation](/tools/image-generation).
 
-- `minimax-global-oauth`
-- `minimax-cn-oauth`
-- `minimax-global-api`
-- `minimax-cn-api`
+### Text-to-speech
 
-## Configuration options
+| Setting                         | Env var                | Default                       | Description                     |
+| ------------------------------- | ---------------------- | ----------------------------- | ------------------------------- |
+| `tts.providers.minimax.baseUrl` | `MINIMAX_API_HOST`     | `https://api.minimax.io`      | API host.                       |
+| `tts.providers.minimax.model`   | `MINIMAX_TTS_MODEL`    | `speech-2.8-hd`               | TTS model ID.                   |
+| `tts.providers.minimax.voiceId` | `MINIMAX_TTS_VOICE_ID` | `English_expressive_narrator` | Voice ID.                       |
+| `tts.providers.minimax.speed`   |                        | `1.0`                         | Playback speed, `0.5..2.0`.     |
+| `tts.providers.minimax.vol`     |                        | `1.0`                         | Volume, `(0, 10]`.              |
+| `tts.providers.minimax.pitch`   |                        | `0`                           | Integer pitch shift, `-12..12`. |
 
-- `models.providers.minimax.baseUrl`: prefer `https://api.minimax.io/anthropic` (Anthropic-compatible); `https://api.minimax.io/v1` is optional for OpenAI-compatible payloads.
-- `models.providers.minimax.api`: prefer `anthropic-messages`; `openai-completions` is optional for OpenAI-compatible payloads.
-- `models.providers.minimax.apiKey`: MiniMax API key (`MINIMAX_API_KEY`).
-- `models.providers.minimax.models`: define `id`, `name`, `reasoning`, `contextWindow`, `maxTokens`, `cost`.
-- `agents.defaults.models`: alias models you want in the allowlist.
-- `models.mode`: keep `merge` if you want to add MiniMax alongside built-ins.
+- Models: `speech-2.8-hd`, `speech-2.8-turbo`, `speech-2.6-hd`, `speech-2.6-turbo`, `speech-02-hd`, `speech-02-turbo`, `speech-01-hd`, `speech-01-turbo`.
+- Auth order: `tts.providers.minimax.apiKey`, `minimax-portal` profiles, `MINIMAX_OAUTH_TOKEN`, `MINIMAX_CODE_PLAN_KEY`, `MINIMAX_CODING_API_KEY`, then `MINIMAX_API_KEY`.
+- Without a TTS host, OpenClaw uses the `minimax-portal` OAuth host if configured.
+- Audio is MP3. Voice notes are converted to 48kHz Opus with `ffmpeg`.
 
-## Notes
+### Music generation
 
-- Model refs follow the auth path:
-  - API-key setup: `minimax/<model>`
-  - OAuth setup: `minimax-portal/<model>`
-- Default chat model: `MiniMax-M2.7`
-- Alternate chat model: `MiniMax-M2.7-highspeed`
-- On `api: "anthropic-messages"`, OpenClaw injects
-  `thinking: { type: "disabled" }` unless thinking is already explicitly set in
-  params/config.
-- `/fast on` or `params.fastMode: true` rewrites `MiniMax-M2.7` to
-  `MiniMax-M2.7-highspeed` on the Anthropic-compatible stream path.
-- Onboarding and direct API-key setup write explicit model definitions with
-  `input: ["text", "image"]` for both M2.7 variants
-- The bundled provider catalog currently exposes the chat refs as text-only
-  metadata until explicit MiniMax provider config exists
-- Coding Plan usage API: `https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains` (requires a coding plan key).
-- OpenClaw normalizes MiniMax coding-plan usage to the same `% left` display
-  used by other providers. MiniMax's raw `usage_percent` / `usagePercent`
-  fields are remaining quota, not consumed quota, so OpenClaw inverts them.
-  Count-based fields win when present. When the API returns `model_remains`,
-  OpenClaw prefers the chat-model entry, derives the window label from
-  `start_time` / `end_time` when needed, and includes the selected model name
-  in the plan label so coding-plan windows are easier to distinguish.
-- Usage snapshots treat `minimax`, `minimax-cn`, and `minimax-portal` as the
-  same MiniMax quota surface, and prefer stored MiniMax OAuth before falling
-  back to Coding Plan key env vars.
-- Update pricing values in `models.json` if you need exact cost tracking.
-- Referral link for MiniMax Coding Plan (10% off): [https://platform.minimax.io/subscribe/coding-plan?code=DbXJTRClnb&source=link](https://platform.minimax.io/subscribe/coding-plan?code=DbXJTRClnb&source=link)
-- See [/concepts/model-providers](/concepts/model-providers) for provider rules.
-- Use `openclaw models list` to confirm the current provider id, then switch with
-  `openclaw models set minimax/MiniMax-M2.7` or
-  `openclaw models set minimax-portal/MiniMax-M2.7`.
+- Models: `music-2.6` (default), `music-2.6-free`, `music-3.0`, `music-3.0-free`, `music-cover`, `music-cover-free`
+- Controls: `lyrics`, `instrumental`. Output is `mp3`. Check a running job with `action: "status"`.
+- Music and video use the host from the provider's `baseUrl`, or `https://api.minimax.io` when it is unset. An invalid URL fails.
+
+<Note>
+As of August 20, 2026, MiniMax restricts paid Music API access to existing paying users and has discontinued the free tier (`-free` model IDs remain listed for compatibility).
+</Note>
+
+See [Music Generation](/tools/music-generation).
+
+### Video generation
+
+| Model                                                                                                                      | Inputs                                 | `resolution`                      | `duration`                    |
+| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- | --------------------------------- | ----------------------------- |
+| `MiniMax-Hailuo-2.3` (default), `MiniMax-Hailuo-2.3-Fast`, `MiniMax-Hailuo-02`, `I2V-01-Director`, `I2V-01-live`, `I2V-01` | Text or one image                      | `768P` or `1080P` (Hailuo models) | `6` or `10` s (Hailuo models) |
+| `MiniMax-H3`                                                                                                               | Text, first/last frames, or references | `768P` or `2K`                    | `4`–`15` s                    |
+| `MiniMax-H3-Highspeed`, `MiniMax-H3-Lite`                                                                                  | Same                                   | `480P` or `768P`                  | `4`–`15` s                    |
+| `MiniMax-H3-Max`                                                                                                           | Same                                   | `480P` or `768P`                  | `5`–`15` s                    |
+
+For H3 models:
+
+- Use `first_frame`, `last_frame`, or both; or up to 9 images, 3 videos, and 3 audios (12 total) as `reference_*`. Do not mix the two.
+- `aspectRatio` is `16:9`, `9:16`, `1:1`, `4:3`, `3:4`, or `21:9`. It defaults to `16:9` for text, and `adaptive` for references (`16:9` on `MiniMax-H3-Lite`). It is not sent with first/last frames.
+
+Other models ignore `aspectRatio`. See [Video Generation](/tools/video-generation).
+
+### Image understanding
+
+Both providers use `MiniMax-VL-01` for images, and `MiniMax-M3` to extract text from PDFs. PDFs are not converted to images.
+
+### Web search
+
+Web search uses the Token Plan search API with provider ID `minimax`. Set `MINIMAX_CODE_PLAN_KEY` (or `MINIMAX_CODING_API_KEY` / `MINIMAX_OAUTH_TOKEN`). `MINIMAX_API_KEY` works only if it holds a Token Plan credential.
+
+The region comes from `plugins.entries.minimax.config.webSearch.region`, then `MINIMAX_API_HOST`, then the provider base URLs. See [MiniMax Search](/tools/minimax-search).
+
+## Advanced configuration
+
+<AccordionGroup>
+  <Accordion title="OpenAI-compatible endpoint">
+    `anthropic-messages` with `https://api.minimax.io/anthropic` is preferred. For OpenAI-compatible payloads, set `models.providers.minimax.baseUrl` to `https://api.minimax.io/v1` and `models.providers.minimax.api` to `openai-completions`.
+  </Accordion>
+
+  <Accordion title="Thinking defaults">
+    | Model family   | Levels                                   | Default    |
+    | -------------- | ----------------------------------------- | ---------- |
+    | `MiniMax-M3`   | `off`, `adaptive`                        | `adaptive` |
+    | `MiniMax-M4`, `MiniMax-M3.1-Flash` | `low`, `medium`, `high`, `xhigh`, `max` | `max` |
+
+    M4 and M3.1 Flash cannot turn thinking off; MiniMax rejects it with HTTP 400. See [MiniMax's Anthropic API contract](https://platform.minimax.io/docs/api-reference/text-anthropic-api).
+
+  </Accordion>
+
+  <Accordion title="Fallback example">
+    Use MiniMax M3 as a fallback for another primary model:
+
+    ```json5
+    {
+      env: { vars: { MINIMAX_API_KEY: "sk-..." } },
+      agents: {
+        defaults: {
+          model: {
+            primary: "anthropic/claude-opus-4-6",
+            fallbacks: ["minimax/MiniMax-M3"],
+          },
+        },
+      },
+    }
+    ```
+
+  </Accordion>
+
+  <Accordion title="Coding Plan usage details">
+    OpenClaw shows remaining Coding Plan quota as `% left`. It needs a coding plan key or stored MiniMax OAuth, and polls `/v1/token_plan/remains` on the host from your provider `baseUrl`. Without a valid base URL, it uses the China host.
+  </Accordion>
+</AccordionGroup>
+
+<a id="notes" />
 
 ## Troubleshooting
 
-### "Unknown model: minimax/MiniMax-M2.7"
+<AccordionGroup>
+  <Accordion title='"Unknown model: minimax/MiniMax-M3"'>
+    The MiniMax provider is usually not configured. Run `openclaw configure` and select a **MiniMax** auth option, or set `MINIMAX_API_KEY` or `MINIMAX_OAUTH_TOKEN`.
 
-This usually means the **MiniMax provider isn’t configured** (no matching
-provider entry and no MiniMax auth profile/env key found). A fix for this
-detection is in **2026.1.12**. Fix by:
+    Model IDs are **case-sensitive**. Use `minimax/MiniMax-M3` with an API key and `minimax-portal/MiniMax-M3` with OAuth. Then check with `openclaw models list`.
 
-- Upgrading to **2026.1.12** (or run from source `main`), then restarting the gateway.
-- Running `openclaw configure` and selecting a **MiniMax** auth option, or
-- Adding the matching `models.providers.minimax` or
-  `models.providers.minimax-portal` block manually, or
-- Setting `MINIMAX_API_KEY`, `MINIMAX_OAUTH_TOKEN`, or a MiniMax auth profile
-  so the matching provider can be injected.
+  </Accordion>
+</AccordionGroup>
 
-Make sure the model id is **case‑sensitive**:
+More help: [Troubleshooting](/help/troubleshooting) and [FAQ](/help/faq).
 
-- API-key path: `minimax/MiniMax-M2.7` or `minimax/MiniMax-M2.7-highspeed`
-- OAuth path: `minimax-portal/MiniMax-M2.7` or
-  `minimax-portal/MiniMax-M2.7-highspeed`
+## Related
 
-Then recheck with:
-
-```bash
-openclaw models list
-```
+- [Model selection](/concepts/model-providers)
+- [Image generation](/tools/image-generation)
+- [Music generation](/tools/music-generation)
+- [Video generation](/tools/video-generation)
+- [MiniMax Search](/tools/minimax-search)

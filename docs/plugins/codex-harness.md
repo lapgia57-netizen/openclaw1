@@ -1,489 +1,244 @@
 ---
-title: "Codex Harness"
-summary: "Run OpenClaw embedded agent turns through the bundled Codex app-server harness"
+doc-schema-version: 1
+summary: "Run OpenClaw embedded agent turns through the official Codex app-server harness"
+title: "Codex harness"
 read_when:
-  - You want to use the bundled Codex app-server harness
-  - You need Codex model refs and config examples
-  - You want to disable PI fallback for Codex-only deployments
+  - You want to use the official Codex app-server harness
+  - You need Codex harness config examples
+  - You need explicit Codex runtime policy and fallback rules
 ---
 
-# Codex Harness
+The official `codex` plugin runs embedded OpenAI agent turns through Codex app-server instead of the built-in OpenClaw harness. Codex owns the low-level agent session: native thread resume, tool continuation, compaction, and execution. OpenClaw still owns chat channels, session files, model selection, OpenClaw dynamic tools, approvals, media delivery, and the visible transcript mirror.
 
-The bundled `codex` plugin lets OpenClaw run embedded agent turns through the
-Codex app-server instead of the built-in PI harness.
+`openai/gpt-6-astra` is the model ref and `codex` is the runtime. See [Agent runtimes](/concepts/agent-runtimes) for how models, providers, and runtimes relate.
 
-Use this when you want Codex to own the low-level agent session: model
-discovery, native thread resume, native compaction, and app-server execution.
-OpenClaw still owns chat channels, session files, model selection, tools,
-approvals, media delivery, and the visible transcript mirror.
-
-The harness is off by default. It is selected only when the `codex` plugin is
-enabled and the resolved model is a `codex/*` model, or when you explicitly
-force `embeddedHarness.runtime: "codex"` or `OPENCLAW_AGENT_RUNTIME=codex`.
-If you never configure `codex/*`, existing PI, OpenAI, Anthropic, Gemini, local,
-and custom-provider runs keep their current behavior.
-
-## Pick the right model prefix
-
-OpenClaw has separate routes for OpenAI and Codex-shaped access:
-
-| Model ref              | Runtime path                                 | Use when                                                                |
-| ---------------------- | -------------------------------------------- | ----------------------------------------------------------------------- |
-| `openai/gpt-5.4`       | OpenAI provider through OpenClaw/PI plumbing | You want direct OpenAI Platform API access with `OPENAI_API_KEY`.       |
-| `openai-codex/gpt-5.4` | OpenAI Codex OAuth provider through PI       | You want ChatGPT/Codex OAuth without the Codex app-server harness.      |
-| `codex/gpt-5.4`        | Bundled Codex provider plus Codex harness    | You want native Codex app-server execution for the embedded agent turn. |
-
-The Codex harness only claims `codex/*` model refs. Existing `openai/*`,
-`openai-codex/*`, Anthropic, Gemini, xAI, local, and custom provider refs keep
-their normal paths.
+Turns without a source conversation, such as operator CLI turns, return their final response to the caller. The `message` tool needs an explicit `target` in these turns.
 
 ## Requirements
 
-- OpenClaw with the bundled `codex` plugin available.
-- Codex app-server `0.118.0` or newer.
-- Codex auth available to the app-server process.
+- The official `@openclaw/codex` plugin installed. Include `codex` in
+  `plugins.allow` if your config uses an allowlist.
+- The managed Codex binary. The plugin ships `@openai/codex` `0.180.0` and can use a [newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex) from `PATH`.
+- Custom, remote, and macOS desktop-owned app-servers must report version `0.149.0` or newer. Newer versions continue with a compatibility warning.
+- Node.js on the remote app-server host when `remoteWorkspaceRoot` is set and workspace attachments must be transferred.
+- Codex auth through `openclaw models auth login --provider openai`, an OpenAI API-key auth profile, or [your native Codex login](/plugins/codex-harness/native-features#share-threads-with-codex-desktop-and-cli).
 
-The plugin blocks older or unversioned app-server handshakes. That keeps
-OpenClaw on the protocol surface it has been tested against.
+For every setting, see [Codex plugin config fields](/plugins/codex-harness/config-fields).
 
-For live and Docker smoke tests, auth usually comes from `OPENAI_API_KEY`, plus
-optional Codex CLI files such as `~/.codex/auth.json` and
-`~/.codex/config.toml`. Use the same auth material your local Codex app-server
-uses.
+## Quickstart
 
-## Minimal config
-
-Use `codex/gpt-5.4`, enable the bundled plugin, and force the `codex` harness:
-
-```json5
-{
-  plugins: {
-    entries: {
-      codex: {
-        enabled: true,
-      },
-    },
-  },
-  agents: {
-    defaults: {
-      model: "codex/gpt-5.4",
-      embeddedHarness: {
-        runtime: "codex",
-        fallback: "none",
-      },
-    },
-  },
-}
-```
-
-If your config uses `plugins.allow`, include `codex` there too:
-
-```json5
-{
-  plugins: {
-    allow: ["codex"],
-    entries: {
-      codex: {
-        enabled: true,
-      },
-    },
-  },
-}
-```
-
-Setting `agents.defaults.model` or an agent model to `codex/<model>` also
-auto-enables the bundled `codex` plugin. The explicit plugin entry is still
-useful in shared configs because it makes the deployment intent obvious.
-
-## Add Codex without replacing other models
-
-Keep `runtime: "auto"` when you want Codex for `codex/*` models and PI for
-everything else:
-
-```json5
-{
-  plugins: {
-    entries: {
-      codex: {
-        enabled: true,
-      },
-    },
-  },
-  agents: {
-    defaults: {
-      model: {
-        primary: "codex/gpt-5.4",
-        fallbacks: ["openai/gpt-5.4", "anthropic/claude-opus-4-6"],
-      },
-      models: {
-        "codex/gpt-5.4": { alias: "codex" },
-        "codex/gpt-5.4-mini": { alias: "codex-mini" },
-        "openai/gpt-5.4": { alias: "gpt" },
-        "anthropic/claude-opus-4-6": { alias: "opus" },
-      },
-      embeddedHarness: {
-        runtime: "auto",
-        fallback: "pi",
-      },
-    },
-  },
-}
-```
-
-With this shape:
-
-- `/model codex` or `/model codex/gpt-5.4` uses the Codex app-server harness.
-- `/model gpt` or `/model openai/gpt-5.4` uses the OpenAI provider path.
-- `/model opus` uses the Anthropic provider path.
-- If a non-Codex model is selected, PI remains the compatibility harness.
-
-## Codex-only deployments
-
-Disable PI fallback when you need to prove that every embedded agent turn uses
-the Codex harness:
-
-```json5
-{
-  agents: {
-    defaults: {
-      model: "codex/gpt-5.4",
-      embeddedHarness: {
-        runtime: "codex",
-        fallback: "none",
-      },
-    },
-  },
-}
-```
-
-Environment override:
+Install the official plugin, then sign in with Codex OAuth:
 
 ```bash
-OPENCLAW_AGENT_RUNTIME=codex \
-OPENCLAW_AGENT_HARNESS_FALLBACK=none \
-openclaw gateway run
+openclaw plugins install @openclaw/codex
+openclaw models auth login --provider openai
 ```
 
-With fallback disabled, OpenClaw fails early if the Codex plugin is disabled,
-the requested model is not a `codex/*` ref, the app-server is too old, or the
-app-server cannot start.
-
-## Per-agent Codex
-
-You can make one agent Codex-only while the default agent keeps normal
-auto-selection:
+Enable the `codex` plugin and select an OpenAI agent model:
 
 ```json5
 {
+  plugins: {
+    entries: {
+      codex: {
+        enabled: true,
+      },
+    },
+  },
   agents: {
     defaults: {
-      embeddedHarness: {
-        runtime: "auto",
-        fallback: "pi",
-      },
-    },
-    list: [
-      {
-        id: "main",
-        default: true,
-        model: "anthropic/claude-opus-4-6",
-      },
-      {
-        id: "codex",
-        name: "Codex",
-        model: "codex/gpt-5.4",
-        embeddedHarness: {
-          runtime: "codex",
-          fallback: "none",
-        },
-      },
-    ],
-  },
-}
-```
-
-Use normal session commands to switch agents and models. `/new` creates a fresh
-OpenClaw session and the Codex harness creates or resumes its sidecar app-server
-thread as needed. `/reset` clears the OpenClaw session binding for that thread.
-
-## Model discovery
-
-By default, the Codex plugin asks the app-server for available models. If
-discovery fails or times out, it uses the bundled fallback catalog:
-
-- `codex/gpt-5.4`
-- `codex/gpt-5.4-mini`
-- `codex/gpt-5.2`
-
-You can tune discovery under `plugins.entries.codex.config.discovery`:
-
-```json5
-{
-  plugins: {
-    entries: {
-      codex: {
-        enabled: true,
-        config: {
-          discovery: {
-            enabled: true,
-            timeoutMs: 2500,
-          },
-        },
-      },
+      model: "openai/gpt-6-astra",
     },
   },
 }
 ```
 
-Disable discovery when you want startup to avoid probing Codex and stick to the
-fallback catalog:
+Plugin config changes apply automatically in the default hybrid reload mode; see [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect). In an existing chat, run `/new` or `/reset` so the next turn uses the new config.
 
-```json5
-{
-  plugins: {
-    entries: {
-      codex: {
-        enabled: true,
-        config: {
-          discovery: {
-            enabled: false,
-          },
-        },
-      },
-    },
-  },
-}
-```
+Use standard OpenAI model refs, not legacy Codex GPT refs, and put OpenAI agent auth order under `auth.order.openai`. `openclaw doctor --fix` repairs legacy Codex auth profile ids and auth order entries.
 
-## App-server connection and policy
+## Verify Codex runtime
 
-By default, the plugin starts Codex locally with:
+In the chat where you expect Codex, `/status` shows `Runtime: OpenAI Codex`.
+
+| Command          | Reports                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------ |
+| `/status`        | The resolved OpenClaw Fast policy (`on`, `off`, or `auto`) and the selected runtime. |
+| `/codex binding` | The attached native thread and current model settings.                               |
+| `/codex status`  | App-server connectivity, account, rate limits, MCP servers, and skills.              |
+| `/codex models`  | The live Codex app-server catalog for the harness and account.                       |
+
+None of these reports the service tier used for a completed request. If `/status` is surprising, see [Troubleshooting](/plugins/codex-harness/troubleshooting).
+
+After installing or updating OpenClaw, verify that the managed binary matches the pinned Codex version. The check skips custom, remote, and macOS desktop-owned app-servers:
 
 ```bash
-codex app-server --listen stdio://
+openclaw doctor --lint --only codex/managed-app-server --json
 ```
 
-You can keep that default and only tune Codex native policy:
+## When OpenClaw selects Codex
 
-```json5
-{
-  plugins: {
-    entries: {
-      codex: {
-        enabled: true,
-        config: {
-          appServer: {
-            approvalPolicy: "on-request",
-            sandbox: "workspace-write",
-            serviceTier: "priority",
-          },
-        },
-      },
-    },
-  },
-}
+With the runtime unset or `auto`, OpenClaw selects Codex only for an official HTTPS OpenAI route without a provider request override. The `openai/*` prefix alone isn't enough. `params.fastMode` / `params.fast_mode` don't count as an override. See [Codex routing and deployment](/plugins/codex-harness/routing) and [OpenAI implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime).
+
+When no native Codex binary is available, such as on Linux RISC-V64, automatic selection uses the built-in harness; an explicitly selected Codex runtime reports an error. To use Codex there, install a native build and set `plugins.entries.codex.config.appServer.command` or `OPENCLAW_CODEX_APP_SERVER_BIN`.
+
+## Native execution and tools
+
+Without an active OpenClaw sandbox, Codex threads start with native code mode enabled, alongside OpenClaw dynamic tools. Code-mode-only stays off by default.
+
+Native tools need a tool profile that allows all native shell and filesystem capabilities: `coding` and `full` do, `messaging` and `minimal` do not. An ordinary OpenClaw sandbox or restricted tool policy also disables them unless you opt into the experimental sandbox exec-server. See [Codex restricted turns](/plugins/codex-harness/restricted-turns) and [Codex approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox).
+
+| Situation                                      | Behavior                                                                                                                                                                                |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Native file edits                              | Limited to the turn cwd. Linked worktrees need OpenClaw file tools or a managed worktree (`worktree: true`).                                                                            |
+| Deferred tools                                 | Threads use exact tool names and `tool_search`, or Codex's JavaScript `exec` with the `ALL_TOOLS` and `tools` globals. See [Codex dynamic tools](/plugins/codex-harness/dynamic-tools). |
+| Native tools disabled                          | Allowed OpenClaw tools are published directly, and shell commands run through `sandbox_exec`. Denying `process` removes `sandbox_process` and background continuation.                  |
+| Runtime tool allowlists                        | Same aliases, groups, and wildcards as the OpenClaw harness, such as `cron`, `group:runtime`, and `web_*`. An explicit empty list disables tools.                                       |
+| Managed GitHub Identity selected               | Uses OpenClaw tools instead of native Code Mode. If the profile is unavailable, reconnect or change GitHub Identity in Settings. Paired-node exec keeps node-local authentication.      |
+| `openclaw agent exec`                          | Uses OpenClaw tools. `--code-mode` and `codeModeEngaged` refer to [OpenClaw Code Mode](/tools/code-mode), not Codex native Code Mode.                                                   |
+| `remote-exec` turns and attached Codex threads | Can reject a limited tool profile. Use a Gateway-managed conversation, or `coding` or `full`. See [Run Codex on another machine](/plugins/codex-harness/placement).                     |
+
+### Gateway and node execution
+
+| Tool                              | Use                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex native shell                | Ordinary local work.                                                                                                                                                                                                                                                                                                                           |
+| `gateway_exec`, `gateway_process` | Commands that need OpenClaw-managed Gateway environment access, such as Secret Store values or protected egress sentinels. They run on the Gateway host and follow OpenClaw exec policy. In an automation's `payload.toolsAllow`, write `exec` and `process`; see [Automation tool policy](/automation/cron-jobs/payloads#agent-turn-options). |
+| `node_exec`                       | Commands on a connected node that supports `system.run`. Available with the default `tools.exec.host: "auto"` and no active OpenClaw sandbox. With several nodes, name one. It follows node approval policy and waits for the command to finish; background follow-up is not available.                                                        |
+
+`gateway_exec` is hidden when an OpenClaw sandbox, a node-default execution policy, memory-flush restrictions, tool policy, or `codexDynamicToolsExclude` rules out Gateway host access. Secret Store environment values never enter the Codex app-server process, native shell, sandboxes, ACP children, or node exec.
+
+With `tools.exec.host: "node"` or `/exec host=node`, OpenClaw hides the native shell and offers only `node_exec`. If the node is unavailable, reconnect it or change the exec host; OpenClaw does not fall back to another machine.
+
+### Background commands
+
+If a turn ends while a native shell command is still running, its tool row shows **Outcome unknown**. This is neither success nor failure. Use the native process-wait tool to get its output and exit code.
+
+## Attachments and remote workspaces
+
+Pasted text saved as a `.txt` attachment is included as untrusted content, within the file extraction limits. Codex receives images directly. A local, unsandboxed Codex process that may read files can also read saved documents in full.
+
+When the app-server runs on another machine, set `appServer.remoteWorkspaceRoot`. OpenClaw then transfers attachments over the connection, so you don't need a shared filesystem. It rejects symlinks and oversized files.
+
+For recordings on a shared Codex server, use a ChatGPT profile whose user and workspace Codex can verify. If you select an API key in OpenClaw, use a local Codex process for recordings. A shared server cannot confirm which key is active. Text messages still work.
+
+## Threads and recovery
+
+| What happened                                                                                          | What to do                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Codex can't find the thread of a chat with saved history                                               | It continues in a new thread with that history, or part of it if long. A supervised chat stops. With an app-server older than 0.180.0, it stops unless Codex has no record of the thread. In a `/codex bind` conversation, rebind and resend. |
+| A chat's thread is archived                                                                            | The message stops and the thread stays archived. The chat shows its ID; a supervised chat may show another error. [Restore it](#restore-an-archived-thread), then resend.                                                                     |
+| A config change is rejected because work still uses the thread                                         | OpenClaw doesn't switch models. Running turns are retried for a limited time. Background commands left by a finished turn block it, sometimes after a few seconds' wait. Wait or send `/stop`, then resend.                                   |
+| A provider-review acknowledgment is refused                                                            | It must continue the reviewed thread. Restore the original tools and config and retry from the original conversation. If the chat no longer points at that thread, reset it or start a new one.                                               |
+| A managed turn exceeds the 32 MiB request limit                                                        | Your next message starts a new native thread with limited history. The failed turn is not replayed. Make a single oversized message or attachment smaller. Native-owned and supervised sessions keep their thread.                            |
+| <a id="parent-local-inference-connection-recovery"></a>`Codex parent-local inference transport failed` | Retry. The next attempt can resume the thread on a fresh connection.                                                                                                                                                                          |
+
+Nothing stops automatically. `/stop` ends authorized session work, including background services and child tasks.
+
+See [Codex thread bindings and supervision](/plugins/codex-harness/threads) and [Codex process recovery](/plugins/codex-harness/recovery).
+
+### Restore an archived thread
+
+Use the thread ID and the Codex home that chat uses:
+
+```bash
+CODEX_HOME="/path/to/selected-native-home" codex unarchive <thread-id>
 ```
 
-For an already-running app-server, use WebSocket transport:
+To find both, see [Inspect Codex threads locally](/plugins/codex-harness/commands#inspect-codex-threads-locally). A supervised chat uses your own Codex home.
 
-```json5
-{
-  plugins: {
-    entries: {
-      codex: {
-        enabled: true,
-        config: {
-          appServer: {
-            transport: "websocket",
-            url: "ws://127.0.0.1:39175",
-            authToken: "${CODEX_APP_SERVER_TOKEN}",
-            requestTimeoutMs: 60000,
-          },
-        },
-      },
-    },
-  },
-}
-```
+### Diagnostics
 
-Supported `appServer` fields:
+Search the Gateway log for these records. They contain fixed reason codes, not content.
 
-| Field               | Default                                  | Meaning                                                                  |
-| ------------------- | ---------------------------------------- | ------------------------------------------------------------------------ |
-| `transport`         | `"stdio"`                                | `"stdio"` spawns Codex; `"websocket"` connects to `url`.                 |
-| `command`           | `"codex"`                                | Executable for stdio transport.                                          |
-| `args`              | `["app-server", "--listen", "stdio://"]` | Arguments for stdio transport.                                           |
-| `url`               | unset                                    | WebSocket app-server URL.                                                |
-| `authToken`         | unset                                    | Bearer token for WebSocket transport.                                    |
-| `headers`           | `{}`                                     | Extra WebSocket headers.                                                 |
-| `requestTimeoutMs`  | `60000`                                  | Timeout for app-server control-plane calls.                              |
-| `approvalPolicy`    | `"never"`                                | Native Codex approval policy sent to thread start/resume/turn.           |
-| `sandbox`           | `"workspace-write"`                      | Native Codex sandbox mode sent to thread start/resume.                   |
-| `approvalsReviewer` | `"user"`                                 | Use `"guardian_subagent"` to let Codex guardian review native approvals. |
-| `serviceTier`       | unset                                    | Optional Codex service tier, for example `"priority"`.                   |
+| Record                                                                   | Meaning                                                                                                        |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `codex app-server context-engine binding changed; starting a new thread` | Changed tools, MCP, web search, or config needed a new thread, which starts without the previous prompt cache. |
+| `codex app-server retained thread release blocked`                       | The previous owner still holds the thread. Needs the `debug` [log file level](/gateway/logging).               |
+| `codex inference HTTP relay failed`                                      | Relay stage and cause.                                                                                         |
 
-The older environment variables still work as fallbacks for local testing when
-the matching config field is unset:
+Chat shows **Retrying** when Codex reports a retry.
 
-- `OPENCLAW_CODEX_APP_SERVER_BIN`
-- `OPENCLAW_CODEX_APP_SERVER_ARGS`
-- `OPENCLAW_CODEX_APP_SERVER_APPROVAL_POLICY`
-- `OPENCLAW_CODEX_APP_SERVER_SANDBOX`
-- `OPENCLAW_CODEX_APP_SERVER_GUARDIAN=1`
+If a repair's activation is pending, run `openclaw plugins reload codex --json`, then verify a reply and a read-only tool call. Check previous tool results and delivery before retrying external work.
 
-Config is preferred for repeatable deployments.
+## Stop and cancellation
 
-## Common recipes
+Stop interrupts the turn and waits for its native children and processes. Finished children keep their results, and sibling runs are not canceled. After Stop settles, you can send another message in the same chat.
 
-Local Codex with default stdio transport:
+- The next turn waits up to ten seconds for the old process to exit. If it times out, retry in the same chat after a few seconds.
+- Independent background work, other Codex threads, and backgrounded `gateway_process` jobs keep running. Commands that detach from Codex's terminal are not stopped.
+- If terminal cleanup fails, the run reports an error. Inspect the thread's running terminals before starting more work.
+- With the sandbox exec-server, Visitor Access expiry and revocation stop the guest's processes.
 
-```json5
-{
-  plugins: {
-    entries: {
-      codex: {
-        enabled: true,
-      },
-    },
-  },
-}
-```
+<a id="intentional-yield-and-native-interruption-markers"></a>
+`sessions_yield` also interrupts the native turn, so Codex can record a `<turn_aborted>` marker that says the user interrupted it. This does not mean the user pressed Stop.
 
-Codex-only harness validation, with PI fallback disabled:
+## Native subagents
 
-```json5
-{
-  embeddedHarness: {
-    fallback: "none",
-  },
-  plugins: {
-    entries: {
-      codex: {
-        enabled: true,
-      },
-    },
-  },
-}
-```
+<a id="native-subagent-status"></a>
 
-Guardian-reviewed Codex approvals:
+Codex native multi-agent (`spawn_agent`, `send_input`, `resume_agent`, `wait_agent`, `close_agent` and the v2 tools) is on unless your Codex config turns it off or the turn is restricted. Follow up through the parent session.
 
-```json5
-{
-  plugins: {
-    entries: {
-      codex: {
-        enabled: true,
-        config: {
-          appServer: {
-            approvalPolicy: "on-request",
-            approvalsReviewer: "guardian_subagent",
-            sandbox: "workspace-write",
-          },
-        },
-      },
-    },
-  },
-}
-```
+- If closing a child cannot be confirmed, retry the close.
+- If `send_input` reports “Cannot verify this worker belongs to the current parent.”, check the parent's history and what the worker finished. If the outcome is unclear, don't resend the task. If the earlier work is settled, use `spawn_agent` with `fork_context: false` and pass only the confirmed results.
+- If the [Gateway logs](/cli/logs) show `Native assignment durability could not be updated`, check the parent's history and actions before repeating work. A result can reach the parent again after restart. Let pending work finish before downgrading.
 
-Remote app-server with explicit headers:
+## Choosing subagent tools
 
-```json5
-{
-  plugins: {
-    entries: {
-      codex: {
-        enabled: true,
-        config: {
-          appServer: {
-            transport: "websocket",
-            url: "ws://gateway-host:39175",
-            headers: {
-              "X-OpenClaw-Agent": "main",
-            },
-          },
-        },
-      },
-    },
-  },
-}
-```
+| Choice         | How                                                                                                                        | Children can use                                                   |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Both (default) | Keep both enabled                                                                                                          | See the rows below                                                 |
+| Codex-only     | Deny `sessions_spawn` and `subagents` in the OpenClaw tool policy                                                          | Codex-native tools only                                            |
+| OpenClaw-only  | Set `agents.enabled = false`, `features.multi_agent = false`, and `features.multi_agent_v2 = false` in Codex `config.toml` | OpenClaw tools, other agents and models, ACP, and visible sessions |
 
-Model switching stays OpenClaw-controlled. When an OpenClaw session is attached
-to an existing Codex thread, the next turn sends the currently selected
-`codex/*` model, provider, approval policy, sandbox, and service tier to
-app-server again. Switching from `codex/gpt-5.4` to `codex/gpt-5.2` keeps the
-thread binding but asks Codex to continue with the newly selected model.
+Set all three Codex options: `features.multi_agent` alone is not enough. Denying an OpenClaw tool, such as `tools.deny: ["sessions_spawn"]`, does not disable native delegation. Hidden OpenClaw children at their depth cap still lose native delegation.
 
-## Codex command
+## Native session catalog
 
-The bundled plugin registers `/codex` as an authorized slash command. It is
-generic and works on any channel that supports OpenClaw text commands.
+The catalog lists native Codex threads for [supervision](/plugins/codex-supervision). It never copies transcripts or changes native session files. Configure it in [Codex session catalog and supervision](/plugins/codex-harness/supervision).
 
-Common forms:
+- Each Codex home shows up to 20,000 recent sessions. Older ones stay reachable through paging, search, and lookup by ID.
+- A thread too large to list shows `systemError`. One over 64 MiB reports an error and is retried after 15 minutes.
+- After a restart, sessions show **Stored / activity unknown** until new native activity arrives.
 
-- `/codex status` shows live app-server connectivity, models, account, rate limits, MCP servers, and skills.
-- `/codex models` lists live Codex app-server models.
-- `/codex threads [filter]` lists recent Codex threads.
-- `/codex resume <thread-id>` attaches the current OpenClaw session to an existing Codex thread.
-- `/codex compact` asks Codex app-server to compact the attached thread.
-- `/codex review` starts Codex native review for the attached thread.
-- `/codex account` shows account and rate-limit status.
-- `/codex mcp` lists Codex app-server MCP server status.
-- `/codex skills` lists Codex app-server skills.
+## Saved-account usage
 
-`/codex resume` writes the same sidecar binding file that the harness uses for
-normal turns. On the next message, OpenClaw resumes that Codex thread, passes the
-currently selected OpenClaw `codex/*` model into app-server, and keeps extended
-history enabled.
+The `codex.accountUsage` Gateway method accepts `agentId` and `profileId` and reads current quotas for a saved subscription login. It requires `operator.admin`, and rejects changed or removed credentials and proxy launch arguments.
 
-The command surface requires Codex app-server `0.118.0` or newer. Individual
-control methods are reported as `unsupported by this Codex app-server` if a
-future or custom app-server does not expose that JSON-RPC method.
+## Luna Reserve and credit usage
 
-## Tools, media, and compaction
+Ordinary `gpt-5.6-luna` and Luna Reserve (`gpt-reserve`) are separate routes. Selecting ordinary Luna does not consume Reserve. Turning Fast off changes the requested service tier, not the model route.
 
-The Codex harness changes the low-level embedded agent executor only.
+OpenClaw shows the Reserve bucket when Codex returns it, but doesn't switch to Reserve. Do not force the hidden Reserve model.
 
-OpenClaw still builds the tool list and receives dynamic tool results from the
-harness. Text, images, video, music, TTS, approvals, and messaging-tool output
-continue through the normal OpenClaw delivery path.
+After included usage is exhausted, ordinary requests may consume credits under your account settings. Check the provider's usage and spending controls before high-volume automation. `/status` and `/codex binding` do not show the charge for a completed request.
 
-When the selected model uses the Codex harness, native thread compaction is
-delegated to Codex app-server. OpenClaw keeps a transcript mirror for channel
-history, search, `/new`, `/reset`, and future model or harness switching. The
-mirror includes the user prompt, final assistant text, and lightweight Codex
-reasoning or plan records when the app-server emits them.
-
-Media generation does not require PI. Image, video, music, PDF, TTS, and media
-understanding continue to use the matching provider/model settings such as
-`agents.defaults.imageGenerationModel`, `videoGenerationModel`, `pdfModel`, and
-`messages.tts`.
-
-## Troubleshooting
-
-**Codex does not appear in `/model`:** enable `plugins.entries.codex.enabled`,
-set a `codex/*` model ref, or check whether `plugins.allow` excludes `codex`.
-
-**OpenClaw falls back to PI:** set `embeddedHarness.fallback: "none"` or
-`OPENCLAW_AGENT_HARNESS_FALLBACK=none` while testing.
-
-**The app-server is rejected:** upgrade Codex so the app-server handshake
-reports version `0.118.0` or newer.
-
-**Model discovery is slow:** lower `plugins.entries.codex.config.discovery.timeoutMs`
-or disable discovery.
-
-**WebSocket transport fails immediately:** check `appServer.url`, `authToken`,
-and that the remote app-server speaks the same Codex app-server protocol version.
-
-**A non-Codex model uses PI:** that is expected. The Codex harness only claims
-`codex/*` model refs.
+<a id="where-each-section-moved"></a>
 
 ## Related
 
-- [Agent Harness Plugins](/plugins/sdk-agent-harness)
-- [Model Providers](/concepts/model-providers)
-- [Configuration Reference](/gateway/configuration-reference)
-- [Testing](/help/testing#live-codex-app-server-harness-smoke)
+- <a id="codex-routing-and-deployment"></a><a id="routing-and-model-selection"></a><a id="deployment-patterns"></a><a id="basic-codex-deployment"></a><a id="mixed-provider-deployment"></a><a id="fail-closed-codex-deployment"></a>[Routing and deployment](/plugins/codex-harness/routing)
+- <a id="run-codex-on-another-machine"></a><a id="run-codex-on-a-paired-device"></a><a id="run-codex-on-a-cloud-worker"></a>[Run Codex on another machine](/plugins/codex-harness/placement)
+- <a id="codex-harness-configuration"></a><a id="configuration"></a><a id="compaction"></a><a id="direct-api-long-context"></a><a id="project-instructions"></a><a id="restricted-turns-and-ring-zero"></a>[Configuration](/plugins/codex-harness/configuration)
+- <a id="codex-plugin-config-fields"></a><a id="config-fields"></a>[Config fields](/plugins/codex-harness/config-fields)
+- <a id="codex-app-server-policy"></a><a id="app-server-policy"></a><a id="auth-order"></a><a id="environment-isolation"></a><a id="local-testing-env-overrides"></a><a id="native-approval-audit-evidence"></a><a id="scheduled-app-authority"></a>[App-server policy](/plugins/codex-harness/app-server)
+- <a id="codex-commands-and-diagnostics"></a><a id="commands-and-diagnostics"></a><a id="inspect-codex-threads-locally"></a><a id="shared-fast-mode-and-codex-fast-mode"></a>[Commands and diagnostics](/plugins/codex-harness/commands)
+- <a id="codex-runtime-behavior"></a><a id="runtime-boundaries"></a><a id="shared-output-projection"></a><a id="dynamic-tools-and-web-search"></a><a id="image-loader-ownership"></a><a id="parallel-chats-and-thread-ownership"></a><a id="turn-liveness-and-timeouts"></a>[Runtime behavior](/plugins/codex-harness/runtime-behavior)
+- <a id="native-codex-state-and-features"></a><a id="native-codex-plugins"></a><a id="computer-use"></a><a id="share-threads-with-codex-desktop-and-cli"></a><a id="supervise-codex-sessions"></a>[Native Codex state and features](/plugins/codex-harness/native-features)
+- <a id="codex-harness-troubleshooting"></a><a id="troubleshooting"></a>[Troubleshooting](/plugins/codex-harness/troubleshooting)
+- <a id="plugin-config-surface"></a><a id="app-server-transport"></a><a id="environment-overrides"></a>[App-server transport](/plugins/codex-harness/app-server-transport)
+- <a id="approval-and-sandbox-modes"></a><a id="sandboxed-native-execution"></a>[Approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox)
+- <a id="auth-and-environment-isolation"></a>[Auth and environment isolation](/plugins/codex-harness/auth)
+- <a id="dynamic-tools"></a>[Dynamic tools](/plugins/codex-harness/dynamic-tools), <a id="model-discovery"></a>[model discovery](/plugins/codex-harness/model-discovery), <a id="restricted-turns"></a>[restricted turns](/plugins/codex-harness/restricted-turns), <a id="timeouts"></a><a id="turn-execution-and-settlement"></a>[timeouts](/plugins/codex-harness/timeouts), <a id="supervision"></a>[session catalog](/plugins/codex-harness/supervision), and <a id="workspace-bootstrap-files"></a>[workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files)
+- <a id="overview"></a><a id="media-and-delivery"></a><a id="instructions-and-context"></a>[Instructions, context, and media](/plugins/codex-harness/instructions-and-media)
+- <a id="compaction-and-transcript-mirror"></a>[Compaction](/plugins/codex-harness/compaction), <a id="hook-boundaries"></a>[hooks](/plugins/codex-harness/hooks), <a id="native-permissions-and-mcp-elicitations"></a>[native permissions](/plugins/codex-harness/permissions), <a id="queue-steering"></a><a id="codex-feedback-upload"></a>[queue steering and feedback](/plugins/codex-harness/queue-and-feedback), and <a id="recovery-after-a-hard-gateway-stop"></a>[process recovery](/plugins/codex-harness/recovery)
+- <a id="visible-replies-and-heartbeats"></a><a id="final-answers-after-settled-tool-work"></a>[Replies](/plugins/codex-harness/replies), <a id="experimental-sandbox-process-streaming"></a>[sandbox process streaming](/plugins/codex-harness/sandbox-streaming), <a id="thread-bindings-and-model-changes"></a><a id="supervision-and-safe-continuation"></a>[thread bindings](/plugins/codex-harness/threads), and <a id="v1-support-contract"></a>[v1 support contract](/plugins/codex-harness/v1-support-contract)
+- [Codex supervision](/plugins/codex-supervision)
+- [Native Codex plugins](/plugins/codex-native-plugins)
+- [Codex Computer Use](/plugins/codex-computer-use)
+- [Agent runtimes](/concepts/agent-runtimes)
+- [OpenAI provider](/providers/openai)
+- [OpenAI Codex help](https://help.openai.com/en/collections/14937394-codex)
+- [Agent harness plugins](/plugins/sdk-agent-harness)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md#live-codex-app-server-harness-smoke)
+- [ACP agents — setup](/tools/acp-agents-setup) — configuring this harness as an ACP agent

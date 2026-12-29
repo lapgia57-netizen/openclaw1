@@ -1,21 +1,32 @@
 ---
-summary: "Contract for `secrets apply` plans: target validation, path matching, and `auth-profiles.json` target scope"
+summary: "Contract for `secrets apply` plans: file shape, target validation, provider changes, and scrubbing"
 read_when:
   - Generating or reviewing `openclaw secrets apply` plans
   - Debugging `Invalid plan target path` errors
   - Understanding target type and path validation behavior
-title: "Secrets Apply Plan Contract"
+title: "Secrets apply plan contract"
 ---
 
-# Secrets apply plan contract
+A plan tells `openclaw secrets apply` which plaintext credentials to replace with SecretRefs.
+`openclaw secrets configure --plan-out <plan.json>` writes one for you. Use this page to review
+or write a plan yourself.
 
-This page defines the strict contract enforced by `openclaw secrets apply`.
+## Operator checks
 
-If a target does not match these rules, apply fails before mutating configuration.
+Always do a dry run first:
+
+```bash
+openclaw secrets apply --from /tmp/openclaw-secrets-plan.json --dry-run
+openclaw secrets apply --from /tmp/openclaw-secrets-plan.json
+```
+
+If the plan uses `exec` providers, add `--allow-exec` to both commands.
 
 ## Plan file shape
 
-`openclaw secrets apply --from <plan.json>` expects a `targets` array of plan targets:
+<a id="plan-file-requirements" />
+
+The plan is a regular file of at most 16 MiB:
 
 ```json5
 {
@@ -40,75 +51,100 @@ If a target does not match these rules, apply fails before mutating configuratio
 }
 ```
 
-## Supported target scope
+<a id="supported-target-scope" />
+<a id="target-type-behavior" />
+<a id="path-validation-rules" />
 
-Plan targets are accepted for supported credential paths in:
+### Target fields
 
-- [SecretRef Credential Surface](/reference/secretref-credential-surface)
+| Field                     | Rules                                                                                                                |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `type`                    | Required. A type from the [SecretRef credential surface](/reference/secretref-credential-surface).                   |
+| `path`                    | Required. A dot path with the shape that the type expects. `__proto__`, `prototype`, and `constructor` are rejected. |
+| `pathSegments`            | Optional. Must describe the same path.                                                                               |
+| `ref`                     | The SecretRef to write.                                                                                              |
+| `providerId`, `accountId` | Optional. Must match the ID in the path.                                                                             |
+| `agentId`                 | Required for auth-profile targets.                                                                                   |
+| `authProfileProvider`     | Required when the plan creates a new auth profile.                                                                   |
 
-## Target type behavior
+Some types have a second accepted name:
 
-General rule:
+| Type                                 | Also accepted                                   |
+| ------------------------------------ | ----------------------------------------------- |
+| `models.providers.apiKey`            | `models.providers.*.apiKey`                     |
+| `skills.entries.apiKey`              | `skills.entries.*.apiKey`                       |
+| `channels.googlechat.serviceAccount` | `channels.googlechat.accounts.*.serviceAccount` |
 
-- `target.type` must be recognized and must match the normalized `target.path` shape.
+## Provider upserts and deletes
 
-Compatibility aliases remain accepted for existing plans:
+A plan can also change `secrets.providers`:
 
-- `models.providers.apiKey`
-- `skills.entries.apiKey`
-- `channels.googlechat.serviceAccount`
+- `providerUpserts` adds or replaces providers, keyed by alias. Targets in the same plan can use them.
+- `providerDeletes` lists aliases to remove.
 
-## Path validation rules
+```json5
+{
+  version: 1,
+  protocolVersion: 1,
+  providerUpserts: {
+    onepassword_anthropic: {
+      source: "exec",
+      command: "/usr/bin/op",
+      args: ["read", "op://Vault/Anthropic/credential"],
+    },
+  },
+  providerDeletes: ["legacy_unused_alias"],
+  targets: [
+    {
+      type: "models.providers.apiKey",
+      path: "models.providers.anthropic.apiKey",
+      pathSegments: ["models", "providers", "anthropic", "apiKey"],
+      providerId: "anthropic",
+      ref: { source: "exec", provider: "onepassword_anthropic", id: "credential" },
+    },
+  ],
+}
+```
 
-Each target is validated with all of the following:
+`provider "<alias>" is not configured` means a target uses a provider that is neither in your
+config nor in `providerUpserts`.
 
-- `type` must be a recognized target type.
-- `path` must be a non-empty dot path.
-- `pathSegments` can be omitted. If provided, it must normalize to exactly the same path as `path`.
-- Forbidden segments are rejected: `__proto__`, `prototype`, `constructor`.
-- The normalized path must match the registered path shape for the target type.
-- If `providerId` or `accountId` is set, it must match the id encoded in the path.
-- `auth-profiles.json` targets require `agentId`.
-- When creating a new `auth-profiles.json` mapping, include `authProfileProvider`.
+## Exec provider consent behavior
+
+A plan with `exec` providers or refs is refused unless you pass `--allow-exec`. A dry run
+without that flag skips the exec checks.
+
+<a id="runtime-and-audit-scope-notes" />
+
+## Scrub old plaintext
+
+After it writes the refs, `apply` removes the old plaintext. Both options are on by default.
+Turn one off inside `options`, for example `"options": { "scrubEnv": false }`.
+
+| Option                                | Removes                                                                                                                                                                                           |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scrubEnv`                            | Migrated values from `.env` files in the state and config directories. Values that an `env` SecretRef or an exec provider's `passEnv` still uses stay, and `secrets audit` can still report them. |
+| `scrubAuthProfilesForProviderTargets` | Plaintext in auth profiles for the migrated providers, if the profile has a `keyRef` or `tokenRef`. Other profiles keep their credentials and cause a warning; add a target for each account.     |
+
+`scrubLegacyAuthJson` is deprecated and has no effect. Use `openclaw doctor --fix` for old
+`auth.json` files.
 
 ## Failure behavior
 
-If a target fails validation, apply exits with an error like:
+An invalid plan changes nothing. The error names the target:
 
 ```text
 Invalid plan target path for models.providers.apiKey: models.providers.openai.baseUrl
 ```
 
-No writes are committed for an invalid plan.
+Correct the path, or create a new plan with `openclaw secrets configure`.
 
-## Exec provider consent behavior
+If a write fails partway, `apply` tries to restore the files and auth profiles. It does not
+overwrite credentials that changed in the meantime.
 
-- `--dry-run` skips exec SecretRef checks by default.
-- Plans containing exec SecretRefs/providers are rejected in write mode unless `--allow-exec` is set.
-- When validating/applying exec-containing plans, pass `--allow-exec` in both dry-run and write commands.
+<a id="related-docs" />
 
-## Runtime and audit scope notes
-
-- Ref-only `auth-profiles.json` entries (`keyRef`/`tokenRef`) are included in runtime resolution and audit coverage.
-- `secrets apply` writes supported `openclaw.json` targets, supported `auth-profiles.json` targets, and optional scrub targets.
-
-## Operator checks
-
-```bash
-# Validate plan without writes
-openclaw secrets apply --from /tmp/openclaw-secrets-plan.json --dry-run
-
-# Then apply for real
-openclaw secrets apply --from /tmp/openclaw-secrets-plan.json
-
-# For exec-containing plans, opt in explicitly in both modes
-openclaw secrets apply --from /tmp/openclaw-secrets-plan.json --dry-run --allow-exec
-openclaw secrets apply --from /tmp/openclaw-secrets-plan.json --allow-exec
-```
-
-If apply fails with an invalid target path message, regenerate the plan with `openclaw secrets configure` or fix the target path to a supported shape above.
-
-## Related docs
+## Related
 
 - [Secrets Management](/gateway/secrets)
 - [CLI `secrets`](/cli/secrets)

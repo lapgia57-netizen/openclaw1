@@ -1,33 +1,23 @@
 ---
-title: "Honcho Memory"
 summary: "AI-native cross-session memory via the Honcho plugin"
+title: "Honcho memory"
 read_when:
   - You want persistent memory that works across sessions and channels
   - You want AI-powered recall and user modeling
 ---
 
-# Honcho Memory
-
-[Honcho](https://honcho.dev) adds AI-native memory to OpenClaw. It persists
-conversations to a dedicated service and builds user and agent models over time,
-giving your agent cross-session context that goes beyond workspace Markdown
-files.
+[Honcho](https://honcho.dev) is an external plugin that saves conversations to a dedicated service and builds a profile of each user and agent over time.
 
 ## What it provides
 
-- **Cross-session memory** -- conversations are persisted after every turn, so
-  context carries across session resets, compaction, and channel switches.
-- **User modeling** -- Honcho maintains a profile for each user (preferences,
-  facts, communication style) and for the agent (personality, learned
-  behaviors).
-- **Semantic search** -- search over observations from past conversations, not
-  just the current session.
-- **Multi-agent awareness** -- parent agents automatically track spawned
-  sub-agents, with parents added as observers in child sessions.
+- **Cross-session memory**: conversations are saved after every turn, so context survives session resets, compaction, and channel switches.
+- **User modeling**: a profile for each user (preferences, facts, communication style) and for the agent (personality, learned behaviors).
+- **Semantic search**: search observations from past conversations.
+- **Multi-agent awareness**: parent agents track the sub-agents they spawn.
 
 ## Available tools
 
-Honcho registers tools that the agent can use during conversation:
+Honcho registers tools the agent can use during conversation:
 
 **Data retrieval (fast, no LLM call):**
 
@@ -54,14 +44,9 @@ openclaw honcho setup
 openclaw gateway --force
 ```
 
-The setup command prompts for your API credentials, writes the config, and
-optionally migrates existing workspace memory files.
+Setup prompts for your API credentials, writes the config, and offers to migrate existing workspace memory files.
 
-<Info>
-Honcho can run entirely locally (self-hosted) or via the managed API at
-`api.honcho.dev`. No external dependencies are required for the self-hosted
-option.
-</Info>
+The API key comes from [Honcho](https://honcho.dev), not OpenClaw. You need it only for the managed API at `api.honcho.dev`. You can also run Honcho yourself, with no key.
 
 ## Configuration
 
@@ -88,39 +73,20 @@ For self-hosted instances, point `baseUrl` to your local server (for example
 
 ## Migrating existing memory
 
-If you have existing workspace memory files (`USER.md`, `MEMORY.md`,
-`IDENTITY.md`, `memory/`, `canvas/`), `openclaw honcho setup` detects and
-offers to migrate them.
-
-<Info>
-Migration is non-destructive -- files are uploaded to Honcho. Originals are
-never deleted or moved.
-</Info>
-
-## How it works
-
-After every AI turn, the conversation is persisted to Honcho. Both user and
-agent messages are observed, allowing Honcho to build and refine its models over
-time.
-
-During conversation, Honcho tools query the service in the `before_prompt_build`
-phase, injecting relevant context before the model sees the prompt. This ensures
-accurate turn boundaries and relevant recall.
+`openclaw honcho setup` detects `USER.md`, `MEMORY.md`, `IDENTITY.md`, and `memory/`, and offers to upload them to Honcho. It never deletes or moves the originals.
 
 ## Honcho vs builtin memory
 
-|                   | Builtin / QMD                | Honcho                              |
-| ----------------- | ---------------------------- | ----------------------------------- |
-| **Storage**       | Workspace Markdown files     | Dedicated service (local or hosted) |
-| **Cross-session** | Via memory files             | Automatic, built-in                 |
-| **User modeling** | Manual (write to MEMORY.md)  | Automatic profiles                  |
-| **Search**        | Vector + keyword (hybrid)    | Semantic over observations          |
-| **Multi-agent**   | Not tracked                  | Parent/child awareness              |
-| **Dependencies**  | None (builtin) or QMD binary | Plugin install                      |
+|                   | Builtin memory              | Honcho                              |
+| ----------------- | --------------------------- | ----------------------------------- |
+| **Storage**       | Workspace Markdown files    | Dedicated service (local or hosted) |
+| **Cross-session** | Via memory files            | Automatic, built-in                 |
+| **User modeling** | Manual (write to MEMORY.md) | Automatic profiles                  |
+| **Search**        | Vector + keyword (hybrid)   | Semantic over observations          |
+| **Multi-agent**   | Not tracked                 | Parent/child awareness              |
+| **Dependencies**  | None                        | Plugin install                      |
 
-Honcho and the builtin memory system can work together. When QMD is configured,
-additional tools become available for searching local Markdown files alongside
-Honcho's cross-session memory.
+You can use both: builtin search keeps local Markdown available alongside Honcho.
 
 ## CLI commands
 
@@ -136,5 +102,9 @@ openclaw honcho search <query> [-k N] [-d D] # Semantic search over memory
 - [Plugin source code](https://github.com/plastic-labs/openclaw-honcho)
 - [Honcho documentation](https://docs.honcho.dev)
 - [Honcho OpenClaw integration guide](https://docs.honcho.dev/v3/guides/integrations/openclaw)
-- [Memory](/concepts/memory) -- OpenClaw memory overview
-- [Context Engines](/concepts/context-engine) -- how plugin context engines work
+
+## Related
+
+- [Memory overview](/concepts/memory)
+- [Builtin memory engine](/concepts/memory-builtin)
+- [Context Engines](/concepts/context-engine)

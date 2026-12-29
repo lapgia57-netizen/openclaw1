@@ -1,27 +1,29 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeOptionalString } from "../../shared/string-coerce.js";
+import { parseSessionDeliveryRoute } from "../../routing/session-key.js";
+import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
 
 export type OutboundSessionContext = {
-  /** Canonical session key used for internal hook dispatch. */
   key?: string;
-  /** Active agent id used for workspace-scoped media roots. */
+  policyKey?: string;
+  conversationType?: SilentReplyConversationType;
+  conversationKind?: "direct" | "group" | "channel";
   agentId?: string;
-  /** Originating account id used for requester-scoped group policy resolution. */
   requesterAccountId?: string;
-  /** Originating sender id used for sender-scoped outbound media policy. */
   requesterSenderId?: string;
-  /** Originating sender display name for name-keyed sender policy matching. */
   requesterSenderName?: string;
-  /** Originating sender username for username-keyed sender policy matching. */
   requesterSenderUsername?: string;
-  /** Originating sender E.164 phone number for e164-keyed sender policy matching. */
   requesterSenderE164?: string;
 };
 
 export function buildOutboundSessionContext(params: {
   cfg: OpenClawConfig;
   sessionKey?: string | null;
+  policySessionKey?: string | null;
+  conversationType?: string | null;
+  isGroup?: boolean | null;
   agentId?: string | null;
   requesterAccountId?: string | null;
   requesterSenderId?: string | null;
@@ -30,34 +32,37 @@ export function buildOutboundSessionContext(params: {
   requesterSenderE164?: string | null;
 }): OutboundSessionContext | undefined {
   const key = normalizeOptionalString(params.sessionKey);
+  const policyKey = normalizeOptionalString(params.policySessionKey);
+  const deliveryRoute = parseSessionDeliveryRoute(policyKey ?? key);
+  const declaredChatType = normalizeChatType(params.conversationType ?? undefined);
+  const groupChatType =
+    params.isGroup === true ? "group" : params.isGroup === false ? "direct" : undefined;
+  const conversationKind = declaredChatType ?? groupChatType;
+  const normalizedChatType =
+    declaredChatType ?? normalizeChatType(deliveryRoute?.peerKind) ?? groupChatType;
+  const conversationType = normalizedChatType === "channel" ? "group" : normalizedChatType;
   const explicitAgentId = normalizeOptionalString(params.agentId);
-  const requesterAccountId = normalizeOptionalString(params.requesterAccountId);
-  const requesterSenderId = normalizeOptionalString(params.requesterSenderId);
-  const requesterSenderName = normalizeOptionalString(params.requesterSenderName);
-  const requesterSenderUsername = normalizeOptionalString(params.requesterSenderUsername);
-  const requesterSenderE164 = normalizeOptionalString(params.requesterSenderE164);
-  const derivedAgentId = key
-    ? resolveSessionAgentId({ sessionKey: key, config: params.cfg })
-    : undefined;
-  const agentId = explicitAgentId ?? derivedAgentId;
-  if (
-    !key &&
-    !agentId &&
-    !requesterAccountId &&
-    !requesterSenderId &&
-    !requesterSenderName &&
-    !requesterSenderUsername &&
-    !requesterSenderE164
-  ) {
-    return undefined;
-  }
-  return {
+  const agentId = key
+    ? resolveSessionAgentId({ sessionKey: key, config: params.cfg, agentId: explicitAgentId })
+    : explicitAgentId;
+  const context: OutboundSessionContext = {
     ...(key ? { key } : {}),
+    ...(policyKey ? { policyKey } : {}),
+    ...(conversationType ? { conversationType } : {}),
+    ...(conversationKind ? { conversationKind } : {}),
     ...(agentId ? { agentId } : {}),
-    ...(requesterAccountId ? { requesterAccountId } : {}),
-    ...(requesterSenderId ? { requesterSenderId } : {}),
-    ...(requesterSenderName ? { requesterSenderName } : {}),
-    ...(requesterSenderUsername ? { requesterSenderUsername } : {}),
-    ...(requesterSenderE164 ? { requesterSenderE164 } : {}),
   };
+  for (const field of [
+    "requesterAccountId",
+    "requesterSenderId",
+    "requesterSenderName",
+    "requesterSenderUsername",
+    "requesterSenderE164",
+  ] as const) {
+    const value = normalizeOptionalString(params[field]);
+    if (value) {
+      context[field] = value;
+    }
+  }
+  return Object.keys(context).length > 0 ? context : undefined;
 }

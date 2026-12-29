@@ -1,69 +1,61 @@
 ---
 summary: "Fireworks setup (auth + model selection)"
+title: "Fireworks"
 read_when:
   - You want to use Fireworks with OpenClaw
   - You need the Fireworks API key env var or default model id
+  - You are debugging Kimi thinking-off behavior on Fireworks
 ---
 
-# Fireworks
+[Fireworks](https://fireworks.ai) exposes open-weight and routed models through
+an OpenAI-compatible API. Follow
+[OpenAI-compatible providers](/providers/openai-compatible) for install, auth,
+and config; Fireworks-specific values are below.
 
-[Fireworks](https://fireworks.ai) exposes open-weight and routed models through an OpenAI-compatible API. OpenClaw now includes a bundled Fireworks provider plugin.
+| Property        | Value                                               |
+| --------------- | --------------------------------------------------- |
+| Provider id     | `fireworks` (alias: `fireworks-ai`)                 |
+| Package         | `@openclaw/fireworks-provider`                      |
+| Auth env var    | `FIREWORKS_API_KEY`                                 |
+| Onboarding flag | `--auth-choice fireworks-api-key`                   |
+| Direct CLI flag | `--fireworks-api-key <key>`                         |
+| API             | OpenAI-compatible (`openai-completions`)            |
+| Base URL        | `https://api.fireworks.ai/inference/v1`             |
+| Default model   | `fireworks/accounts/fireworks/routers/glm-5p3-fast` |
+| Default alias   | `GLM 5.3 Fast`                                      |
 
-- Provider: `fireworks`
-- Auth: `FIREWORKS_API_KEY`
-- API: OpenAI-compatible chat/completions
-- Base URL: `https://api.fireworks.ai/inference/v1`
-- Default model: `fireworks/accounts/fireworks/routers/kimi-k2p5-turbo`
-
-## Quick start
-
-Set up Fireworks auth through onboarding:
-
-```bash
-openclaw onboard --auth-choice fireworks-api-key
-```
-
-This stores your Fireworks key in OpenClaw config and sets the Fire Pass starter model as the default.
-
-## Non-interactive example
-
-```bash
-openclaw onboard --non-interactive \
-  --mode local \
-  --auth-choice fireworks-api-key \
-  --fireworks-api-key "$FIREWORKS_API_KEY" \
-  --skip-health \
-  --accept-risk
-```
-
-## Environment note
-
-If the Gateway runs outside your interactive shell, make sure `FIREWORKS_API_KEY`
-is available to that process too. A key sitting only in `~/.profile` will not
-help a launchd/systemd daemon unless that environment is imported there as well.
+Onboarding sets the
+[Fire Pass](https://docs.fireworks.ai/firepass) GLM 5.3 Fast router as the
+default model.
 
 ## Built-in catalog
 
-| Model ref                                              | Name                        | Input      | Context | Max output | Notes                                      |
-| ------------------------------------------------------ | --------------------------- | ---------- | ------- | ---------- | ------------------------------------------ |
-| `fireworks/accounts/fireworks/routers/kimi-k2p5-turbo` | Kimi K2.5 Turbo (Fire Pass) | text,image | 256,000 | 256,000    | Default bundled starter model on Fireworks |
+| Model ref                                           | Name         | Input | Context | Max output | Thinking     |
+| --------------------------------------------------- | ------------ | ----- | ------- | ---------- | ------------ |
+| `fireworks/accounts/fireworks/routers/glm-5p3-fast` | GLM 5.3 Fast | text  | 256,000 | 256,000    | On (default) |
 
-## Custom Fireworks model ids
+OpenClaw limits context and output to 256,000 tokens; Fireworks documents a larger
+[native context window](https://fireworks.ai/models/fireworks/glm-5p3). Costs use the
+[Fast pricing](https://docs.fireworks.ai/serverless/pricing), not the standard rate.
 
-OpenClaw accepts dynamic Fireworks model ids too. Use the exact model or router id shown by Fireworks and prefix it with `fireworks/`.
+## Custom model ids
 
-Example:
+Any Fireworks model or router id works. Prefix the exact id with `fireworks/`:
 
-```json5
-{
-  agents: {
-    defaults: {
-      model: {
-        primary: "fireworks/accounts/fireworks/routers/kimi-k2p5-turbo",
-      },
-    },
-  },
-}
-```
+- Router model: `fireworks/accounts/fireworks/routers/glm-5p3-fast`
+- Direct model: `fireworks/accounts/fireworks/models/<model-name>`
 
-If Fireworks publishes a newer model such as a fresh Qwen or Gemma release, you can switch to it directly by using its Fireworks model id without waiting for a bundled catalog update.
+GLM ids are text-only; other custom ids accept text and images. For a model with
+different capabilities, add a custom model entry with its supported input types.
+
+## Kimi thinking is forced off
+
+On Fireworks, Kimi's reasoning can leak into the visible reply, so OpenClaw offers only
+the `off` thinking level for Kimi. For Kimi reasoning, use
+[Moonshot](/providers/moonshot) instead.
+
+## Prompt caching
+
+Fireworks enables [prefix caching](https://docs.fireworks.ai/guides/prompt-caching)
+automatically, and OpenClaw sends a hint to improve reuse.
+`cacheRetention: "none"` stops the hint but not the cache.

@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   expectLifecyclePatch,
   expectPendingUntilAbort,
   startAccountAndTrackLifecycle,
   waitForStartedMocks,
-} from "../../../test/helpers/plugins/start-account-lifecycle.js";
+} from "openclaw/plugin-sdk/channel-test-helpers";
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { waitForAbortSignal } from "openclaw/plugin-sdk/runtime-env";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedZaloAccount } from "./accounts.js";
 
 const hoisted = vi.hoisted(() => ({
@@ -28,24 +30,6 @@ vi.mock("./probe.js", () => {
   };
 });
 
-vi.mock("./channel.runtime.js", () => ({
-  probeZaloAccount: hoisted.probeZalo,
-  startZaloGatewayAccount: async (ctx: {
-    account: ResolvedZaloAccount;
-    abortSignal: AbortSignal;
-    setStatus: (patch: Partial<ResolvedZaloAccount>) => void;
-  }) => {
-    await hoisted.probeZalo();
-    ctx.setStatus({ accountId: ctx.account.accountId });
-    return await hoisted.monitorZaloProvider({
-      token: ctx.account.token,
-      account: ctx.account,
-      abortSignal: ctx.abortSignal,
-      useWebhook: false,
-    });
-  },
-}));
-
 import { zaloPlugin } from "./channel.js";
 
 function buildAccount(): ResolvedZaloAccount {
@@ -66,17 +50,11 @@ describe("zaloPlugin gateway.startAccount", () => {
   it("keeps startAccount pending until abort", async () => {
     hoisted.monitorZaloProvider.mockImplementationOnce(
       async ({ abortSignal }: { abortSignal: AbortSignal }) =>
-        await new Promise<void>((resolve) => {
-          if (abortSignal.aborted) {
-            resolve();
-            return;
-          }
-          abortSignal.addEventListener("abort", () => resolve(), { once: true });
-        }),
+        await waitForAbortSignal(abortSignal),
     );
 
     const { abort, patches, task, isSettled } = startAccountAndTrackLifecycle({
-      startAccount: zaloPlugin.gateway!.startAccount!,
+      startAccount: expectDefined(zaloPlugin.gateway?.startAccount, "Zalo gateway startAccount"),
       account: buildAccount(),
     });
 
@@ -88,11 +66,10 @@ describe("zaloPlugin gateway.startAccount", () => {
     });
 
     expectLifecyclePatch(patches, { accountId: "default" });
-    expect(isSettled()).toBe(true);
-    expect(hoisted.monitorZaloProvider).toHaveBeenCalledWith(
+    expect(hoisted.monitorZaloProvider).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         token: "test-token",
-        account: expect.objectContaining({ accountId: "default" }),
+        account: buildAccount(),
         abortSignal: abort.signal,
         useWebhook: false,
       }),

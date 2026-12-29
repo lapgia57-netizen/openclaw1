@@ -6,10 +6,9 @@ read_when:
 title: "Reactions"
 ---
 
-# Reactions
-
-The agent can add and remove emoji reactions on messages using the `message`
-tool with the `react` action. Reaction behavior varies by channel.
+The agent adds and removes emoji reactions with the `message` tool's `react`
+action. Behavior varies by channel. [Reactions in the Control UI](/concepts/multi-user#reactions)
+on channel messages also appear in the channel.
 
 ## How it works
 
@@ -22,8 +21,15 @@ tool with the `react` action. Reaction behavior varies by channel.
 ```
 
 - `emoji` is required when adding a reaction.
-- Set `emoji` to an empty string (`""`) to remove the bot's reaction(s).
-- Set `remove: true` to remove a specific emoji (requires non-empty `emoji`).
+- An empty `emoji` (`""`) removes the bot's reactions on channels that support it.
+- `remove: true` removes one specific emoji and needs a non-empty `emoji`.
+- `clearAll: true` (Feishu/Lark only) removes every reaction the bot placed on the
+  message. Use it with an empty `emoji`.
+- `trackToolCalls: true` shows the turn's status on the message that got the reaction, on
+  channels with status reactions.
+
+The separate `emoji-list` action lists the emoji a channel accepts. See your
+[channel's page](/channels) for what it returns and how to enable it.
 
 ## Channel behavior
 
@@ -31,48 +37,68 @@ tool with the `react` action. Reaction behavior varies by channel.
   <Accordion title="Discord and Slack">
     - Empty `emoji` removes all of the bot's reactions on the message.
     - `remove: true` removes just the specified emoji.
+
   </Accordion>
 
-  <Accordion title="Google Chat">
-    - Empty `emoji` removes the app's reactions on the message.
-    - `remove: true` removes just the specified emoji.
+  <Accordion title="Nextcloud Talk">
+    - Adding reactions only: `emoji` is required and must be non-empty.
+    - Removing reactions is not supported. `remove: true` returns an error.
+    - Requires the Talk bot registered with the `reaction` feature (see [Nextcloud Talk channel docs](/channels/nextcloud-talk)).
+
   </Accordion>
 
   <Accordion title="Telegram">
-    - Empty `emoji` removes the bot's reactions.
-    - `remove: true` also removes reactions but still requires a non-empty `emoji` for tool validation.
+    - `emoji-list` returns the reactions allowed in the current chat, including custom emoji ids. `channels.telegram.actions.reactions` controls both `react` and `emoji-list`.
+    - Empty `emoji` or `remove: true` removes the bot's reactions. `remove: true` still needs a non-empty `emoji`.
+
   </Accordion>
 
   <Accordion title="WhatsApp">
-    - Empty `emoji` removes the bot reaction.
-    - `remove: true` maps to empty emoji internally (still requires `emoji` in the tool call).
+    - Empty `emoji` or `remove: true` removes the bot's reaction. `remove: true` still needs a non-empty `emoji`.
+    - The bot has one reaction per message. A new reaction replaces it.
+
   </Accordion>
 
   <Accordion title="Zalo Personal (zalouser)">
-    - Requires non-empty `emoji`.
+    - Requires non-empty `emoji` for both add and remove.
     - `remove: true` removes that specific emoji reaction.
+
   </Accordion>
 
   <Accordion title="Feishu/Lark">
-    - Use the `feishu_reaction` tool with actions `add`, `remove`, and `list`.
-    - Add/remove requires `emoji_type`; remove also requires `reaction_id`.
+    - `emoji` is mapped to a Feishu `emoji_type`, such as `SMILE`, `THUMBSUP`, or `HEART`.
+    - `remove: true` removes the bot's reaction of that type.
+    - Empty `emoji` with `clearAll: true` removes all of the bot's reactions.
+
   </Accordion>
 
   <Accordion title="Signal">
-    - Inbound reaction notifications are controlled by `channels.signal.reactionNotifications`: `"off"` disables them, `"own"` (default) emits events when users react to bot messages, and `"all"` emits events for all reactions.
+    `channels.signal.reactionNotifications` controls which reactions from users the agent sees:
+
+    - `"own"` (default): reactions to bot messages
+    - `"all"`: all reactions
+    - `"allowlist"`: reactions from senders in `channels.signal.reactionAllowlist`
+    - `"off"`: none
+
+  </Accordion>
+
+  <Accordion title="iMessage">
+    - Outbound reactions are iMessage tapbacks (`love`, `like`, `dislike`, `laugh`, `emphasize`, and `question`). `emoji` must map to one of these kinds to add a reaction.
+    - `remove: true` without a recognized tapback kind removes all tapback kinds. With a recognized kind it removes just that one.
+
   </Accordion>
 </AccordionGroup>
 
 ## Reaction level
 
-Per-channel `reactionLevel` config controls how broadly the agent uses reactions. Values are typically `off`, `ack`, `minimal`, or `extensive`.
+`reactionLevel` sets how often the agent sends its own reactions. Values: `off`, `ack`,
+`minimal`, or `extensive`.
 
-- [Telegram reactionLevel](/channels/telegram#reaction-notifications) — `channels.telegram.reactionLevel`
-- [WhatsApp reactionLevel](/channels/whatsapp#reaction-level) — `channels.whatsapp.reactionLevel`
-
-Set `reactionLevel` on individual channels to tune how actively the agent reacts to messages on each platform.
+- [Telegram reaction level](/channels/telegram#feature-reference) - `channels.telegram.reactionLevel` (default `minimal`)
+- [WhatsApp reaction level](/channels/whatsapp#reaction-level) - `channels.whatsapp.reactionLevel` (default `minimal`)
+- [Signal reactions](/channels/signal#reactions-message-tool) - `channels.signal.reactionLevel` (default `minimal`)
 
 ## Related
 
-- [Agent Send](/tools/agent-send) — the `message` tool that includes `react`
-- [Channels](/channels) — channel-specific configuration
+- [Agent Send](/tools/agent-send) - the `message` tool that includes `react`
+- [Channels](/channels) - channel-specific configuration

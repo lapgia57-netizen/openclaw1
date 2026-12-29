@@ -1,39 +1,21 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolvePluginCapabilityProviders } from "./capability-provider-runtime.js";
-import {
-  getRegisteredMemoryEmbeddingProvider,
-  listRegisteredMemoryEmbeddingProviders,
-  type MemoryEmbeddingProviderAdapter,
-} from "./memory-embedding-providers.js";
-
-export { listRegisteredMemoryEmbeddingProviders };
+import { getEmbeddingProvider, listEmbeddingProviders } from "./embedding-provider-runtime.js";
+import { listRegisteredEmbeddingProviders } from "./embedding-providers.js";
+import type { MemoryEmbeddingProviderAdapter } from "./registry-contribution-types.js";
 
 export function listRegisteredMemoryEmbeddingProviderAdapters(): MemoryEmbeddingProviderAdapter[] {
-  return listRegisteredMemoryEmbeddingProviders().map((entry) => entry.adapter);
+  return listRegisteredEmbeddingProviders().map((entry) => entry.adapter);
 }
+
 export function listMemoryEmbeddingProviders(
   cfg?: OpenClawConfig,
 ): MemoryEmbeddingProviderAdapter[] {
-  const registered = listRegisteredMemoryEmbeddingProviderAdapters();
-  if (registered.length > 0) {
-    return registered;
-  }
-  return resolvePluginCapabilityProviders({
-    key: "memoryEmbeddingProviders",
-    cfg,
-  });
+  return listEmbeddingProviders(cfg);
 }
 
 export function getMemoryEmbeddingProvider(
   id: string,
   cfg?: OpenClawConfig,
 ): MemoryEmbeddingProviderAdapter | undefined {
-  const registered = getRegisteredMemoryEmbeddingProvider(id);
-  if (registered) {
-    return registered.adapter;
-  }
-  if (listRegisteredMemoryEmbeddingProviders().length > 0) {
-    return undefined;
-  }
-  return listMemoryEmbeddingProviders(cfg).find((adapter) => adapter.id === id);
+  return getEmbeddingProvider(id, cfg);
 }

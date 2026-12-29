@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { inspectMatrixDirectRoomEvidence } from "./direct-room.js";
 import type { MatrixClient } from "./sdk.js";
 
-function createClient(overrides: Partial<MatrixClient> = {}): MatrixClient {
+function createClient(overrides: Partial<MatrixClient>): MatrixClient {
   return {
     getUserId: vi.fn(async () => "@bot:example.org"),
     getJoinedRoomMembers: vi.fn(async () => ["@bot:example.org", "@alice:example.org"]),
@@ -41,7 +41,7 @@ describe("inspectMatrixDirectRoomEvidence", () => {
     expect(result.strict).toBe(true);
   });
 
-  it("records only the local member-state direct flag", async () => {
+  it("preserves strict evidence when local is_direct=false provides a promotion veto reason", async () => {
     const client = createClient({
       getRoomStateEvent: vi.fn(async (_roomId: string, _eventType: string, stateKey: string) =>
         stateKey === "@bot:example.org" ? { is_direct: false } : { is_direct: true },

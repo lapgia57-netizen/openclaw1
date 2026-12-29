@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { sanitizeEnvVars } from "./sanitize-env-vars.js";
+import {
+  sanitizeEnvVars,
+  sanitizeExplicitSandboxEnvVars,
+  validateEnvVarValue,
+} from "./sanitize-env-vars.js";
 
 describe("sanitizeEnvVars", () => {
   it("keeps normal env vars and blocks obvious credentials", () => {
     const result = sanitizeEnvVars({
       NODE_ENV: "test",
       OPENAI_API_KEY: "sk-live-xxx", // pragma: allowlist secret
+      OPENAI_ADMIN_KEY: "sk-admin-live-xxx", // pragma: allowlist secret
+      ANTHROPIC_ADMIN_KEY: "sk-ant-admin-live-xxx", // pragma: allowlist secret
+      ANTHROPIC_ADMIN_API_KEY: "sk-ant-admin-api-live-xxx", // pragma: allowlist secret
       FOO: "bar",
       GITHUB_TOKEN: "gh-token", // pragma: allowlist secret
     });
@@ -14,7 +21,13 @@ describe("sanitizeEnvVars", () => {
       NODE_ENV: "test",
       FOO: "bar",
     });
-    expect(result.blocked).toEqual(expect.arrayContaining(["OPENAI_API_KEY", "GITHUB_TOKEN"]));
+    expect(result.blocked).toStrictEqual([
+      "OPENAI_API_KEY",
+      "OPENAI_ADMIN_KEY",
+      "ANTHROPIC_ADMIN_KEY",
+      "ANTHROPIC_ADMIN_API_KEY",
+      "GITHUB_TOKEN",
+    ]);
   });
 
   it("blocks credentials even when suffix pattern matches", () => {
@@ -25,7 +38,7 @@ describe("sanitizeEnvVars", () => {
     });
 
     expect(result.allowed).toEqual({ USER: "alice" });
-    expect(result.blocked).toEqual(expect.arrayContaining(["MY_TOKEN", "MY_SECRET"]));
+    expect(result.blocked).toStrictEqual(["MY_TOKEN", "MY_SECRET"]);
   });
 
   it("adds warnings for suspicious values", () => {
@@ -63,6 +76,41 @@ describe("sanitizeEnvVars", () => {
     });
 
     expect(result.allowed).toEqual({ NODE_ENV: "test" });
-    expect(result.blocked).toEqual([]);
+    expect(result.blocked).toStrictEqual([]);
+  });
+
+  it("allows explicit configured sandbox env names that look like credentials", () => {
+    const result = sanitizeExplicitSandboxEnvVars({
+      GEMINI_API_KEY: "dummy-gemini-api-key",
+      GOOGLE_CLIENT_SECRET: "dummy-google-client-secret",
+      HIMALAYA_PASSWORD: "dummy-himalaya-password",
+      RESEND_API_KEY: "dummy-resend-api-key",
+    });
+
+    expect(result.allowed).toEqual({
+      GEMINI_API_KEY: "dummy-gemini-api-key",
+      GOOGLE_CLIENT_SECRET: "dummy-google-client-secret",
+      HIMALAYA_PASSWORD: "dummy-himalaya-password",
+      RESEND_API_KEY: "dummy-resend-api-key",
+    });
+    expect(result.blocked).toStrictEqual([]);
+  });
+
+  it("still blocks invalid explicit configured sandbox env values", () => {
+    const result = sanitizeExplicitSandboxEnvVars({
+      SAFE_SECRET: "ok",
+      NULL_SECRET: "a\0b",
+    });
+
+    expect(result.allowed).toEqual({ SAFE_SECRET: "ok" });
+    expect(result.blocked).toStrictEqual(["NULL_SECRET"]);
+  });
+
+  it("measures the value limit in UTF-8 bytes", () => {
+    const atLimit = "a!".repeat(16384);
+
+    expect(validateEnvVarValue(atLimit)).toBeUndefined();
+    expect(validateEnvVarValue(`${atLimit}x`)).toBe("Value exceeds maximum length");
+    expect(validateEnvVarValue("值".repeat(11000))).toBe("Value exceeds maximum length");
   });
 });

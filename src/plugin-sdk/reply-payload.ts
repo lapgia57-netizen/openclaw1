@@ -1,25 +1,128 @@
+import { normalizeLowercaseStringOrEmpty } from "../../packages/normalization-core/src/string-coerce.js";
+import {
+  getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
+} from "../auto-reply/reply-payload.js";
+import type { ReplyPayload as InternalReplyPayload } from "../auto-reply/reply-payload.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/outbound.types.js";
-import { readStringValue } from "../shared/string-coerce.js";
+import { normalizeOutboundReplyPayloadCore as normalizeCoreOutboundReplyPayload } from "../infra/outbound/reply-payload-normalize.js";
+import {
+  countOutboundMedia,
+  hasOutboundMedia,
+  hasOutboundText,
+  resolveOutboundMediaUrls,
+  resolveSendableOutboundReplyParts,
+} from "../infra/outbound/reply-payload-parts.js";
+import { createReplyToFanout } from "../infra/outbound/reply-policy.js";
+import { hasReplyPayloadContent } from "../interactive/payload.js";
 
-export type { MediaPayload, MediaPayloadInput } from "../channels/plugins/media-payload.js";
+export type { MediaPayloadInput } from "../channels/plugins/media-payload.js";
+/** @deprecated Inbound contexts use `media`; outbound replies use `ReplyPayload.mediaUrl(s)`. */
+export type { MediaPayload } from "../channels/plugins/media-payload.js";
+/** @deprecated Inbound contexts use `media`; outbound replies use `ReplyPayload.mediaUrl(s)`. */
 export { buildMediaPayload } from "../channels/plugins/media-payload.js";
-export type { ReplyPayload } from "../auto-reply/reply-payload.js";
+export type ReplyPayload = Omit<InternalReplyPayload, "trustedLocalMedia">;
+
+export function hasReplyPayloadFinalDeliveryCapture(payload: ReplyPayload): boolean {
+  return getReplyPayloadMetadata(payload)?.finalDeliveryCapture !== undefined;
+}
+
+export type AskUserQuestionOptionIndices = ReadonlyMap<string, ReadonlyMap<string, number>>;
+
+export function resolveAskUserQuestionOptionIndices(
+  payload: Pick<ReplyPayload, "channelData">,
+): AskUserQuestionOptionIndices | undefined {
+  const askUser = payload.channelData?.askUser;
+  if (!askUser || typeof askUser !== "object" || Array.isArray(askUser)) {
+    return undefined;
+  }
+  // SAFETY: channelData.askUser is an internal record after the object and array checks above.
+  const { questionId, optionValues } = askUser as {
+    questionId?: unknown;
+    optionValues?: unknown;
+  };
+  if (
+    typeof questionId !== "string" ||
+    !questionId ||
+    !Array.isArray(optionValues) ||
+    optionValues.length < 2 ||
+    optionValues.length > 4
+  ) {
+    return undefined;
+  }
+
+  const optionIndices = new Map<string, number>();
+  for (const [optionIndex, optionValue] of optionValues.entries()) {
+    if (typeof optionValue !== "string") {
+      return undefined;
+    }
+    const normalizedOptionValue = optionValue.trim().toLowerCase();
+    if (!normalizedOptionValue || optionIndices.has(normalizedOptionValue)) {
+      return undefined;
+    }
+    optionIndices.set(normalizedOptionValue, optionIndex);
+  }
+  return new Map([[questionId, optionIndices]]);
+}
+
+export function resolveAskUserQuestionOptionIndex(params: {
+  questionOptionIndices?: AskUserQuestionOptionIndices;
+  questionId: string;
+  optionValue: string;
+}): number | undefined {
+  return params.questionOptionIndices
+    ?.get(params.questionId)
+    ?.get(params.optionValue.trim().toLowerCase());
+}
+export type { ReplyMediaFailure, ReplyPayloadTtsSupplement } from "../auto-reply/reply-payload.js";
+export {
+  appendReplyMediaFailures,
+  buildTtsSupplementMediaPayload,
+  copyReplyPayloadMetadata,
+  FAST_MODE_AUTO_PROGRESS_KIND,
+  getReplyPayloadTtsSupplement,
+  isFastModeAutoProgressPayload,
+  isHostNoticePayload,
+  isReplyPayloadNonTerminalToolErrorWarning,
+  isReplyPayloadTerminalContent,
+  isReplyPayloadTtsSupplement,
+  markReplyPayloadAsTtsSupplement,
+  stripReplyPayloadResponsePrefix,
+} from "../auto-reply/reply-payload.js";
 
 export type OutboundReplyPayload = {
   text?: string;
+  fallbackText?: {
+    text: string;
+    replacesPayloadIndex?: number;
+  };
   mediaUrls?: string[];
   mediaUrl?: string;
+  presentation?: InternalReplyPayload["presentation"];
+  /**
+   * @deprecated Use presentation. Runtime support remains for legacy producers.
+   */
+  interactive?: InternalReplyPayload["interactive"];
+  channelData?: InternalReplyPayload["channelData"];
+  sensitiveMedia?: boolean;
   replyToId?: string;
+  location?: InternalReplyPayload["location"];
+  videoAsNote?: boolean;
 };
 
-export type SendableOutboundReplyParts = {
-  text: string;
-  trimmedText: string;
-  mediaUrls: string[];
-  mediaCount: number;
-  hasText: boolean;
-  hasMedia: boolean;
-  hasContent: boolean;
+export type ReasoningReplyPayload = {
+  text?: string;
+  isReasoning?: boolean;
+  isCommentary?: boolean;
+};
+
+export type { SendableOutboundReplyParts } from "../infra/outbound/reply-payload-parts.js";
+export {
+  countOutboundMedia,
+  hasOutboundMedia,
+  hasOutboundText,
+  resolveOutboundMediaUrls,
+  resolveSendableOutboundReplyParts,
 };
 
 type SendPayloadContext = Parameters<NonNullable<ChannelOutboundAdapter["sendPayload"]>>[0];
@@ -29,27 +132,38 @@ type SendPayloadAdapter = Pick<
   "sendMedia" | "sendText" | "chunker" | "textChunkLimit"
 >;
 
-/** Extract the supported outbound reply fields from loose tool or agent payload objects. */
+const REASONING_PREFIX_RE = /^(?:reasoning:|thinking\.{0,3}(?=\s*(?:>\s*)?_))/u;
+
+function trimLeadingMarkdownQuoteMarkers(text: string): string {
+  let candidate = text.trimStart();
+  while (candidate.startsWith(">")) {
+    candidate = candidate.replace(/^(?:>[ \t]?)+/, "").trimStart();
+  }
+  return candidate;
+}
+
+export function isReasoningReplyPayload(payload: ReasoningReplyPayload): boolean {
+  if (payload.isReasoning === true) {
+    return true;
+  }
+  const text = payload.text;
+  if (typeof text !== "string") {
+    return false;
+  }
+  const normalized = normalizeLowercaseStringOrEmpty(text.trimStart());
+  if (REASONING_PREFIX_RE.test(normalized)) {
+    return true;
+  }
+  const unquoted = normalizeLowercaseStringOrEmpty(trimLeadingMarkdownQuoteMarkers(text));
+  return REASONING_PREFIX_RE.test(unquoted);
+}
+
 export function normalizeOutboundReplyPayload(
   payload: Record<string, unknown>,
 ): OutboundReplyPayload {
-  const text = readStringValue(payload.text);
-  const mediaUrls = Array.isArray(payload.mediaUrls)
-    ? payload.mediaUrls.filter(
-        (entry): entry is string => typeof entry === "string" && entry.length > 0,
-      )
-    : undefined;
-  const mediaUrl = readStringValue(payload.mediaUrl);
-  const replyToId = readStringValue(payload.replyToId);
-  return {
-    text,
-    mediaUrls,
-    mediaUrl,
-    replyToId,
-  };
+  return normalizeCoreOutboundReplyPayload(payload);
 }
 
-/** Wrap a deliverer so callers can hand it arbitrary payloads while channels receive normalized data. */
 export function createNormalizedOutboundDeliverer(
   handler: (payload: OutboundReplyPayload) => Promise<void>,
 ): (payload: unknown) => Promise<void> {
@@ -62,74 +176,27 @@ export function createNormalizedOutboundDeliverer(
   };
 }
 
-/** Prefer multi-attachment payloads, then fall back to the legacy single-media field. */
-export function resolveOutboundMediaUrls(payload: {
-  mediaUrls?: string[];
-  mediaUrl?: string;
-}): string[] {
-  if (payload.mediaUrls?.length) {
-    return payload.mediaUrls;
-  }
-  if (payload.mediaUrl) {
-    return [payload.mediaUrl];
-  }
-  return [];
-}
-
-/** Resolve media URLs from a channel sendPayload context after legacy fallback normalization. */
 export function resolvePayloadMediaUrls(payload: SendPayloadContext["payload"]): string[] {
   return resolveOutboundMediaUrls(payload);
 }
 
-/** Count outbound media items after legacy single-media fallback normalization. */
-export function countOutboundMedia(payload: { mediaUrls?: string[]; mediaUrl?: string }): number {
-  return resolveOutboundMediaUrls(payload).length;
-}
-
-/** Check whether an outbound payload includes any media after normalization. */
-export function hasOutboundMedia(payload: { mediaUrls?: string[]; mediaUrl?: string }): boolean {
-  return countOutboundMedia(payload) > 0;
-}
-
-/** Check whether an outbound payload includes text, optionally trimming whitespace first. */
-export function hasOutboundText(payload: { text?: string }, options?: { trim?: boolean }): boolean {
-  const text = options?.trim ? payload.text?.trim() : payload.text;
-  return Boolean(text);
-}
-
-/** Check whether an outbound payload includes any sendable text or media. */
 export function hasOutboundReplyContent(
-  payload: { text?: string; mediaUrls?: string[]; mediaUrl?: string },
+  payload: {
+    text?: string;
+    mediaUrls?: string[];
+    mediaUrl?: string;
+    presentation?: unknown;
+    interactive?: unknown;
+    channelData?: unknown;
+  },
   options?: { trimText?: boolean },
 ): boolean {
-  return hasOutboundText(payload, { trim: options?.trimText }) || hasOutboundMedia(payload);
+  return (
+    hasReplyPayloadContent(payload, { trimText: options?.trimText }) ||
+    hasReplyPayloadSpeechContent(payload)
+  );
 }
 
-/** Normalize reply payload text/media into a trimmed, sendable shape for delivery paths. */
-export function resolveSendableOutboundReplyParts(
-  payload: { text?: string; mediaUrls?: string[]; mediaUrl?: string },
-  options?: { text?: string },
-): SendableOutboundReplyParts {
-  const text = options?.text ?? payload.text ?? "";
-  const trimmedText = text.trim();
-  const mediaUrls = resolveOutboundMediaUrls(payload)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-  const mediaCount = mediaUrls.length;
-  const hasText = Boolean(trimmedText);
-  const hasMedia = mediaCount > 0;
-  return {
-    text,
-    trimmedText,
-    mediaUrls,
-    mediaCount,
-    hasText,
-    hasMedia,
-    hasContent: hasText || hasMedia,
-  };
-}
-
-/** Preserve caller-provided chunking, but fall back to the full text when chunkers return nothing. */
 export function resolveTextChunksWithFallback(text: string, chunks: readonly string[]): string[] {
   if (chunks.length > 0) {
     return [...chunks];
@@ -140,7 +207,6 @@ export function resolveTextChunksWithFallback(text: string, chunks: readonly str
   return [text];
 }
 
-/** Send media-first payloads intact, or chunk text-only payloads through the caller's transport hooks. */
 export async function sendPayloadWithChunkedTextAndMedia<
   TContext extends { payload: object },
   TResult,
@@ -151,6 +217,7 @@ export async function sendPayloadWithChunkedTextAndMedia<
   sendText: (ctx: TContext & { text: string }) => Promise<TResult>;
   sendMedia: (ctx: TContext & { text: string; mediaUrl: string }) => Promise<TResult>;
   emptyResult: TResult;
+  onResult?: (result: TResult) => Promise<void> | void;
 }): Promise<TResult> {
   const payload = params.ctx.payload as { text?: string; mediaUrls?: string[]; mediaUrl?: string };
   const text = payload.text ?? "";
@@ -159,27 +226,24 @@ export async function sendPayloadWithChunkedTextAndMedia<
     return params.emptyResult;
   }
   if (urls.length > 0) {
-    let lastResult = await params.sendMedia({
-      ...params.ctx,
-      text,
-      mediaUrl: urls[0],
-    });
-    for (let i = 1; i < urls.length; i++) {
+    let lastResult = params.emptyResult;
+    for (const [index, mediaUrl] of urls.entries()) {
       lastResult = await params.sendMedia({
         ...params.ctx,
-        text: "",
-        mediaUrl: urls[i],
+        text: index === 0 ? text : "",
+        mediaUrl,
       });
+      await params.onResult?.(lastResult);
     }
     return lastResult;
   }
   const limit = params.textChunkLimit;
-  const chunks = limit && params.chunker ? params.chunker(text, limit) : [text];
-  let lastResult: TResult;
-  for (const chunk of chunks) {
-    lastResult = await params.sendText({ ...params.ctx, text: chunk });
-  }
-  return lastResult!;
+  const chunkedText = limit && params.chunker ? params.chunker(text, limit) : [text];
+  return (await sendPayloadTextChunkSequence({
+    chunks: resolveTextChunksWithFallback(text, chunkedText),
+    send: ({ text: chunk }) => params.sendText({ ...params.ctx, text: chunk }),
+    onResult: (result) => params.onResult?.(result),
+  }))!;
 }
 
 export async function sendPayloadMediaSequence<TResult>(params: {
@@ -191,19 +255,41 @@ export async function sendPayloadMediaSequence<TResult>(params: {
     index: number;
     isFirst: boolean;
   }) => Promise<TResult>;
+  onResult?: (result: TResult) => Promise<void> | void;
 }): Promise<TResult | undefined> {
   let lastResult: TResult | undefined;
+  let hasSent = false;
   for (let i = 0; i < params.mediaUrls.length; i += 1) {
     const mediaUrl = params.mediaUrls[i];
     if (!mediaUrl) {
       continue;
     }
+    const isFirst = !hasSent;
     lastResult = await params.send({
-      text: i === 0 ? params.text : "",
+      text: isFirst ? params.text : "",
       mediaUrl,
       index: i,
-      isFirst: i === 0,
+      isFirst,
     });
+    hasSent = true;
+    await params.onResult?.(lastResult);
+  }
+  return lastResult;
+}
+
+export async function sendPayloadTextChunkSequence<TResult>(params: {
+  chunks: readonly string[];
+  send: (input: { text: string; index: number; isFirst: boolean }) => Promise<TResult>;
+  onResult?: (result: TResult) => Promise<void> | void;
+}): Promise<TResult | undefined> {
+  let lastResult: TResult | undefined;
+  for (let index = 0; index < params.chunks.length; index += 1) {
+    lastResult = await params.send({
+      text: params.chunks[index]!,
+      index,
+      isFirst: index === 0,
+    });
+    await params.onResult?.(lastResult);
   }
   return lastResult;
 }
@@ -217,13 +303,25 @@ export async function sendPayloadMediaSequenceOrFallback<TResult>(params: {
     index: number;
     isFirst: boolean;
   }) => Promise<TResult>;
+  onResult?: (result: TResult) => Promise<void> | void;
   fallbackResult: TResult;
   sendNoMedia?: () => Promise<TResult>;
 }): Promise<TResult> {
-  if (params.mediaUrls.length === 0) {
-    return params.sendNoMedia ? await params.sendNoMedia() : params.fallbackResult;
+  let hasSent = false;
+  let lastResult = params.fallbackResult;
+  await sendPayloadMediaSequence({
+    ...params,
+    send: async (input) => {
+      const result = await params.send(input);
+      hasSent = true;
+      lastResult = result;
+      return result;
+    },
+  });
+  if (hasSent) {
+    return lastResult;
   }
-  return (await sendPayloadMediaSequence(params)) ?? params.fallbackResult;
+  return params.sendNoMedia ? await params.sendNoMedia() : params.fallbackResult;
 }
 
 export async function sendPayloadMediaSequenceAndFinalize<TMediaResult, TResult>(params: {
@@ -235,6 +333,7 @@ export async function sendPayloadMediaSequenceAndFinalize<TMediaResult, TResult>
     index: number;
     isFirst: boolean;
   }) => Promise<TMediaResult>;
+  onResult?: (result: TMediaResult) => Promise<void> | void;
   finalize: () => Promise<TResult>;
 }): Promise<TResult> {
   if (params.mediaUrls.length > 0) {
@@ -253,59 +352,72 @@ export async function sendTextMediaPayload(params: {
   if (!text && urls.length === 0) {
     return { channel: params.channel, messageId: "" };
   }
+  const nextReplyToId = createReplyToFanout(params.ctx);
+  const sendAndReport = async (
+    send: (
+      onDeliveryResult: NonNullable<SendPayloadContext["onDeliveryResult"]>,
+    ) => Promise<SendPayloadResult>,
+  ) => {
+    let childReported = false;
+    const result = await send(async (deliveryResult) => {
+      childReported = true;
+      await params.ctx.onDeliveryResult?.(deliveryResult);
+    });
+    if (!childReported) {
+      await params.ctx.onDeliveryResult?.(result);
+    }
+    return result;
+  };
   if (urls.length > 0) {
-    const lastResult = await sendPayloadMediaSequence({
+    const audioAsVoice = params.ctx.payload.audioAsVoice ?? params.ctx.audioAsVoice;
+    return (await sendPayloadMediaSequence({
       text,
       mediaUrls: urls,
-      send: async ({ text, mediaUrl }) =>
-        await params.adapter.sendMedia!({
-          ...params.ctx,
-          text,
-          mediaUrl,
-        }),
-    });
-    return lastResult ?? { channel: params.channel, messageId: "" };
+      send: ({ text: textLocal, mediaUrl }) =>
+        sendAndReport((onDeliveryResult) =>
+          params.adapter.sendMedia!({
+            ...params.ctx,
+            text: textLocal,
+            mediaUrl,
+            ...(audioAsVoice === undefined ? {} : { audioAsVoice }),
+            replyToId: nextReplyToId(),
+            onDeliveryResult,
+          }),
+        ),
+    }))!;
   }
   const limit = params.adapter.textChunkLimit;
-  const chunks = limit && params.adapter.chunker ? params.adapter.chunker(text, limit) : [text];
-  let lastResult: Awaited<ReturnType<NonNullable<typeof params.adapter.sendText>>>;
-  for (const chunk of chunks) {
-    lastResult = await params.adapter.sendText!({ ...params.ctx, text: chunk });
-  }
-  return lastResult!;
+  const chunkedText =
+    limit && params.adapter.chunker
+      ? params.adapter.chunker(text, limit, { formatting: params.ctx.formatting })
+      : [text];
+  return (await sendPayloadTextChunkSequence({
+    chunks: resolveTextChunksWithFallback(text, chunkedText),
+    send: ({ text: chunk }) =>
+      sendAndReport((onDeliveryResult) =>
+        params.adapter.sendText!({
+          ...params.ctx,
+          text: chunk,
+          replyToId: nextReplyToId(),
+          onDeliveryResult,
+        }),
+      ),
+  }))!;
 }
 
-/** Detect numeric-looking target ids for channels that distinguish ids from handles. */
 export function isNumericTargetId(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return false;
-  }
-  return /^\d{3,}$/.test(trimmed);
+  return /^\d{3,}$/.test(raw.trim());
 }
 
-/** Append attachment links to plain text when the channel cannot send media inline. */
 export function formatTextWithAttachmentLinks(
   text: string | undefined,
   mediaUrls: string[],
 ): string {
   const trimmedText = text?.trim() ?? "";
-  if (!trimmedText && mediaUrls.length === 0) {
-    return "";
-  }
-  const mediaBlock = mediaUrls.length
-    ? mediaUrls.map((url) => `Attachment: ${url}`).join("\n")
-    : "";
-  if (!trimmedText) {
-    return mediaBlock;
-  }
-  if (!mediaBlock) {
-    return trimmedText;
-  }
-  return `${trimmedText}\n\n${mediaBlock}`;
+  const mediaBlock = mediaUrls.map((url) => `Attachment: ${url}`).join("\n");
+  return [trimmedText, mediaBlock].filter(Boolean).join("\n\n");
 }
 
-/** Send a caption with only the first media item, mirroring caption-limited channel transports. */
 export async function sendMediaWithLeadingCaption(params: {
   mediaUrls: string[];
   caption: string;
@@ -373,7 +485,10 @@ export async function deliverTextOrMediaReply(params: {
   if (!params.text) {
     return "empty";
   }
-  const chunks = params.chunkText ? params.chunkText(params.text) : [params.text];
+  const chunks = resolveTextChunksWithFallback(
+    params.text.trim() ? params.text : "",
+    params.chunkText ? params.chunkText(params.text) : [params.text],
+  );
   let sentText = false;
   for (const chunk of chunks) {
     if (!chunk) {

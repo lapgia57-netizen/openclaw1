@@ -1,43 +1,45 @@
 import type { messagingApi } from "@line/bot-sdk";
+import {
+  createChannelPartialDeliveryError,
+  isChannelPartialDeliveryError,
+} from "openclaw/plugin-sdk/channel-inbound";
+import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import type { OutboundMediaLoadOptions } from "openclaw/plugin-sdk/outbound-media";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
-import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
-import type { FlexContainer } from "./flex-templates.js";
-import type { ProcessedLineMessage } from "./markdown-to-line.js";
-import type { SendLineReplyChunksParams } from "./reply-chunks.js";
-import type { LineChannelData, LineTemplateMessagePayload } from "./types.js";
+import { chunkText, type ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
+import { sanitizeAssistantVisibleText } from "openclaw/plugin-sdk/text-chunking";
+import type { FlexContainer } from "./flex-templates/types.js";
+import { chunkLineText, processLineMessage } from "./markdown-to-line.js";
+import { buildLineMediaMessage } from "./outbound-media.js";
+import { deliverLinePushBatches, getLineRecoveryText } from "./push-recovery.js";
+import { buildLineQuickReplyFallbackMessages } from "./quick-reply-fallback.js";
+import { applyLineQuoteToken, resolveLineQuoteToken } from "./quote-tokens.js";
+import { createLineQuickReply } from "./rich-messages.js";
+import { explainLineRefusal, lineReplyFailureAction } from "./send-retry.js";
+import { pushMessagesLine, replyMessageLine } from "./send.js";
+import {
+  buildTemplateMessageFromPayload,
+  createFlexMessage,
+  createLocationMessage,
+} from "./template-messages.js";
+import { boundLineTextMessages, resolveLineTextLimit } from "./text-limit.js";
+import type { LineChannelData, LineQuickReplyItem } from "./types.js";
 
-export type LineAutoReplyDeps = {
-  buildTemplateMessageFromPayload: (
-    payload: LineTemplateMessagePayload,
-  ) => messagingApi.TemplateMessage | null;
-  processLineMessage: (text: string) => ProcessedLineMessage;
-  chunkMarkdownText: (text: string, limit: number) => string[];
-  sendLineReplyChunks: (params: SendLineReplyChunksParams) => Promise<{ replyTokenUsed: boolean }>;
-  createQuickReplyItems: (labels: string[]) => messagingApi.QuickReply;
-  pushMessagesLine: (
-    to: string,
-    messages: messagingApi.Message[],
-    opts?: { accountId?: string },
-  ) => Promise<unknown>;
-  createFlexMessage: (altText: string, contents: FlexContainer) => messagingApi.FlexMessage;
-  createImageMessage: (
-    originalContentUrl: string,
-    previewImageUrl?: string,
-  ) => messagingApi.ImageMessage;
-  createLocationMessage: (location: {
-    title: string;
-    address: string;
-    latitude: number;
-    longitude: number;
-  }) => messagingApi.LocationMessage;
-} & Pick<
-  SendLineReplyChunksParams,
-  | "replyMessageLine"
-  | "pushMessageLine"
-  | "pushTextMessageWithQuickReplies"
-  | "createTextMessageWithQuickReplies"
-  | "onReplyError"
->;
+type LineAutoReplyDeliveryResult =
+  | { status: "delivered"; replyTokenUsed: boolean; visibleReplySent: boolean }
+  | { status: "partial"; replyTokenUsed: boolean; visibleReplySent: true; error: Error };
+
+function toLineDeliveryError(error: unknown): Error {
+  return error instanceof Error ? error : new Error("LINE message send failed", { cause: error });
+}
+
+function markLineVisibleDeliveryError(error: unknown): Error {
+  const deliveryError = toLineDeliveryError(error);
+  Object.assign(deliveryError, { sentBeforeError: true, visibleReplySent: true });
+  return deliveryError;
+}
 
 export async function deliverLineAutoReply(params: {
   payload: ReplyPayload;
@@ -46,131 +48,179 @@ export async function deliverLineAutoReply(params: {
   replyToken?: string | null;
   replyTokenUsed: boolean;
   accountId?: string;
-  textLimit: number;
-  deps: LineAutoReplyDeps;
-}): Promise<{ replyTokenUsed: boolean }> {
-  const { payload, lineData, replyToken, accountId, to, textLimit, deps } = params;
+  cfg: OpenClawConfig;
+  mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
+  onReplyError?: (err: unknown) => void;
+}): Promise<LineAutoReplyDeliveryResult> {
+  const { payload, lineData, replyToken, accountId, to } = params;
+  const textLimit = resolveLineTextLimit(params);
   let replyTokenUsed = params.replyTokenUsed;
-
-  const pushLineMessages = async (messages: messagingApi.Message[]): Promise<void> => {
-    if (messages.length === 0) {
-      return;
-    }
-    for (let i = 0; i < messages.length; i += 5) {
-      await deps.pushMessagesLine(to, messages.slice(i, i + 5), {
-        accountId,
-      });
-    }
-  };
-
-  const sendLineMessages = async (
-    messages: messagingApi.Message[],
-    allowReplyToken: boolean,
-  ): Promise<void> => {
-    if (messages.length === 0) {
-      return;
-    }
-
-    let remaining = messages;
-    if (allowReplyToken && replyToken && !replyTokenUsed) {
-      const replyBatch = remaining.slice(0, 5);
-      try {
-        await deps.replyMessageLine(replyToken, replyBatch, {
-          accountId,
-        });
-      } catch (err) {
-        deps.onReplyError?.(err);
-        await pushLineMessages(replyBatch);
-      }
-      replyTokenUsed = true;
-      remaining = remaining.slice(replyBatch.length);
-    }
-
-    if (remaining.length > 0) {
-      await pushLineMessages(remaining);
-    }
-  };
+  let visibleReplySent = false;
 
   const richMessages: messagingApi.Message[] = [];
-  const hasQuickReplies = Boolean(lineData.quickReplies?.length);
+  const quickReplyItems: LineQuickReplyItem[] = lineData.quickReplyItems?.length
+    ? lineData.quickReplyItems
+    : (lineData.quickReplies ?? []).map((label) => ({
+        label,
+        action: { type: "command", command: label },
+      }));
+  const quickReply = quickReplyItems.length ? createLineQuickReply(quickReplyItems) : undefined;
 
   if (lineData.flexMessage) {
     richMessages.push(
-      deps.createFlexMessage(
-        lineData.flexMessage.altText.slice(0, 400),
+      createFlexMessage(
+        lineData.flexMessage.altText,
         lineData.flexMessage.contents as FlexContainer,
       ),
     );
   }
 
   if (lineData.templateMessage) {
-    const templateMsg = deps.buildTemplateMessageFromPayload(lineData.templateMessage);
+    const templateMsg = buildTemplateMessageFromPayload(lineData.templateMessage);
     if (templateMsg) {
       richMessages.push(templateMsg);
     }
   }
 
-  if (lineData.location) {
-    richMessages.push(deps.createLocationMessage(lineData.location));
+  const location = lineData.location ? createLocationMessage(lineData.location) : undefined;
+  if (location) {
+    richMessages.push(location);
   }
 
-  const processed = payload.text
-    ? deps.processLineMessage(payload.text)
-    : { text: "", flexMessages: [] };
+  const visibleText = payload.text ? sanitizeAssistantVisibleText(payload.text) : "";
+  const processed = visibleText ? processLineMessage(visibleText) : [];
 
-  for (const flexMsg of processed.flexMessages) {
-    richMessages.push(deps.createFlexMessage(flexMsg.altText.slice(0, 400), flexMsg.contents));
-  }
-
-  const chunks = processed.text ? deps.chunkMarkdownText(processed.text, textLimit) : [];
+  const markdownMessages = processed.flatMap<messagingApi.FlexMessage | messagingApi.TextMessage>(
+    (segment) =>
+      segment.type === "flex"
+        ? [createFlexMessage(segment.message.altText, segment.message.contents)]
+        : chunkLineText(segment, textLimit, chunkText).map(({ text }) => ({
+            type: "text" as const,
+            text,
+          })),
+  );
 
   const mediaUrls = resolveSendableOutboundReplyParts(payload).mediaUrls;
-  const mediaMessages = mediaUrls
-    .map((url) => url?.trim())
-    .filter((url): url is string => Boolean(url))
-    .map((url) => deps.createImageMessage(url));
-
-  if (chunks.length > 0) {
-    const hasRichOrMedia = richMessages.length > 0 || mediaMessages.length > 0;
-    if (hasQuickReplies && hasRichOrMedia) {
-      try {
-        await sendLineMessages([...richMessages, ...mediaMessages], false);
-      } catch (err) {
-        deps.onReplyError?.(err);
-      }
+  const mediaOpts: Parameters<typeof buildLineMediaMessage>[1] = {
+    cfg: params.cfg,
+    accountId,
+    mediaAccess: params.mediaAccess,
+    mediaKind: lineData.mediaKind,
+    previewImageUrl: lineData.previewImageUrl,
+    durationMs: lineData.durationMs,
+    trackingId: lineData.trackingId,
+  };
+  const mediaMessages: messagingApi.Message[] = [];
+  let deliveryError: unknown;
+  for (const url of mediaUrls) {
+    try {
+      mediaMessages.push(await buildLineMediaMessage(url, mediaOpts, to));
+    } catch (err) {
+      deliveryError ??= err;
     }
-    const { replyTokenUsed: nextReplyTokenUsed } = await deps.sendLineReplyChunks({
-      to,
-      chunks,
-      quickReplies: lineData.quickReplies,
-      replyToken,
-      replyTokenUsed,
-      accountId,
-      replyMessageLine: deps.replyMessageLine,
-      pushMessageLine: deps.pushMessageLine,
-      pushTextMessageWithQuickReplies: deps.pushTextMessageWithQuickReplies,
-      createTextMessageWithQuickReplies: deps.createTextMessageWithQuickReplies,
-    });
-    replyTokenUsed = nextReplyTokenUsed;
-    if (!hasQuickReplies || !hasRichOrMedia) {
-      await sendLineMessages(richMessages, false);
-      if (mediaMessages.length > 0) {
-        await sendLineMessages(mediaMessages, false);
-      }
-    }
-  } else {
-    const combined = [...richMessages, ...mediaMessages];
-    if (hasQuickReplies && combined.length > 0) {
-      const quickReply = deps.createQuickReplyItems(lineData.quickReplies!);
-      const targetIndex =
-        replyToken && !replyTokenUsed ? Math.min(4, combined.length - 1) : combined.length - 1;
-      const target = combined[targetIndex] as messagingApi.Message & {
-        quickReply?: messagingApi.QuickReply;
-      };
-      combined[targetIndex] = { ...target, quickReply };
-    }
-    await sendLineMessages(combined, true);
   }
 
-  return { replyTokenUsed };
+  const inlineMarkdown = quickReply && !markdownMessages.some((message) => message.type === "text");
+  const textMessages: messagingApi.Message[] = inlineMarkdown ? [] : markdownMessages;
+  const richMediaMessages = [
+    ...richMessages,
+    ...(inlineMarkdown ? markdownMessages : []),
+    ...mediaMessages,
+  ];
+  if (quickReply && textMessages.length === 0 && richMediaMessages.length === 0) {
+    textMessages.push(...buildLineQuickReplyFallbackMessages(quickReply, textLimit));
+  }
+  if (quickReply) {
+    const targetMessages = textMessages.length > 0 ? textMessages : richMediaMessages;
+    const lastIndex = targetMessages.length - 1;
+    const target = expectDefined(targetMessages[lastIndex], "last LINE auto-reply message");
+    target.quickReply = quickReply;
+  }
+
+  const ordered = quickReply
+    ? [...richMediaMessages, ...textMessages]
+    : [...textMessages, ...richMediaMessages];
+  const replyQuoteToken = resolveLineQuoteToken({
+    cfg: params.cfg,
+    accountId,
+    chatId: to,
+    messageId: payload.replyToId,
+  });
+  let pending = applyLineQuoteToken(ordered, replyQuoteToken, {
+    chatId: to,
+    media: mediaMessages,
+    location,
+  });
+  const options = { cfg: params.cfg, accountId };
+  try {
+    if (pending.length > 0 && replyToken && !replyTokenUsed) {
+      pending = boundLineTextMessages(pending, textLimit);
+      const replyBatch = pending.slice(0, 5);
+      pending = pending.slice(replyBatch.length);
+      replyTokenUsed = true;
+      try {
+        await replyMessageLine(replyToken, replyBatch, options);
+        visibleReplySent = true;
+      } catch (error) {
+        const action = lineReplyFailureAction(error);
+        if (action === "stop") {
+          throw error;
+        }
+        if (action === "push") {
+          params.onReplyError?.(error);
+          pending = [...replyBatch, ...pending];
+        } else {
+          deliveryError ??= toLineDeliveryError(error);
+          pending = getLineRecoveryText(pending, textLimit);
+        }
+      }
+    }
+    if (pending.length > 0) {
+      const pushed = await deliverLinePushBatches({
+        messages: pending,
+        textLimit,
+        push: (batch) => pushMessagesLine(to, batch, options),
+      });
+      visibleReplySent = true;
+      if (deliveryError !== undefined) {
+        const receipt =
+          pushed.receipt ?? createMessageReceiptFromOutboundResults({ results: [pushed] });
+        deliveryError = createChannelPartialDeliveryError(deliveryError, {
+          messageIds: receipt.platformMessageIds,
+          receipt,
+          visibleReplySent: true,
+        });
+      }
+    }
+  } catch (error) {
+    if (isChannelPartialDeliveryError(error)) {
+      visibleReplySent = true;
+      if (deliveryError !== undefined) {
+        deliveryError = createChannelPartialDeliveryError(deliveryError, error.deliveryResult);
+      }
+    }
+    deliveryError ??= toLineDeliveryError(error);
+  }
+
+  if (deliveryError !== undefined) {
+    if (!visibleReplySent) {
+      const named = toLineDeliveryError(deliveryError);
+      const refusal = await explainLineRefusal({
+        error: named,
+        cfg: params.cfg,
+        accountId,
+      });
+      throw refusal.reason !== named.message
+        ? new Error(refusal.reason, { cause: deliveryError })
+        : named;
+    }
+    return {
+      status: "partial",
+      replyTokenUsed,
+      visibleReplySent: true,
+      error: markLineVisibleDeliveryError(deliveryError),
+    };
+  }
+
+  return { status: "delivered", replyTokenUsed, visibleReplySent };
 }

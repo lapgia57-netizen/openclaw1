@@ -1,43 +1,50 @@
-import type { AgentTool, AgentToolResult } from "@mariozechner/pi-agent-core";
-import type { TSchema } from "@sinclair/typebox";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import type { TSchema } from "typebox";
+import type { AgentTool, AgentToolResult } from "../../../packages/agent-core/src/types.js";
+import type {
+  GatewayClientMode,
+  GatewayClientName,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
+import type { ChannelsStatusResult } from "../../../packages/gateway-protocol/src/schema/channels.js";
+import type { ReplyDeliveryContext, ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
-import type { MarkdownTableMode } from "../../config/types.base.js";
+import type { MarkdownTableMode, ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { GatewayClientMode, GatewayClientName } from "../../gateway/protocol/client-info.js";
+import type {
+  ConversationRef,
+  SessionBindingInspection,
+} from "../../infra/outbound/session-binding.types.js";
+import type { MessagePresentation } from "../../interactive/payload.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
-import type { PollInput } from "../../polls.js";
 import type { ChatType } from "../chat-type.js";
+import type { InboundEventKind } from "../inbound-event/kind.js";
+import type { IdentifierAuthentication } from "../message-access/identifier-authentication.js";
+import type {
+  ChannelMessageSendPollContext,
+  MessageReceipt,
+  MessageReceiptSourceResult,
+  OutboundReplyFacts,
+} from "../message/types.js";
+import type { ChannelProgressDraftCompositorSnapshot } from "../progress-draft-compositor.types.js";
 import type { ChannelId } from "./channel-id.types.js";
-import type { ChannelMessageActionName as ChannelMessageActionNameFromList } from "./message-action-names.js";
+import type { ConversationReadInvocationOrigin } from "./conversation-read-origin.js";
+import type { ChannelMessageActionName } from "./message-action-names.js";
 import type { ChannelMessageCapability } from "./message-capabilities.js";
 
 export type { ChannelId } from "./channel-id.types.js";
-
-export type ChannelExposure = {
-  configured?: boolean;
-  setup?: boolean;
-  docs?: boolean;
-};
+export type { ChannelMeta } from "./channel-meta.types.js";
+export type { ChannelLegacyStateMigrationPlan } from "./legacy-state-migration.types.js";
+export type { ChannelSetupInput } from "./setup-input.js";
 
 export type ChannelOutboundTargetMode = "explicit" | "implicit" | "heartbeat";
 
-/** Agent tool registered by a channel plugin. */
-export type ChannelAgentTool = AgentTool<TSchema, unknown> & {
-  ownerOnly?: boolean;
-};
+export type ChannelAgentTool = AgentTool;
 
-/** Lazy agent-tool factory used when tool availability depends on config. */
 export type ChannelAgentToolFactory = (params: { cfg?: OpenClawConfig }) => ChannelAgentTool[];
 
-/**
- * Discovery-time inputs passed to channel action adapters when the core is
- * asking what an agent should be allowed to see. This is intentionally
- * smaller than execution context: it carries routing/account scope, but no
- * tool params or runtime handles.
- */
 export type ChannelMessageActionDiscoveryContext = {
   cfg: OpenClawConfig;
+  chatType?: ChatType | null;
   currentChannelId?: string | null;
   currentChannelProvider?: string | null;
   currentThreadTs?: string | null;
@@ -50,15 +57,9 @@ export type ChannelMessageActionDiscoveryContext = {
   senderIsOwner?: boolean;
 };
 
-/**
- * Plugin-owned schema fragments for the shared `message` tool.
- * `current-channel` means expose the fields only when that provider is the
- * active runtime channel. `all-configured` keeps the fields visible even while
- * another configured channel is active, which is useful for cross-channel
- * sends from cron or isolated agents.
- */
 export type ChannelMessageToolSchemaContribution = {
   properties: Record<string, TSchema>;
+  actions?: readonly ChannelMessageActionName[] | null;
   visibility?: "current-channel" | "all-configured";
 };
 
@@ -66,56 +67,16 @@ export type ChannelMessageToolDiscovery = {
   actions?: readonly ChannelMessageActionName[] | null;
   capabilities?: readonly ChannelMessageCapability[] | null;
   schema?: ChannelMessageToolSchemaContribution | ChannelMessageToolSchemaContribution[] | null;
+  mediaSourceParams?:
+    | readonly string[]
+    | Partial<Record<ChannelMessageActionName, readonly string[]>>
+    | null;
 };
 
-/** Shared setup input bag used by CLI, onboarding, and setup adapters. */
-export type ChannelSetupInput = {
-  name?: string;
-  token?: string;
-  privateKey?: string;
-  tokenFile?: string;
-  botToken?: string;
-  appToken?: string;
-  signalNumber?: string;
-  cliPath?: string;
-  dbPath?: string;
-  service?: "imessage" | "sms" | "auto";
-  region?: string;
-  authDir?: string;
-  httpUrl?: string;
-  httpHost?: string;
-  httpPort?: string;
-  webhookPath?: string;
-  webhookUrl?: string;
-  audienceType?: string;
-  audience?: string;
-  useEnv?: boolean;
-  homeserver?: string;
-  dangerouslyAllowPrivateNetwork?: boolean;
-  /** Compatibility alias for legacy setup callers; prefer dangerouslyAllowPrivateNetwork. */
-  allowPrivateNetwork?: boolean;
-  proxy?: string;
-  userId?: string;
-  accessToken?: string;
-  password?: string;
-  deviceName?: string;
-  avatarUrl?: string;
-  initialSyncLimit?: number;
-  ship?: string;
-  url?: string;
-  relayUrls?: string;
-  code?: string;
-  groupChannels?: string[];
-  dmAllowlist?: string[];
-  autoDiscoverChannels?: boolean;
-};
-
-export type ChannelStatusIssue = {
+export type ChannelStatusIssue = SchemaContract<
+  Omit<NonNullable<ChannelsStatusResult["statusIssues"]>[number], "channel">
+> & {
   channel: ChannelId;
-  accountId: string;
-  kind: "intent" | "permissions" | "config" | "auth" | "runtime";
-  message: string;
-  fix?: string;
 };
 
 export type ChannelAccountState =
@@ -131,50 +92,14 @@ export type ChannelHeartbeatDeps = {
   hasActiveWebListener?: (accountId?: string) => boolean;
 };
 
-export type ChannelLegacyStateMigrationPlan = {
-  kind: "copy" | "move";
-  label: string;
-  sourcePath: string;
-  targetPath: string;
-};
-
-/** User-facing metadata used in docs, pickers, and setup surfaces. */
-export type ChannelMeta = {
-  id: ChannelId;
-  label: string;
-  selectionLabel: string;
-  docsPath: string;
-  docsLabel?: string;
-  blurb: string;
-  order?: number;
-  aliases?: readonly string[];
-  selectionDocsPrefix?: string;
-  selectionDocsOmitLabel?: boolean;
-  selectionExtras?: readonly string[];
-  detailLabel?: string;
-  systemImage?: string;
-  markdownCapable?: boolean;
-  exposure?: ChannelExposure;
-  showConfigured?: boolean;
-  showInSetup?: boolean;
-  quickstartAllowFrom?: boolean;
-  forceAccountBinding?: boolean;
-  preferSessionLookupForAnnounceTarget?: boolean;
-  preferOver?: readonly string[];
-};
-
-/** Snapshot row returned by channel status and lifecycle surfaces. */
-export type ChannelAccountSnapshot = {
-  accountId: string;
-  name?: string;
-  enabled?: boolean;
-  configured?: boolean;
-  linked?: boolean;
-  running?: boolean;
-  connected?: boolean;
+export type ChannelAccountSnapshot = SchemaContract<
+  Omit<
+    ChannelsStatusResult["channelAccounts"][string][number],
+    "healthState" | "credentialSource" | "audienceType" | "audience" | "webhookPath" | "webhookUrl"
+  >
+> & {
+  statusState?: string;
   restartPending?: boolean;
-  reconnectAttempts?: number;
-  lastConnectedAt?: number | null;
   lastDisconnect?:
     | string
     | {
@@ -186,42 +111,27 @@ export type ChannelAccountSnapshot = {
     | null;
   lastMessageAt?: number | null;
   lastEventAt?: number | null;
-  lastError?: string | null;
+  lastDirectDispatchAt?: number | null;
+  stateReason?: string;
   healthState?: string;
-  lastStartAt?: number | null;
-  lastStopAt?: number | null;
-  lastInboundAt?: number | null;
-  lastOutboundAt?: number | null;
-  busy?: boolean;
-  activeRuns?: number;
-  lastRunActivityAt?: number | null;
-  mode?: string;
-  dmPolicy?: string;
-  allowFrom?: string[];
-  tokenSource?: string;
-  botTokenSource?: string;
-  appTokenSource?: string;
+  lifecycle?: "starting" | "ready" | "recovering" | "blocked" | "stopped";
+  ingressUnavailable?: true;
+  terminalDisconnect?: boolean;
+  userTokenSource?: string;
   signingSecretSource?: string;
   tokenStatus?: string;
   botTokenStatus?: string;
   appTokenStatus?: string;
   signingSecretStatus?: string;
   userTokenStatus?: string;
+  apiCredentialStatus?: "available" | "configured_unavailable" | "missing";
+  identity?: string;
   credentialSource?: string;
   secretSource?: string;
   audienceType?: string;
   audience?: string;
   webhookPath?: string;
   webhookUrl?: string;
-  baseUrl?: string;
-  allowUnmentionedGroups?: boolean;
-  cliPath?: string | null;
-  dbPath?: string | null;
-  port?: number | null;
-  probe?: unknown;
-  lastProbeAt?: number | null;
-  audit?: unknown;
-  application?: unknown;
   bot?: unknown;
   publicKey?: string | null;
   profile?: unknown;
@@ -239,21 +149,39 @@ export type ChannelLogSink = {
 export type ChannelGroupContext = {
   cfg: OpenClawConfig;
   groupId?: string | null;
-  /** Human label for channel-like group conversations (e.g. #general). */
+  /** Conversation the thread in `groupId` belongs to, when the channel reported one. */
+  groupParentId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
+  senderPolicyMode?: "always" | "never";
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
 };
 
-/** Static capability flags advertised by a channel plugin. */
+export type ChannelDirectToolPolicyContext = Omit<
+  ChannelGroupContext,
+  "groupId" | "groupParentId" | "groupChannel" | "groupSpace"
+> & {
+  conversationId: string;
+};
+
+export type ChannelTtsVoiceDeliveryCapabilities = {
+  synthesisTarget: "audio-file" | "voice-note";
+  transcodesAudio?: boolean;
+  audioFileFormats?: readonly string[];
+  captionedFinalText?: boolean;
+  preferAudioFileFormat?: "caf";
+};
+
 export type ChannelCapabilities = {
   chatTypes: Array<ChatType | "thread">;
   polls?: boolean;
   reactions?: boolean;
+  reactionSlots?: "single" | "multiple";
   edit?: boolean;
   unsend?: boolean;
   reply?: boolean;
@@ -261,6 +189,10 @@ export type ChannelCapabilities = {
   groupManagement?: boolean;
   threads?: boolean;
   media?: boolean;
+  mediaMaxMb?: { inbound?: number };
+  tts?: {
+    voice?: ChannelTtsVoiceDeliveryCapabilities;
+  };
   nativeCommands?: boolean;
   blockStreaming?: boolean;
 };
@@ -272,6 +204,7 @@ export type ChannelSecurityDmPolicy = {
   allowFromPath: string;
   approveHint: string;
   normalizeEntry?: (raw: string) => string;
+  classifyEntryAuthentication?: (raw: string) => IdentifierAuthentication | undefined;
 };
 
 export type ChannelSecurityContext<ResolvedAccount = unknown> = {
@@ -280,23 +213,26 @@ export type ChannelSecurityContext<ResolvedAccount = unknown> = {
   account: ResolvedAccount;
 };
 
+export type ChannelDisplayMention = {
+  start: number;
+  end: number;
+  senderId: string;
+  fallbackLabel?: string;
+};
+
 export type ChannelMentionAdapter = {
+  readDisplayMentions?: (text: string) => readonly ChannelDisplayMention[];
   stripRegexes?: (params: {
     ctx: MsgContext;
     cfg: OpenClawConfig | undefined;
     agentId?: string;
   }) => RegExp[];
-  stripPatterns?: (params: {
-    ctx: MsgContext;
-    cfg: OpenClawConfig | undefined;
-    agentId?: string;
-  }) => string[];
-  stripMentions?: (params: {
-    text: string;
-    ctx: MsgContext;
-    cfg: OpenClawConfig | undefined;
-    agentId?: string;
-  }) => string;
+  stripPatterns?: (
+    params: Parameters<NonNullable<ChannelMentionAdapter["stripRegexes"]>>[0],
+  ) => string[];
+  stripMentions?: (
+    params: Parameters<NonNullable<ChannelMentionAdapter["stripRegexes"]>>[0] & { text: string },
+  ) => string;
 };
 
 export type ChannelStreamingAdapter = {
@@ -306,55 +242,39 @@ export type ChannelStreamingAdapter = {
   };
 };
 
-// Keep core transport-agnostic. Plugins can carry richer component types on
-// their side and cast at the boundary.
 export type ChannelStructuredComponents = unknown[];
-
-export type ChannelCrossContextComponentsFactory = (params: {
-  originLabel: string;
-  message: string;
-  cfg: OpenClawConfig;
-  accountId?: string | null;
-}) => ChannelStructuredComponents;
-
-export type ChannelReplyTransport = {
-  replyToId?: string | null;
-  threadId?: string | number | null;
-};
-
-export type ChannelFocusedBindingContext = {
-  conversationId: string;
-  parentConversationId?: string;
-  placement: "current" | "child";
-  labelNoun: string;
-};
 
 export type ChannelOutboundSessionRoute = {
   sessionKey: string;
   baseSessionKey: string;
+  recipientSessionExact?: boolean | "direct-alias" | "delivery-identity";
   peer: {
     kind: ChatType;
     id: string;
   };
-  chatType: "direct" | "group" | "channel";
+  chatType: ChatType;
   from: string;
   to: string;
   threadId?: string | number;
 };
 
 export type ChannelThreadingAdapter = {
+  threadAddressing?: "address" | "message";
+  directReplyToPreservesRecipient?: true;
+  isThreadAddressedByTarget?: (params: { to: string; threadId: string | number }) => boolean;
+  matchesToolContextTarget?: (params: {
+    target: string;
+    toolContext: ChannelThreadingToolContext;
+  }) => boolean;
   resolveReplyToMode?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
     chatType?: string | null;
-  }) => "off" | "first" | "all" | "batched";
-  /**
-   * When replyToMode is "off", allow explicit reply tags/directives to keep replyToId.
-   *
-   * Default in shared reply flow: true for known providers; per-channel opt-out supported.
-   */
+  }) => ReplyToMode;
   allowExplicitReplyTagsWhenOff?: boolean;
   /**
+   * @deprecated Use allowExplicitReplyTagsWhenOff.
+   *
    * Deprecated alias for allowExplicitReplyTagsWhenOff.
    * Kept for compatibility with older plugin surfaces.
    */
@@ -372,17 +292,36 @@ export type ChannelThreadingAdapter = {
     toolContext?: ChannelThreadingToolContext;
     replyToId?: string | null;
   }) => string | undefined;
+  resolveCurrentChannelId?: (params: {
+    to: string;
+    threadId?: string | number | null;
+  }) => string | undefined;
   resolveReplyTransport?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
+    to?: string;
+    sessionKey?: string;
+    currentMessageId?: string;
     threadId?: string | number | null;
     replyToId?: string | null;
-  }) => ChannelReplyTransport | null;
+    replyToIsExplicit?: boolean;
+    replyToCurrent?: boolean;
+    replyDelivery?: ReplyDeliveryContext;
+  }) => {
+    replyToId?: string | null;
+    replyToIdSource?: "implicit";
+    threadId?: string | number | null;
+  } | null;
   resolveFocusedBinding?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
     context: ChannelThreadingContext;
-  }) => ChannelFocusedBindingContext | null;
+  }) => {
+    conversationId: string;
+    parentConversationId?: string;
+    placement: "current" | "child";
+    labelNoun: string;
+  } | null;
 };
 
 export type ChannelThreadingContext = {
@@ -391,39 +330,110 @@ export type ChannelThreadingContext = {
   To?: string;
   ChatType?: string;
   CurrentMessageId?: string | number;
+  ReplyToMode?: MsgContext["ReplyToMode"];
   ReplyToId?: string;
   ReplyToIdFull?: string;
   ThreadLabel?: string;
   MessageThreadId?: string | number;
-  /** Platform-native channel/conversation id (e.g. Slack DM channel "D…" id). */
+  TransportThreadId?: string | number;
   NativeChannelId?: string;
 };
 
 export type ChannelThreadingToolContext = {
   currentChannelId?: string;
+  currentChatType?: ChatType;
+  currentMessagingTarget?: string;
   currentGraphChannelId?: string;
   currentChannelProvider?: ChannelId;
   currentThreadTs?: string;
   currentMessageId?: string | number;
-  replyToMode?: "off" | "first" | "all" | "batched";
+  replyToMode?: ReplyToMode;
   hasRepliedRef?: { value: boolean };
-  /**
-   * When true, skip cross-context decoration (e.g., "[from X]" prefix).
-   * Use this for direct tool invocations where the agent is composing a new message,
-   * not forwarding/relaying a message from another conversation.
-   */
+  sameChannelThreadRequired?: boolean;
   skipCrossContextDecoration?: boolean;
 };
 
-/** Channel-owned messaging helpers for target parsing, routing, and payload shaping. */
+export type ChannelDirectTarget = {
+  kind: "direct";
+  to: string;
+  threadId?: string | number;
+};
+
+type ChannelDirectTargetResolution =
+  | ChannelDirectTarget
+  | {
+      kind: "unreachable";
+      reason: string;
+    };
+
 export type ChannelMessagingAdapter = {
+  resolveDirectTarget?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+    senderId: string;
+  }) => ChannelDirectTargetResolution | undefined;
+  describeDirectSendFailure?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+    error: unknown;
+  }) => string | undefined;
+  targetPrefixes?: readonly string[];
+  /** @deprecated Use prepareConversationRouteOwnersAsync for worker-backed route ownership. */
+  resolveConversationRouteOwner?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    conversation: {
+      kind: ChatType;
+      peerId: string;
+      target?: string;
+      threadId?: string;
+      nativeChannelId?: string;
+      context?: {
+        parentPeerId?: string;
+        guildId?: string;
+        teamId?: string;
+        memberRoleIds?: string[];
+      };
+    };
+  }) =>
+    | { kind: "agent"; agentId: string }
+    | { kind: "plugin"; pluginId: string; fallbackAgentId: string }
+    | { kind: "unavailable" }
+    | null
+    | undefined;
+  prepareConversationRouteOwnersAsync?: (
+    params: readonly Parameters<
+      NonNullable<ChannelMessagingAdapter["resolveConversationRouteOwner"]>
+    >[0][],
+    inspectBindings: (
+      refs: readonly ConversationRef[],
+    ) => Promise<() => readonly SessionBindingInspection[]>,
+  ) => Promise<readonly NonNullable<ChannelMessagingAdapter["resolveConversationRouteOwner"]>[]>;
+  captureBoundConversationPermissions?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    agentId: string;
+    hasActivePluginClaimOwner: (pluginId: string) => boolean;
+  }) => Promise<Record<string, boolean>>;
+  prepareOutboundConversationPermissionKeys?: (params: {
+    to: string;
+    params: Record<string, unknown>;
+    toolContext?: ChannelThreadingToolContext;
+  }) => readonly string[];
+  directTargetStyle?: "user-prefixed";
+  targetIdComparison?: "case-sensitive" | "lowercase";
+  /**
+   * Bare numeric `<chat>:<topic>` shorthand is valid for this channel.
+   * @deprecated Implement `resolveSessionConversation`; core honors this only when that hook is absent.
+   */
+  numericTopicShorthand?: true;
   normalizeTarget?: (raw: string) => string | undefined;
   defaultMarkdownTableMode?: MarkdownTableMode;
   normalizeExplicitSessionKey?: (params: {
     sessionKey: string;
     ctx: MsgContext;
   }) => string | undefined;
-  deriveLegacySessionChatType?: (sessionKey: string) => "direct" | "group" | "channel" | undefined;
+  deriveLegacySessionChatType?: (sessionKey: string) => ChatType | undefined;
   isLegacyGroupSessionKey?: (key: string) => boolean;
   canonicalizeLegacySessionKey?: (params: {
     key: string;
@@ -439,15 +449,15 @@ export type ChannelMessagingAdapter = {
     cfg: OpenClawConfig;
     accountId?: string | null;
   }) => string[];
-  resolveRemoteInboundAttachmentRoots?: (params: {
-    cfg: OpenClawConfig;
-    accountId?: string | null;
-  }) => string[];
+  resolveRemoteInboundAttachmentRoots?: NonNullable<
+    ChannelMessagingAdapter["resolveInboundAttachmentRoots"]
+  >;
   resolveInboundConversation?: (params: {
     from?: string;
     to?: string;
     conversationId?: string;
     threadId?: string | number;
+    threadParentId?: string | number;
     isGroup: boolean;
   }) => {
     conversationId?: string;
@@ -457,17 +467,6 @@ export type ChannelMessagingAdapter = {
     to?: string;
     threadId?: string;
   } | null;
-  /**
-   * Canonical plugin-owned session conversation grammar.
-   * Use this when the provider encodes thread or scoped-conversation semantics
-   * inside `rawId` (for example Telegram topics or Feishu sender scopes).
-   * Return `baseConversationId` and `parentConversationCandidates` here when
-   * you can so parsing and inheritance stay in one place.
-   * `parentConversationCandidates`, when present, should be ordered from the
-   * narrowest parent to the broadest/base conversation.
-   * Bundled plugins that need the same grammar before runtime bootstrap can
-   * mirror this contract through a top-level `session-key-api.ts` surface.
-   */
   resolveSessionConversation?: (params: { kind: "group" | "channel"; rawId: string }) => {
     id: string;
     threadId?: string | null;
@@ -475,54 +474,46 @@ export type ChannelMessagingAdapter = {
     parentConversationCandidates?: string[];
   } | null;
   /**
+   * @deprecated Return parentConversationCandidates from resolveSessionConversation.
+   *
    * Legacy compatibility hook for parent fallbacks when a plugin does not need
    * to customize `id` or `threadId`. Core only uses this when
    * `resolveSessionConversation(...)` does not return
    * `parentConversationCandidates`.
    */
-  resolveParentConversationCandidates?: (params: {
-    kind: "group" | "channel";
-    rawId: string;
-  }) => string[] | null;
+  resolveParentConversationCandidates?: (
+    params: Parameters<NonNullable<ChannelMessagingAdapter["resolveSessionConversation"]>>[0],
+  ) => string[] | null;
   resolveSessionTarget?: (params: {
     kind: "group" | "channel";
     id: string;
     threadId?: string | null;
   }) => string | undefined;
-  parseExplicitTarget?: (params: { raw: string }) => {
-    to: string;
-    threadId?: string | number;
-    chatType?: ChatType;
-  } | null;
-  /**
-   * Lightweight chat-type inference used before directory lookup so plugins can
-   * steer peer-vs-group resolution without reimplementing host search flow.
-   */
   inferTargetChatType?: (params: { to: string }) => ChatType | undefined;
-  buildCrossContextComponents?: ChannelCrossContextComponentsFactory;
+  preserveHeartbeatThreadIdForGroupRoute?: boolean;
+  buildCrossContextPresentation?: (params: {
+    originLabel: string;
+    message: string;
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+  }) => MessagePresentation;
   transformReplyPayload?: (params: {
     payload: ReplyPayload;
     cfg: OpenClawConfig;
     accountId?: string | null;
   }) => ReplyPayload | null;
-  enableInteractiveReplies?: (params: {
-    cfg: OpenClawConfig;
-    accountId?: string | null;
-  }) => boolean;
   hasStructuredReplyPayload?: (params: { payload: ReplyPayload }) => boolean;
   targetResolver?: {
     looksLikeId?: (raw: string, normalized?: string) => boolean;
     hint?: string;
-    /**
-     * Plugin-owned fallback for explicit/native targets or post-directory-miss
-     * resolution. This should complement directory lookup, not duplicate it.
-     */
+    reservedLiterals?: readonly string[];
     resolveTarget?: (params: {
       cfg: OpenClawConfig;
       accountId?: string | null;
       input: string;
       normalized: string;
       preferredKind?: ChannelDirectoryEntryKind | "channel";
+      messageAction?: ChannelMessageActionName;
     }) => Promise<{
       to: string;
       kind: ChannelDirectoryEntryKind | "channel";
@@ -532,18 +523,17 @@ export type ChannelMessagingAdapter = {
   };
   formatTargetDisplay?: (params: {
     target: string;
+    threadId?: string | number;
     display?: string;
     kind?: ChannelDirectoryEntryKind;
   }) => string;
-  /**
-   * Provider-specific session-route builder used after target resolution.
-   * Keep session-key orchestration in core and channel-native routing rules here.
-   */
   resolveOutboundSessionRoute?: (params: {
     cfg: OpenClawConfig;
     agentId: string;
     accountId?: string | null;
     target: string;
+    deliveryPurpose?: "heartbeat-owner";
+    requireExactSession?: boolean;
     currentSessionKey?: string;
     resolvedTarget?: {
       to: string;
@@ -553,25 +543,26 @@ export type ChannelMessagingAdapter = {
     };
     replyToId?: string | null;
     threadId?: string | number | null;
+    assertDirectAdapterHandoff?: () => void;
   }) => ChannelOutboundSessionRoute | Promise<ChannelOutboundSessionRoute | null> | null;
 };
 
 export type ChannelAgentPromptAdapter = {
+  questionInputMode?: "buttons";
+  customInlineButtonHint?: boolean;
   messageToolHints?: (params: { cfg: OpenClawConfig; accountId?: string | null }) => string[];
-  messageToolCapabilities?: (params: {
-    cfg: OpenClawConfig;
-    accountId?: string | null;
-  }) => string[] | undefined;
-  inboundFormattingHints?: (params: { accountId?: string | null }) =>
+  messageToolCapabilities?: (
+    params: Parameters<NonNullable<ChannelAgentPromptAdapter["messageToolHints"]>>[0],
+  ) => string[] | undefined;
+  inboundFormattingHints?: (params: { cfg: OpenClawConfig; accountId?: string | null }) =>
     | {
         text_markup: string;
         rules: string[];
       }
     | undefined;
-  reactionGuidance?: (params: {
-    cfg: OpenClawConfig;
-    accountId?: string | null;
-  }) => { level: "minimal" | "extensive"; channelLabel?: string } | undefined;
+  reactionGuidance?: (
+    params: Parameters<NonNullable<ChannelAgentPromptAdapter["messageToolHints"]>>[0],
+  ) => { level: "minimal" | "extensive"; channelLabel?: string } | undefined;
 };
 
 export type ChannelDirectoryEntryKind = "user" | "group" | "channel";
@@ -586,26 +577,24 @@ export type ChannelDirectoryEntry = {
   raw?: unknown;
 };
 
-export type ChannelMessageActionName = ChannelMessageActionNameFromList;
-
-/** Execution context passed to channel-owned actions on the shared `message` tool. */
 export type ChannelMessageActionContext = {
   channel: ChannelId;
   action: ChannelMessageActionName;
   cfg: OpenClawConfig;
   params: Record<string, unknown>;
+  progressSnapshot?: ChannelProgressDraftCompositorSnapshot;
+  reply?: OutboundReplyFacts;
   mediaAccess?: OutboundMediaAccess;
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   accountId?: string | null;
-  /**
-   * Trusted sender id from inbound context. This is server-injected and must
-   * never be sourced from tool/model-controlled params.
-   */
+  requesterAccountId?: string | null;
   requesterSenderId?: string | null;
   senderIsOwner?: boolean;
+  conversationReadOrigin?: ConversationReadInvocationOrigin;
   sessionKey?: string | null;
   sessionId?: string | null;
+  inboundEventKind?: InboundEventKind;
   agentId?: string | null;
   gateway?: {
     url?: string;
@@ -617,26 +606,37 @@ export type ChannelMessageActionContext = {
   };
   toolContext?: ChannelThreadingToolContext;
   dryRun?: boolean;
+  gatewayClientScopes?: readonly string[];
+  deliveryRetryOwner?: "caller";
+  onPlatformSendDispatch?: () => Promise<void>;
+  assertDirectAdapterHandoff?: () => void;
+  abortSignal?: AbortSignal;
+  skipQueue?: boolean;
 };
 
 export type ChannelToolSend = {
   to: string;
   accountId?: string | null;
   threadId?: string | null;
+  threadImplicit?: boolean;
+  threadSuppressed?: boolean;
 };
 
-/** Channel-owned action surface for the shared `message` tool. */
 export type ChannelMessageActionAdapter = {
-  /**
-   * Unified discovery surface for the shared `message` tool.
-   * This returns the scoped actions,
-   * capabilities, and schema fragments together so they cannot drift.
-   */
   describeMessageTool: (
     params: ChannelMessageActionDiscoveryContext,
   ) => ChannelMessageToolDiscovery | null | undefined;
+  describeMessageToolAsync?: (
+    params: ChannelMessageActionDiscoveryContext,
+  ) => Promise<ChannelMessageToolDiscovery | null | undefined>;
+  providerOwnedReadGates?: true | readonly ChannelMessageActionName[];
+  readAuthorityActions?: readonly ChannelMessageActionName[];
+  writeAuthorityActions?: readonly ChannelMessageActionName[];
   supportsAction?: (params: { action: ChannelMessageActionName }) => boolean;
-  resolveExecutionMode?: (params: { action: ChannelMessageActionName }) => "local" | "gateway";
+  resolveExecutionMode?: (params: {
+    action: ChannelMessageActionName;
+    args?: Readonly<Record<string, unknown>>;
+  }) => "local" | "gateway";
   resolveCliActionRequest?: (params: {
     action: ChannelMessageActionName;
     args: Record<string, unknown>;
@@ -649,6 +649,24 @@ export type ChannelMessageActionAdapter = {
       ChannelMessageActionName,
       {
         aliases: string[];
+        deliveryTargetAliases?: string[];
+        resolveDeliveryTarget?: (params: { args: Record<string, unknown> }) => string | undefined;
+        /**
+         * Prove that provider-native aliases name the trusted current conversation.
+         * Core consults this only for host-owned bundled registrations.
+         * @deprecated Prefer matchesCurrentConversationAsync for storage-backed matching.
+         * Keep this callback synchronous for hosts that predate the async companion.
+         */
+        matchesCurrentConversation?: (params: {
+          args: Record<string, unknown>;
+          accountId: string;
+          toolContext: ChannelThreadingToolContext;
+        }) => boolean;
+        matchesCurrentConversationAsync?: (params: {
+          args: Record<string, unknown>;
+          accountId: string;
+          toolContext: ChannelThreadingToolContext;
+        }) => Promise<boolean>;
       }
     >
   >;
@@ -656,41 +674,55 @@ export type ChannelMessageActionAdapter = {
     action: ChannelMessageActionName;
     toolContext?: ChannelThreadingToolContext;
   }) => boolean;
+  isToolDeliveryAction?: (params: { args: Record<string, unknown> }) => boolean;
   extractToolSend?: (params: { args: Record<string, unknown> }) => ChannelToolSend | null;
-  /**
-   * Prefer this for channel-specific poll semantics or extra poll parameters.
-   * Core only parses the shared poll model when falling back to `outbound.sendPoll`.
-   */
+  extractToolSendResult?: (params: {
+    result: unknown;
+    send: ChannelToolSend;
+  }) => ChannelToolSend | null;
+  prepareSendPayload?: (params: {
+    ctx: ChannelMessageActionContext;
+    to: string;
+    payload: ReplyPayload;
+    replyToId?: string | null;
+    replyToIdSource?: "explicit" | "implicit";
+    threadId?: string | number | null;
+  }) => ReplyPayload | null | undefined | Promise<ReplyPayload | null | undefined>;
   handleAction?: (ctx: ChannelMessageActionContext) => Promise<AgentToolResult<unknown>>;
 };
 
-export type ChannelPollResult = {
+export type ChannelPollResult = Pick<
+  MessageReceiptSourceResult,
+  "messageId" | "toJid" | "channelId" | "conversationId" | "pollId"
+> & {
   messageId: string;
-  toJid?: string;
-  channelId?: string;
-  conversationId?: string;
-  pollId?: string;
+  receipt?: MessageReceipt;
 };
 
-/** Shared poll input after core has normalized the common poll model. */
-export type ChannelPollContext = {
-  cfg: OpenClawConfig;
-  to: string;
-  poll: PollInput;
-  accountId?: string | null;
-  threadId?: string | null;
-  silent?: boolean;
-  isAnonymous?: boolean;
-  gatewayClientScopes?: readonly string[];
+export type ChannelPollContext = Pick<
+  ChannelMessageSendPollContext,
+  | "cfg"
+  | "to"
+  | "poll"
+  | "accountId"
+  | "threadId"
+  | "silent"
+  | "isAnonymous"
+  | "gatewayClientScopes"
+  | "signal"
+  | "onPlatformSendDispatch"
+  | "assertDirectAdapterHandoff"
+> & {
+  content?: string;
+  sessionKey?: string;
+  inboundEventKind?: InboundEventKind;
 };
 
-/** Minimal base for all channel probe results. Channel-specific probes extend this. */
 export type BaseProbeResult<TError = string | null> = {
   ok: boolean;
   error?: TError;
 };
 
-/** Minimal base for token resolution results. */
 export type BaseTokenResolution = {
   token: string;
   source: string;

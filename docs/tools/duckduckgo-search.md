@@ -1,28 +1,32 @@
 ---
-summary: "DuckDuckGo web search -- key-free fallback provider (experimental, HTML-based)"
+summary: "DuckDuckGo web search -- key-free provider (experimental, HTML-based)"
 read_when:
   - You want a web search provider that requires no API key
   - You want to use DuckDuckGo for web_search
-  - You need a zero-config search fallback
-title: "DuckDuckGo Search"
+  - You want an explicitly selected key-free search provider
+title: "DuckDuckGo search"
 ---
 
-# DuckDuckGo Search
-
-OpenClaw supports DuckDuckGo as a **key-free** `web_search` provider. No API
-key or account is required.
+DuckDuckGo is a **key-free** `web_search` provider. You do not need an API key or account.
 
 <Warning>
-  DuckDuckGo is an **experimental, unofficial** integration that pulls results
-  from DuckDuckGo's non-JavaScript search pages — not an official API. Expect
-  occasional breakage from bot-challenge pages or HTML changes.
+  This integration is **experimental and unofficial**. It reads DuckDuckGo's HTML search pages, not an API. It can break when the pages change, and DuckDuckGo may block requests or show a CAPTCHA under heavy use. For production, use [Brave Search](/tools/brave-search) or another provider with an API.
 </Warning>
 
 ## Setup
 
-No API key needed — just set DuckDuckGo as your provider:
+OpenClaw never selects DuckDuckGo automatically. Install and select it yourself:
 
 <Steps>
+  <Step title="Install the plugin">
+    ```bash
+    openclaw plugins install @openclaw/duckduckgo-plugin
+    ```
+
+    Installation applies to a running Gateway automatically; otherwise it takes effect
+    on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+
+  </Step>
   <Step title="Configure">
     ```bash
     openclaw configure --section web
@@ -32,6 +36,8 @@ No API key needed — just set DuckDuckGo as your provider:
 </Steps>
 
 ## Config
+
+Set the provider directly in config:
 
 ```json5
 {
@@ -64,36 +70,27 @@ Optional plugin-level settings for region and SafeSearch:
 }
 ```
 
+<a id="notes" />
+
 ## Tool parameters
 
-| Parameter    | Description                                                |
-| ------------ | ---------------------------------------------------------- |
-| `query`      | Search query (required)                                    |
-| `count`      | Results to return (1-10, default: 5)                       |
-| `region`     | DuckDuckGo region code (e.g. `us-en`, `uk-en`, `de-de`)    |
-| `safeSearch` | SafeSearch level: `strict`, `moderate` (default), or `off` |
+<ParamField path="query" type="string" required>
+Search query.
+</ParamField>
 
-Region and SafeSearch can also be set in plugin config (see above) — tool
-parameters override config values per-query.
+<ParamField path="count" type="number" default="5">
+Results to return (1-10).
+</ParamField>
 
-## Notes
+<ParamField path="region" type="string">
+DuckDuckGo region code (e.g. `us-en`, `uk-en`, `de-de`).
+</ParamField>
 
-- **No API key** — works out of the box, zero configuration
-- **Experimental** — gathers results from DuckDuckGo's non-JavaScript HTML
-  search pages, not an official API or SDK
-- **Bot-challenge risk** — DuckDuckGo may serve CAPTCHAs or block requests
-  under heavy or automated use
-- **HTML parsing** — results depend on page structure, which can change without
-  notice
-- **Auto-detection order** — DuckDuckGo is the first key-free fallback
-  (order 100) in auto-detection. API-backed providers with configured keys run
-  first, then Ollama Web Search (order 110), then SearXNG (order 200)
-- **SafeSearch defaults to moderate** when not configured
+<ParamField path="safeSearch" type="'strict' | 'moderate' | 'off'" default="moderate">
+SafeSearch level.
+</ParamField>
 
-<Tip>
-  For production use, consider [Brave Search](/tools/brave-search) (free tier
-  available) or another API-backed provider.
-</Tip>
+`region` and `safeSearch` override the plugin config for that query.
 
 ## Related
 

@@ -1,158 +1,127 @@
-import path from "node:path";
+import { readBundledDiscoveryModeMemoized } from "./bundled-discovery-state.js";
+import { normalizePluginId } from "./config-state.js";
 import type { PluginLoadOptions } from "./loader.js";
-import { loadPluginManifestRegistry } from "./manifest-registry.js";
+import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js";
+import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginWebFetchProviderEntry, PluginWebSearchProviderEntry } from "./types.js";
-import { resolveBundledWebFetchResolutionConfig } from "./web-fetch-providers.shared.js";
 import {
-  loadBundledWebFetchProviderEntriesFromDir,
-  loadBundledWebSearchProviderEntriesFromDir,
   resolveBundledExplicitWebFetchProvidersFromPublicArtifacts,
   resolveBundledExplicitWebSearchProvidersFromPublicArtifacts,
+  type BundledExplicitWebProviderParams,
 } from "./web-provider-public-artifacts.explicit.js";
-import { resolveManifestDeclaredWebProviderCandidatePluginIds } from "./web-provider-resolution-shared.js";
-import { resolveBundledWebSearchResolutionConfig } from "./web-search-providers.shared.js";
+import {
+  resolveBundledWebProviderResolutionConfig,
+  resolveManifestDeclaredWebProviderCandidates,
+} from "./web-provider-resolution-shared.js";
 
 type BundledWebProviderPublicArtifactParams = {
   config?: PluginLoadOptions["config"];
   workspaceDir?: string;
   env?: PluginLoadOptions["env"];
-  bundledAllowlistCompat?: boolean;
   onlyPluginIds?: readonly string[];
+  manifestRecords?: readonly PluginManifestRecord[];
 };
 
-function resolveBundledCandidatePluginIds(params: {
-  contract: "webSearchProviders" | "webFetchProviders";
-  configKey: "webSearch" | "webFetch";
-  config?: PluginLoadOptions["config"];
-  workspaceDir?: string;
-  env?: PluginLoadOptions["env"];
-  bundledAllowlistCompat?: boolean;
-  onlyPluginIds?: readonly string[];
-}): string[] {
-  if (params.onlyPluginIds && params.onlyPluginIds.length > 0) {
-    return [...new Set(params.onlyPluginIds)].toSorted((left, right) => left.localeCompare(right));
+function filterAllowlistedBundledPluginIds(
+  config: PluginLoadOptions["config"] | undefined,
+  pluginIds: readonly string[],
+  env?: NodeJS.ProcessEnv,
+) {
+  if (readBundledDiscoveryModeMemoized(env) === "compat") {
+    return [...pluginIds];
   }
-  const resolvedConfig =
-    params.contract === "webSearchProviders"
-      ? resolveBundledWebSearchResolutionConfig(params).config
-      : resolveBundledWebFetchResolutionConfig(params).config;
-  return (
-    resolveManifestDeclaredWebProviderCandidatePluginIds({
-      contract: params.contract,
-      configKey: params.configKey,
-      config: resolvedConfig,
-      workspaceDir: params.workspaceDir,
-      env: params.env,
-      onlyPluginIds: params.onlyPluginIds,
-      origin: "bundled",
-    }) ?? []
-  );
+  const allow = config?.plugins?.allow;
+  if (!Array.isArray(allow) || allow.length === 0) {
+    return [...pluginIds];
+  }
+  const allowedPluginIds = new Set(allow.map(normalizePluginId).filter(Boolean));
+  return pluginIds.filter((pluginId) => allowedPluginIds.has(pluginId));
 }
 
-function resolveBundledManifestRecordsByPluginId(params: {
-  config?: PluginLoadOptions["config"];
-  workspaceDir?: string;
-  env?: PluginLoadOptions["env"];
-  onlyPluginIds: readonly string[];
-}) {
-  const allowedPluginIds = new Set(params.onlyPluginIds);
-  return new Map(
-    loadPluginManifestRegistry({
-      config: params.config,
-      workspaceDir: params.workspaceDir,
-      env: params.env,
-    })
-      .plugins.filter((record) => record.origin === "bundled" && allowedPluginIds.has(record.id))
-      .map((record) => [record.id, record] as const),
-  );
+function resolveBundledCandidatePluginIds(
+  params: BundledWebProviderPublicArtifactParams & {
+    contract: "webSearchProviders" | "webFetchProviders";
+  },
+) {
+  if (params.onlyPluginIds !== undefined) {
+    return {
+      pluginIds: filterAllowlistedBundledPluginIds(
+        params.config,
+        [...new Set(params.onlyPluginIds)],
+        params.env,
+      ).toSorted((left, right) => left.localeCompare(right)),
+      ...(params.manifestRecords ? { manifestRecords: params.manifestRecords } : {}),
+    };
+  }
+  const resolution = resolveBundledWebProviderResolutionConfig(params);
+  const candidates = resolveManifestDeclaredWebProviderCandidates({
+    contract: params.contract,
+    configKey: params.contract === "webSearchProviders" ? "webSearch" : "webFetch",
+    config: params.config,
+    workspaceDir: params.workspaceDir,
+    env: params.env,
+    onlyPluginIds: params.onlyPluginIds,
+    origin: "bundled",
+    manifestRecords: params.manifestRecords ?? (params.config && resolution.manifestRecords),
+  });
+  return {
+    pluginIds: filterAllowlistedBundledPluginIds(
+      resolution.config,
+      candidates.pluginIds ?? [],
+      params.env,
+    ),
+    ...(candidates.manifestRecords ? { manifestRecords: candidates.manifestRecords } : {}),
+  };
+}
+
+function resolveBundledWebProvidersFromPublicArtifacts<TProvider>(params: {
+  loadExplicit: (params: BundledExplicitWebProviderParams) => TProvider[] | null;
+  contract: "webSearchProviders" | "webFetchProviders";
+  resolution: BundledWebProviderPublicArtifactParams;
+}): TProvider[] | null {
+  const candidates = resolveBundledCandidatePluginIds({
+    ...params.resolution,
+    contract: params.contract,
+  });
+  if (candidates.pluginIds.length === 0) {
+    return [];
+  }
+  const manifestRecords = candidates.manifestRecords ?? params.resolution.manifestRecords;
+  const explicit = {
+    onlyPluginIds: candidates.pluginIds,
+    env: params.resolution.env,
+    manifestRecords,
+  };
+  const explicitProviders = params.loadExplicit(explicit);
+  if (explicitProviders || manifestRecords) {
+    return explicitProviders;
+  }
+  return params.loadExplicit({
+    ...explicit,
+    manifestRecords: loadManifestMetadataSnapshot({
+      config: params.resolution.config,
+      workspaceDir: params.resolution.workspaceDir,
+      env: params.resolution.env,
+    }).plugins,
+  });
 }
 
 export function resolveBundledWebSearchProvidersFromPublicArtifacts(
   params: BundledWebProviderPublicArtifactParams,
 ): PluginWebSearchProviderEntry[] | null {
-  const pluginIds = resolveBundledCandidatePluginIds({
+  return resolveBundledWebProvidersFromPublicArtifacts({
     contract: "webSearchProviders",
-    configKey: "webSearch",
-    config: params.config,
-    workspaceDir: params.workspaceDir,
-    env: params.env,
-    bundledAllowlistCompat: params.bundledAllowlistCompat,
-    onlyPluginIds: params.onlyPluginIds,
+    resolution: params,
+    loadExplicit: resolveBundledExplicitWebSearchProvidersFromPublicArtifacts,
   });
-  if (pluginIds.length === 0) {
-    return [];
-  }
-  const directProviders = resolveBundledExplicitWebSearchProvidersFromPublicArtifacts({
-    onlyPluginIds: pluginIds,
-  });
-  if (directProviders) {
-    return directProviders;
-  }
-  const recordsByPluginId = resolveBundledManifestRecordsByPluginId({
-    config: params.config,
-    workspaceDir: params.workspaceDir,
-    env: params.env,
-    onlyPluginIds: pluginIds,
-  });
-  const providers: PluginWebSearchProviderEntry[] = [];
-  for (const pluginId of pluginIds) {
-    const record = recordsByPluginId.get(pluginId);
-    if (!record) {
-      return null;
-    }
-    const loadedProviders = loadBundledWebSearchProviderEntriesFromDir({
-      dirName: path.basename(record.rootDir),
-      pluginId,
-    });
-    if (!loadedProviders) {
-      return null;
-    }
-    providers.push(...loadedProviders);
-  }
-  return providers;
 }
 
 export function resolveBundledWebFetchProvidersFromPublicArtifacts(
   params: BundledWebProviderPublicArtifactParams,
 ): PluginWebFetchProviderEntry[] | null {
-  const pluginIds = resolveBundledCandidatePluginIds({
+  return resolveBundledWebProvidersFromPublicArtifacts({
     contract: "webFetchProviders",
-    configKey: "webFetch",
-    config: params.config,
-    workspaceDir: params.workspaceDir,
-    env: params.env,
-    bundledAllowlistCompat: params.bundledAllowlistCompat,
-    onlyPluginIds: params.onlyPluginIds,
+    resolution: params,
+    loadExplicit: resolveBundledExplicitWebFetchProvidersFromPublicArtifacts,
   });
-  if (pluginIds.length === 0) {
-    return [];
-  }
-  const directProviders = resolveBundledExplicitWebFetchProvidersFromPublicArtifacts({
-    onlyPluginIds: pluginIds,
-  });
-  if (directProviders) {
-    return directProviders;
-  }
-  const recordsByPluginId = resolveBundledManifestRecordsByPluginId({
-    config: params.config,
-    workspaceDir: params.workspaceDir,
-    env: params.env,
-    onlyPluginIds: pluginIds,
-  });
-  const providers: PluginWebFetchProviderEntry[] = [];
-  for (const pluginId of pluginIds) {
-    const record = recordsByPluginId.get(pluginId);
-    if (!record) {
-      return null;
-    }
-    const loadedProviders = loadBundledWebFetchProviderEntriesFromDir({
-      dirName: path.basename(record.rootDir),
-      pluginId,
-    });
-    if (!loadedProviders) {
-      return null;
-    }
-    providers.push(...loadedProviders);
-  }
-  return providers;
 }

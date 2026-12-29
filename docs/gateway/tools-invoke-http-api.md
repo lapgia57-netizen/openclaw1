@@ -3,66 +3,32 @@ summary: "Invoke a single tool directly via the Gateway HTTP endpoint"
 read_when:
   - Calling tools without running a full agent turn
   - Building automations that need tool policy enforcement
-title: "Tools Invoke API"
+title: "Tools invoke API"
 ---
 
-# Tools Invoke (HTTP)
+Call one tool over HTTP without running an agent turn. The endpoint is always on.
 
-OpenClaw’s Gateway exposes a simple HTTP endpoint for invoking a single tool directly. It is always enabled and uses Gateway auth plus tool policy. Like the OpenAI-compatible `/v1/*` surface, shared-secret bearer auth is treated as trusted operator access for the whole gateway.
+- `POST http://<gateway-host>:<port>/tools/invoke`, on the same port as the Gateway
+- Maximum request body: 2 MB
 
-- `POST /tools/invoke`
-- Same port as the Gateway (WS + HTTP multiplex): `http://<gateway-host>:<port>/tools/invoke`
+<Warning>
+A Gateway token or password gives **full operator access** to this endpoint. Keep it on loopback, a tailnet, or a private network. Never expose it to the public internet or share the credential with untrusted callers. To separate trust levels, run separate Gateways.
+</Warning>
 
-Default max payload size is 2 MB.
+<a id="security-boundary-important" />
 
 ## Authentication
 
-Uses the Gateway auth configuration.
+| `gateway.auth.mode` | What to send                                                                                   | Access                                                    |
+| ------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| `token`             | `Authorization: Bearer <token>` from `gateway.auth.token` or `OPENCLAW_GATEWAY_TOKEN`          | Full owner access. `x-openclaw-scopes` is ignored.        |
+| `password`          | `Authorization: Bearer <password>` from `gateway.auth.password` or `OPENCLAW_GATEWAY_PASSWORD` | Same as `token`.                                          |
+| `trusted-proxy`     | Send the request through your [identity-aware proxy](/gateway/trusted-proxy-auth)              | Default operator scopes, or those in `x-openclaw-scopes`. |
+| `none`              | Nothing. Private networks only.                                                                | Same as `trusted-proxy`.                                  |
 
-Common HTTP auth paths:
-
-- shared-secret auth (`gateway.auth.mode="token"` or `"password"`):
-  `Authorization: Bearer <token-or-password>`
-- trusted identity-bearing HTTP auth (`gateway.auth.mode="trusted-proxy"`):
-  route through the configured identity-aware proxy and let it inject the
-  required identity headers
-- private-ingress open auth (`gateway.auth.mode="none"`):
-  no auth header required
-
-Notes:
-
-- When `gateway.auth.mode="token"`, use `gateway.auth.token` (or `OPENCLAW_GATEWAY_TOKEN`).
-- When `gateway.auth.mode="password"`, use `gateway.auth.password` (or `OPENCLAW_GATEWAY_PASSWORD`).
-- When `gateway.auth.mode="trusted-proxy"`, the HTTP request must come from a
-  configured non-loopback trusted proxy source; same-host loopback proxies do
-  not satisfy this mode.
-- If `gateway.auth.rateLimit` is configured and too many auth failures occur, the endpoint returns `429` with `Retry-After`.
-
-## Security boundary (important)
-
-Treat this endpoint as a **full operator-access** surface for the gateway instance.
-
-- HTTP bearer auth here is not a narrow per-user scope model.
-- A valid Gateway token/password for this endpoint should be treated like an owner/operator credential.
-- For shared-secret auth modes (`token` and `password`), the endpoint restores the normal full operator defaults even if the caller sends a narrower `x-openclaw-scopes` header.
-- Shared-secret auth also treats direct tool invokes on this endpoint as owner-sender turns.
-- Trusted identity-bearing HTTP modes (for example trusted proxy auth or `gateway.auth.mode="none"` on a private ingress) honor `x-openclaw-scopes` when present and otherwise fall back to the normal operator default scope set.
-- Keep this endpoint on loopback/tailnet/private ingress only; do not expose it directly to the public internet.
-
-Auth matrix:
-
-- `gateway.auth.mode="token"` or `"password"` + `Authorization: Bearer ...`
-  - proves possession of the shared gateway operator secret
-  - ignores narrower `x-openclaw-scopes`
-  - restores the full default operator scope set:
-    `operator.admin`, `operator.approvals`, `operator.pairing`,
-    `operator.read`, `operator.talk.secrets`, `operator.write`
-  - treats direct tool invokes on this endpoint as owner-sender turns
-- trusted identity-bearing HTTP modes (for example trusted proxy auth, or `gateway.auth.mode="none"` on private ingress)
-  - authenticate some outer trusted identity or deployment boundary
-  - honor `x-openclaw-scopes` when the header is present
-  - fall back to the normal operator default scope set when the header is absent
-  - only lose owner semantics when the caller explicitly narrows scopes and omits `operator.admin`
+- The full scope set is `operator.admin`, `operator.approvals`, `operator.pairing`, `operator.questions`, `operator.read`, `operator.talk.secrets`, and `operator.write`.
+- A device token gets only its own scopes.
+- With `trusted-proxy`, a caller on the Gateway host that bypasses the proxy can use the Gateway password.
 
 ## Request body
 
@@ -76,76 +42,87 @@ Auth matrix:
 }
 ```
 
-Fields:
-
-- `tool` (string, required): tool name to invoke.
-- `action` (string, optional): mapped into args if the tool schema supports `action` and the args payload omitted it.
-- `args` (object, optional): tool-specific arguments.
-- `sessionKey` (string, optional): target session key. If omitted or `"main"`, the Gateway uses the configured main session key (honors `session.mainKey` and default agent, or `global` in global scope).
-- `dryRun` (boolean, optional): reserved for future use; currently ignored.
+| Field            | Type               | Meaning                                                                                  |
+| ---------------- | ------------------ | ---------------------------------------------------------------------------------------- |
+| `tool` or `name` | `string`, required | Tool to call. `name` wins if you send both.                                              |
+| `args`           | `object`           | Arguments for the tool.                                                                  |
+| `action`         | `string`           | Copied to `args.action` if the tool has an `action` property and `args` does not set it. |
+| `sessionKey`     | `string`           | Target session. Default: the agent's main session, also selected by `"main"`.            |
+| `agentId`        | `string`           | Use this agent's session. Returns `400` if it conflicts with `sessionKey`.               |
+| `idempotencyKey` | `string`           | Gives the call a stable tool-call ID.                                                    |
+| `dryRun`         | `boolean`          | Reserved. Ignored.                                                                       |
 
 ## Policy + routing behavior
 
-Tool availability is filtered through the same policy chain used by Gateway agents:
+A tool must be allowed by the same policy that applies to agents: `tools.profile`, `tools.allow`, `tools.byProvider.*`, the matching `agents.entries.<id>.tools.*` keys, and group and sub-agent policy. Otherwise you get **404**. Naming a tool in the request does not allow it. To allow an optional plugin tool or one outside the profile, use `tools.alsoAllow`.
 
-- `tools.profile` / `tools.byProvider.profile`
-- `tools.allow` / `tools.byProvider.allow`
-- `agents.<id>.tools.allow` / `agents.<id>.tools.byProvider.allow`
-- group policies (if the session key maps to a group or channel)
-- subagent policy (when invoking with a subagent session key)
+With [named operator roles](/gateway/operator-scopes#named-operator-roles), the role's agent allowlist applies too. A role with `sandbox: "required"` can use only an existing sandboxed session, otherwise the call returns **403**.
 
-If a tool is not allowed by policy, the endpoint returns **404**.
+<Warning>
+There is no approval prompt here. If you allow `exec`, callers can run any command, even when `write` and `edit` are denied.
+</Warning>
 
-Important boundary notes:
+### Tools blocked by default
 
-- Exec approvals are operator guardrails, not a separate authorization boundary for this HTTP endpoint. If a tool is reachable here via Gateway auth + tool policy, `/tools/invoke` does not add an extra per-call approval prompt.
-- Do not share Gateway bearer credentials with untrusted callers. If you need separation across trust boundaries, run separate gateways (and ideally separate OS users/hosts).
+These tools are blocked over HTTP even when policy allows them:
 
-Gateway HTTP also applies a hard deny list by default (even if session policy allows the tool):
+| Tools                                                                                               | Why                                              |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `exec`, `spawn`, `shell`, `terminal`                                                                | Run commands.                                    |
+| `fs_write`, `fs_delete`, `fs_move`, `apply_patch`                                                   | Change files.                                    |
+| `sessions_spawn`, `sessions_send`, `conversations_list`, `conversations_send`, `conversations_turn` | Start agents or send messages in other sessions. |
+| `automations` (alias `cron`), `gateway`, `plugins`, `openclaw`                                      | Change the Gateway.                              |
+| `nodes`, `computer`, `mobile_ui`, `portal`                                                          | Control other devices or open network access.    |
 
-- `exec` — direct command execution (RCE surface)
-- `spawn` — arbitrary child process creation (RCE surface)
-- `shell` — shell command execution (RCE surface)
-- `fs_write` — arbitrary file mutation on the host
-- `fs_delete` — arbitrary file deletion on the host
-- `fs_move` — arbitrary file move/rename on the host
-- `apply_patch` — patch application can rewrite arbitrary files
-- `sessions_spawn` — session orchestration; spawning agents remotely is RCE
-- `sessions_send` — cross-session message injection
-- `cron` — persistent automation control plane
-- `gateway` — gateway control plane; prevents reconfiguration via HTTP
-- `nodes` — node command relay can reach system.run on paired hosts
-- `whatsapp_login` — interactive setup requiring terminal QR scan; hangs on HTTP
-
-You can customize this deny list via `gateway.tools`:
+Change the list with `gateway.tools`:
 
 ```json5
 {
   gateway: {
     tools: {
-      // Additional tools to block over HTTP /tools/invoke
+      // Block more tools
       deny: ["browser"],
-      // Remove tools from the default deny list
+      // Unblock a tool for owner/admin callers
       allow: ["gateway"],
     },
   },
 }
 ```
 
-To help group policies resolve context, you can optionally set:
+`gateway.tools.allow` does not give a caller more scopes. Without `operator.admin`, owner-only tools such as `automations`, `gateway`, `plugins`, and `nodes` stay unavailable.
 
-- `x-openclaw-message-channel: <channel>` (example: `slack`, `telegram`)
-- `x-openclaw-account-id: <accountId>` (when multiple accounts exist)
+### Configured MCP tools
+
+Call an MCP tool by its agent-facing name, `<server>__<tool>`, for example `granola__list_meetings`. The same policy applies. To block it, use `tools.deny: ["<server>__<tool>"]` or `["<server>__*"]`.
+
+Each call opens a new connection to the MCP server, so it is slower than in an agent turn. Servers with `oauth.identity: "per-requester"` are not available. If the server cannot connect, you get **500** with its error.
+
+### Context headers
+
+Group policies can use these optional headers:
+
+| Header                       | Meaning                                 |
+| ---------------------------- | --------------------------------------- |
+| `x-openclaw-message-channel` | Channel, such as `slack` or `telegram`. |
+| `x-openclaw-account-id`      | Account, when you have several.         |
+| `x-openclaw-message-to`      | Delivery target.                        |
+| `x-openclaw-thread-id`       | Thread.                                 |
 
 ## Responses
 
-- `200` → `{ ok: true, result }`
-- `400` → `{ ok: false, error: { type, message } }` (invalid request or tool input error)
-- `401` → unauthorized
-- `429` → auth rate-limited (`Retry-After` set)
-- `404` → tool not available (not found or not allowlisted)
-- `405` → method not allowed
-- `500` → `{ ok: false, error: { type, message } }` (unexpected tool execution error; sanitized message)
+| Status | Meaning                                                                                                    |
+| ------ | ---------------------------------------------------------------------------------------------------------- |
+| `200`  | `{ ok: true, result }`                                                                                     |
+| `400`  | `{ ok: false, error: { type, message } }` (invalid request or tool input error)                            |
+| `401`  | Unauthorized                                                                                               |
+| `403`  | `{ ok: false, error: { type, message, requiresApproval? } }` (tool call blocked by policy)                 |
+| `404`  | Tool not available (not found or not allowlisted)                                                          |
+| `405`  | Method not allowed                                                                                         |
+| `408`  | Request body read timed out                                                                                |
+| `413`  | Request body exceeded the max payload size                                                                 |
+| `429`  | Auth rate-limited (`Retry-After` set)                                                                      |
+| `500`  | `{ ok: false, error: { type, message } }` (the tool failed; it may have run, so check before you retry)    |
+| `503`  | The Gateway is starting or the plugin reloaded. The tool did not run. Retry after the `Retry-After` delay. |
 
 ## Example
 
@@ -159,3 +136,8 @@ curl -sS http://127.0.0.1:18789/tools/invoke \
     "args": {}
   }'
 ```
+
+## Related
+
+- [Gateway protocol](/gateway/protocol)
+- [Tools and plugins](/tools)

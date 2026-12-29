@@ -1,84 +1,143 @@
-import type { Api, Context, Model } from "@mariozechner/pi-ai";
+import { getAiTransportHost, type AiTransformTransportMessages } from "@openclaw/ai";
+import {
+  prepareModelBoundThinkingReplay,
+  withoutAnthropicProgressUpdateSignature,
+} from "@openclaw/ai/internal/anthropic";
+import { OPENAI_RESPONSES_APIS } from "@openclaw/ai/internal/openai-responses-payload-policy";
+import {
+  boundToolCallArgumentsForReplay,
+  FAILED_ASSISTANT_REPLAY_TEXT,
+  isReasoningOnlyLengthAssistantTurn,
+  projectLegacyRuntimeContextMessage,
+  resolveFailedAssistantReplay,
+} from "@openclaw/ai/internal/shared";
+import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  isSyntheticMissingToolResult,
+  isToolUseResultPairingCanonical,
+  isStoppedRunToolResultText,
+  SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY,
+} from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import type { Context } from "../llm/types.js";
+import { sanitizeToolUseResultPairing } from "./session-transcript-repair.js";
 
-type PendingToolCall = { id: string; name: string };
-
-function appendMissingToolResults(
-  result: Context["messages"],
-  pendingToolCalls: PendingToolCall[],
-  existingToolResultIds: ReadonlySet<string>,
-): void {
-  for (const toolCall of pendingToolCalls) {
-    if (!existingToolResultIds.has(toolCall.id)) {
-      result.push({
-        role: "toolResult",
-        toolCallId: toolCall.id,
-        toolName: toolCall.name,
-        content: [{ type: "text", text: "No result provided" }],
-        isError: true,
-        timestamp: Date.now(),
-      });
-    }
-  }
-}
+const SYNTHETIC_TOOL_RESULT_APIS = new Set<string>([
+  "anthropic-messages",
+  "openclaw-anthropic-messages-transport",
+  "bedrock-converse-stream",
+  "google-generative-ai",
+  "openclaw-google-generative-ai-transport",
+  ...OPENAI_RESPONSES_APIS,
+]);
 
 export function transformTransportMessages(
-  messages: Context["messages"],
-  model: Model<Api>,
-  normalizeToolCallId?: (
-    id: string,
-    targetModel: Model<Api>,
-    source: { provider: string; api: Api; model: string },
-  ) => string,
+  messages: Parameters<AiTransformTransportMessages>[0],
+  model: Parameters<AiTransformTransportMessages>[1],
+  normalizeToolCallId?: Parameters<AiTransformTransportMessages>[2],
+  options?: Parameters<AiTransformTransportMessages>[3],
 ): Context["messages"] {
+  const syntheticToolResultText = OPENAI_RESPONSES_APIS.has(model.api)
+    ? "aborted"
+    : DEFAULT_MISSING_TOOL_RESULT_TEXT;
   const toolCallIdMap = new Map<string, string>();
+  const thinkingReplay = prepareModelBoundThinkingReplay(model);
+  const immutable = getAiTransportHost().immutableData;
+  let hasCrossModelAsyncCalls = false;
   const transformed = messages.map((msg) => {
-    if (msg.role === "user") {
-      return msg;
-    }
     if (msg.role === "toolResult") {
+      const normalizeRepairText =
+        isSyntheticMissingToolResult(msg) &&
+        (msg.content.length !== 1 ||
+          msg.content[0]?.type !== "text" ||
+          (msg.content[0].text !== syntheticToolResultText &&
+            !isStoppedRunToolResultText(msg.content[0].text)));
+      const result = normalizeRepairText
+        ? {
+            ...msg,
+            content: [{ type: "text" as const, text: syntheticToolResultText }],
+            details: {
+              ...(isRecord(msg.details) ? msg.details : {}),
+              [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: true,
+            },
+          }
+        : msg;
       const normalizedId = toolCallIdMap.get(msg.toolCallId);
       return normalizedId && normalizedId !== msg.toolCallId
-        ? { ...msg, toolCallId: normalizedId }
-        : msg;
+        ? { ...result, toolCallId: normalizedId }
+        : result;
+    }
+    if (msg.role === "user") {
+      return projectLegacyRuntimeContextMessage(msg, immutable);
     }
     if (msg.role !== "assistant") {
       return msg;
     }
+    const modelBoundThinkingReplayMode = thinkingReplay({
+      provider: msg.provider,
+      api: msg.api,
+      modelId: msg.model,
+      responseModelId: msg.responseModel,
+    });
     const isSameModel =
-      msg.provider === model.provider && msg.api === model.api && msg.model === model.id;
+      modelBoundThinkingReplayMode === "preserve" ||
+      (msg.provider === model.provider && msg.api === model.api && msg.model === model.id);
+    const sourceContent = Array.isArray(msg.content)
+      ? msg.content
+      : msg.content != null && typeof msg.content === "object"
+        ? ([msg.content] as typeof msg.content)
+        : [];
     const content: typeof msg.content = [];
-    for (const block of msg.content) {
+    for (const block of sourceContent) {
       if (block.type === "thinking") {
-        if (block.redacted) {
-          if (isSameModel) {
-            content.push(block);
-          }
+        if (modelBoundThinkingReplayMode === "drop") {
           continue;
         }
-        if (isSameModel && block.thinkingSignature) {
-          content.push(block);
-          continue;
+        if (
+          block.redacted
+            ? isSameModel
+            : (isSameModel && block.thinkingSignature) || block.thinking.trim()
+        ) {
+          content.push(isSameModel ? block : { type: "text", text: block.thinking });
         }
-        if (!block.thinking.trim()) {
-          continue;
-        }
-        content.push(isSameModel ? block : { type: "text", text: block.thinking });
         continue;
       }
       if (block.type === "text") {
-        content.push(isSameModel ? block : { type: "text", text: block.text });
+        if (isSameModel) {
+          content.push(
+            modelBoundThinkingReplayMode === "drop"
+              ? withoutAnthropicProgressUpdateSignature(block)
+              : block,
+          );
+        } else {
+          content.push({ type: "text", text: block.text });
+        }
         continue;
       }
       if (block.type !== "toolCall") {
         content.push(block);
         continue;
       }
-      let normalizedToolCall = block;
-      if (!isSameModel && block.thoughtSignature) {
+      let normalizedToolCall =
+        options?.toolArgumentReplay === "raw" ? block : boundToolCallArgumentsForReplay(block);
+      if (!isSameModel && block.async) {
+        hasCrossModelAsyncCalls = true;
+        normalizedToolCall = { ...normalizedToolCall };
+        delete normalizedToolCall.async;
+      }
+      if (
+        !isSameModel &&
+        block.thoughtSignature &&
+        options?.preserveCrossModelToolCallThoughtSignature !== true
+      ) {
         normalizedToolCall = { ...normalizedToolCall };
         delete normalizedToolCall.thoughtSignature;
+        delete normalizedToolCall.thoughtSignatureFormat;
       }
-      if (!isSameModel && normalizeToolCallId) {
+      if (
+        (!isSameModel || options?.normalizeSameModelToolCallIds === true) &&
+        normalizeToolCallId
+      ) {
         const normalizedId = normalizeToolCallId(block.id, model, msg);
         if (normalizedId !== block.id) {
           toolCallIdMap.set(block.id, normalizedId);
@@ -87,44 +146,40 @@ export function transformTransportMessages(
       }
       content.push(normalizedToolCall);
     }
-    return { ...msg, content };
+    return Array.isArray(msg.content) &&
+      Object.isFrozen(msg) &&
+      Object.isFrozen(msg.content) &&
+      content.length === msg.content.length &&
+      content.every((block, index) => block === msg.content[index])
+      ? msg
+      : { ...msg, content };
   });
+  const requiresPairing = SYNTHETIC_TOOL_RESULT_APIS.has(model.api) || hasCrossModelAsyncCalls;
+  let replayLength = 0;
+  transformed.forEach((msg, index) => {
+    const original = messages[index];
+    if (original && isReasoningOnlyLengthAssistantTurn(original)) {
+      return;
+    }
+    const replay = original
+      ? resolveFailedAssistantReplay(original, { pairingAware: requiresPairing })
+      : "keep";
+    if (replay !== "drop") {
+      transformed[replayLength++] =
+        replay === "marker"
+          ? { ...msg, content: [{ type: "text", text: FAILED_ASSISTANT_REPLAY_TEXT }] }
+          : msg;
+    }
+  });
+  transformed.length = replayLength;
 
-  const result: Context["messages"] = [];
-  let pendingToolCalls: PendingToolCall[] = [];
-  let existingToolResultIds = new Set<string>();
-  for (const msg of transformed) {
-    if (msg.role === "assistant") {
-      if (pendingToolCalls.length > 0) {
-        appendMissingToolResults(result, pendingToolCalls, existingToolResultIds);
-        pendingToolCalls = [];
-        existingToolResultIds = new Set();
-      }
-      if (msg.stopReason === "error" || msg.stopReason === "aborted") {
-        continue;
-      }
-      const toolCalls = msg.content.filter(
-        (block): block is Extract<(typeof msg.content)[number], { type: "toolCall" }> =>
-          block.type === "toolCall",
-      );
-      if (toolCalls.length > 0) {
-        pendingToolCalls = toolCalls.map((block) => ({ id: block.id, name: block.name }));
-        existingToolResultIds = new Set();
-      }
-      result.push(msg);
-      continue;
-    }
-    if (msg.role === "toolResult") {
-      existingToolResultIds.add(msg.toolCallId);
-      result.push(msg);
-      continue;
-    }
-    if (pendingToolCalls.length > 0) {
-      appendMissingToolResults(result, pendingToolCalls, existingToolResultIds);
-      pendingToolCalls = [];
-      existingToolResultIds = new Set();
-    }
-    result.push(msg);
+  if (!requiresPairing || isToolUseResultPairingCanonical(transformed)) {
+    return transformed;
   }
-  return result;
+
+  return sanitizeToolUseResultPairing(transformed, {
+    erroredAssistantResultPolicy: "drop",
+    missingToolResultText: syntheticToolResultText,
+    preserveUnframedToolResults: options?.preserveUnframedToolResults,
+  }) as Context["messages"];
 }

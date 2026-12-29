@@ -1,53 +1,28 @@
-import { describe, expect, it } from "vitest";
-import { resolvePairingCommandAuthState } from "./pair-command-auth.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { resolveAuthLabel } from "./pair-command-auth.js";
 
-describe("device-pair pairing command auth", () => {
-  it("treats non-gateway channels as external approvals", () => {
-    expect(
-      resolvePairingCommandAuthState({
-        channel: "telegram",
-        gatewayClientScopes: undefined,
-      }),
-    ).toEqual({
-      isInternalGatewayCaller: false,
-      isMissingInternalPairingPrivilege: false,
-      approvalCallerScopes: undefined,
-    });
-  });
+afterEach(() => vi.unstubAllEnvs());
 
-  it("fails closed for webchat when scopes are absent", () => {
-    expect(
-      resolvePairingCommandAuthState({
-        channel: "webchat",
-        gatewayClientScopes: undefined,
-      }),
-    ).toEqual({
-      isInternalGatewayCaller: true,
-      isMissingInternalPairingPrivilege: true,
-      approvalCallerScopes: [],
-    });
-  });
+it.each(["environment", "mixed"])(
+  "labels the Gateway password mode with %s credentials",
+  (source) => {
+    vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "fixture-token");
+    vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", source === "environment" ? "fixture-password" : "");
+    const auth = source === "mixed" ? { password: "fixture-password" } : {};
+    expect(resolveAuthLabel({ gateway: { auth } })).toEqual({ label: "password" });
+  },
+);
 
-  it("accepts pairing and admin scopes for internal callers", () => {
-    expect(
-      resolvePairingCommandAuthState({
-        channel: "webchat",
-        gatewayClientScopes: ["operator.write", "operator.pairing"],
-      }),
-    ).toEqual({
-      isInternalGatewayCaller: true,
-      isMissingInternalPairingPrivilege: false,
-      approvalCallerScopes: ["operator.write", "operator.pairing"],
-    });
-    expect(
-      resolvePairingCommandAuthState({
-        channel: "webchat",
-        gatewayClientScopes: ["operator.admin"],
-      }),
-    ).toEqual({
-      isInternalGatewayCaller: true,
-      isMissingInternalPairingPrivilege: false,
-      approvalCallerScopes: ["operator.admin"],
-    });
+it.each(["token", "password"] as const)("keeps an explicit %s mode", (mode) => {
+  vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "fixture-token");
+  vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "fixture-password");
+  expect(resolveAuthLabel({ gateway: { auth: { mode } } })).toEqual({ label: mode });
+});
+
+it("keeps the missing-credentials message", () => {
+  vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "");
+  vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "");
+  expect(resolveAuthLabel({ gateway: { auth: {} } })).toEqual({
+    error: "Gateway auth is not configured (no token or password).",
   });
 });

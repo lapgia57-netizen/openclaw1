@@ -1,15 +1,15 @@
 ---
+summary: "Install and configure Node.js for OpenClaw - version requirements, install options, and PATH troubleshooting"
 title: "Node.js"
-summary: "Install and configure Node.js for OpenClaw — version requirements, install options, and PATH troubleshooting"
 read_when:
   - "You need to install Node.js before installing OpenClaw"
   - "You installed OpenClaw but `openclaw` is command not found"
   - "npm install -g fails with permissions or PATH issues"
 ---
 
-# Node.js
+OpenClaw requires **Node 24.16.0+ on the 24.x line, or Node 26.1.0+**. **Use Node 26**: it starts the Gateway faster and uses less memory. Node 22, 23, and 25 are unsupported.
 
-OpenClaw requires **Node 22.14 or newer**. **Node 24 is the default and recommended runtime** for installs, CI, and release workflows. Node 22 remains supported via the active LTS line. The [installer script](/install#alternative-install-methods) will detect and install Node automatically — this page is for when you want to set up Node yourself and make sure everything is wired up correctly (versions, PATH, global installs).
+The [installer script](/install#recommended-installer-script) installs Node for you when it is missing: Node 26 on macOS, Node 24 LTS on Linux. Use this page to set up Node yourself or fix a PATH problem.
 
 ## Check your version
 
@@ -17,7 +17,56 @@ OpenClaw requires **Node 22.14 or newer**. **Node 24 is the default and recommen
 node -v
 ```
 
-If this prints `v24.x.x` or higher, you're on the recommended default. If it prints `v22.14.x` or higher, you're on the supported Node 22 LTS path, but we still recommend upgrading to Node 24 when convenient. If Node isn't installed or the version is too old, pick an install method below.
+| Version                                     | Status                                         |
+| ------------------------------------------- | ---------------------------------------------- |
+| `v26.15.1` or newer                         | Recommended                                    |
+| `v24.24.0` or newer 24.x                    | Supported LTS                                  |
+| `v26.1.0`–`v26.15.0`, `v24.16.0`–`v24.23.x` | Accepted, but missing security fixes. Upgrade. |
+| Node 27, including development builds       | Accepted                                       |
+| Node 22, 23, 25, and 24/26 prereleases      | Unsupported                                    |
+
+Node 26 before 26.15.1 is affected by CVE-2026-143945, a critical `JSON.parse` memory corruption. Startup, Doctor, updates, and the security audit warn about it.
+
+In the Control UI, admins can open **Notifications → System** to see a security warning
+for the Node.js version running the Gateway. Updating Node in your shell does not
+change a running service: restart the Gateway with the patched runtime, then reconnect
+to verify the fix.
+
+Upgrade Node before updating OpenClaw to avoid SQLite TEXT truncation. See [Node.js compatibility](/install/node-compatibility) for the SQLite safety floors and macOS/ARMv7 support limits.
+
+### Update from the CLI
+
+If you run `openclaw` with an incompatible Node.js, it looks for a compatible one
+and retries your command with it. It checks OpenClaw's private runtime, the managed
+Gateway service, PATH, nvm, fnm, Volta, and Homebrew.
+
+Set version-manager roots in your shell environment. `.env` values are not used for
+this search. Relative PATH entries and runtimes inside the current directory are
+skipped.
+
+If none is found and you are in an interactive terminal, the CLI offers:
+
+```text
+Update NodeJS: Y/N [N]:
+```
+
+- **Y** downloads a checksum-verified Node.js to `~/.openclaw/tools/cli-node` (or under `OPENCLAW_HOME`) and retries the command. It does not change your system Node.js or shell settings. Later commands reuse it whenever the active Node.js is incompatible.
+- **N** or Enter changes nothing and shows manual upgrade steps.
+
+The download supports macOS, Windows, and glibc-based Linux on x64/ARM64. Install Node yourself on Alpine/musl and other architectures. Non-interactive, CI, JSON, and `--yes` runs never prompt or install Node at startup. `hooks relay` and `webhooks gmail run` always need a compatible Node.js on PATH.
+
+### Node requirements during an update
+
+`openclaw update` checks the new release's Node requirements before replacing
+anything. If the current Node cannot run it, the updater uses a compatible installed
+Node or downloads a private one on the platforms above. This also works with `--yes`
+and `--json`.
+
+After you switch Node versions with a version manager, `openclaw update` updates the
+installation you ran it from and points its Gateway service there. On Windows, with
+`--no-restart`, or when the service definition cannot be changed, it updates the
+service's own installation instead and does not repoint the service. Update pinned crontab paths and external schedulers
+yourself.
 
 ## Install Node
 
@@ -46,6 +95,8 @@ If this prints `v24.x.x` or higher, you're on the recommended default. If it pri
     sudo dnf install nodejs
     ```
 
+    Some distro Node packages use an unsafe system SQLite library. The OpenClaw installer detects this and uses its own Node runtime without removing the distro package.
+
     Or use a version manager (see below).
 
   </Tab>
@@ -70,23 +121,27 @@ If this prints `v24.x.x` or higher, you're on the recommended default. If it pri
 <Accordion title="Using a version manager (nvm, fnm, mise, asdf)">
   Version managers let you switch between Node versions easily. Popular options:
 
-- [**fnm**](https://github.com/Schniz/fnm) — fast, cross-platform
-- [**nvm**](https://github.com/nvm-sh/nvm) — widely used on macOS/Linux
-- [**mise**](https://mise.jdx.dev/) — polyglot (Node, Python, Ruby, etc.)
+- [**fnm**](https://github.com/Schniz/fnm) - fast, cross-platform
+- [**nvm**](https://github.com/nvm-sh/nvm) - widely used on macOS/Linux
+- [**mise**](https://mise.jdx.dev/) - polyglot (Node, Python, Ruby, etc.)
 
 Example with fnm:
 
 ```bash
-fnm install 24
-fnm use 24
+fnm install 26
+fnm use 26
 ```
 
   <Warning>
-  Make sure your version manager is initialized in your shell startup file (`~/.zshrc` or `~/.bashrc`). If it isn't, `openclaw` may not be found in new terminal sessions because the PATH won't include Node's bin directory.
+  Initialize your version manager in your shell startup file (`${ZDOTDIR:-$HOME}/.zshrc` for zsh or `~/.bashrc` for Bash). If you skip this, `openclaw` may not be found in new terminal sessions because PATH won't include Node's bin directory.
   </Warning>
 </Accordion>
 
 ## Troubleshooting
+
+### Homebrew upgrades while the Gateway is running
+
+Restart the Gateway after upgrading Node with Homebrew. Until then it keeps running on the old version, and some tasks can fail and ask you to restart.
 
 ### `openclaw: command not found`
 
@@ -109,7 +164,7 @@ This almost always means npm's global bin directory isn't on your PATH.
   <Step title="Add it to your shell startup file">
     <Tabs>
       <Tab title="macOS / Linux">
-        Add to `~/.zshrc` or `~/.bashrc`:
+        Add to `${ZDOTDIR:-$HOME}/.zshrc` for zsh or `~/.bashrc` for Bash:
 
         ```bash
         export PATH="$(npm prefix -g)/bin:$PATH"
@@ -135,10 +190,10 @@ npm config set prefix "$HOME/.npm-global"
 export PATH="$HOME/.npm-global/bin:$PATH"
 ```
 
-Add the `export PATH=...` line to your `~/.bashrc` or `~/.zshrc` to make it permanent.
+Add the `export PATH=...` line to `~/.bashrc` for Bash or `${ZDOTDIR:-$HOME}/.zshrc` for zsh to make it permanent.
 
 ## Related
 
-- [Install Overview](/install) — all installation methods
-- [Updating](/install/updating) — keeping OpenClaw up to date
-- [Getting Started](/start/getting-started) — first steps after install
+- [Install Overview](/install) - all installation methods
+- [Updating](/install/updating) - keeping OpenClaw up to date
+- [Getting Started](/start/getting-started) - first steps after install

@@ -1,50 +1,37 @@
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import type { OpenClawConfig } from "./runtime-api.js";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  normalizeSessionDeliveryState,
+  upsertSessionEntry,
+} from "openclaw/plugin-sdk/session-store-runtime";
+import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterAll, describe, expect, it } from "vitest";
 import { resolveMatrixOutboundSessionRoute } from "./session-route.js";
 
-const tempDirs = new Set<string>();
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
+  afterAll(async () => {
+    await closeOpenClawAgentDatabasesAsync(sessionRoot);
+    cleanup();
+  });
+});
+const sessionRoot = tempDirs.make("matrix-session-route-");
 const currentDmSessionKey = "agent:main:matrix:channel:!dm:example.org";
 type MatrixChannelConfig = NonNullable<NonNullable<OpenClawConfig["channels"]>["matrix"]>;
 
-const perRoomDmMatrixConfig = {
-  dm: {
-    sessionScope: "per-room",
-  },
-} satisfies MatrixChannelConfig;
+const perRoomDmMatrixConfig = { dm: { sessionScope: "per-room" } } satisfies MatrixChannelConfig;
 
-const defaultAccountPerRoomDmMatrixConfig = {
-  defaultAccount: "ops",
-  accounts: {
-    ops: {
-      dm: {
-        sessionScope: "per-room",
-      },
-    },
-  },
-} satisfies MatrixChannelConfig;
-
-function createTempStore(entries: Record<string, unknown>): string {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "matrix-session-route-"));
-  tempDirs.add(tempDir);
-  const storePath = path.join(tempDir, "sessions.json");
-  fs.writeFileSync(storePath, JSON.stringify(entries), "utf8");
-  return storePath;
-}
-
-function createMatrixRouteConfig(
-  entries: Record<string, unknown>,
+async function createMatrixRouteConfig(
+  entry: SessionEntry,
   matrix: MatrixChannelConfig = perRoomDmMatrixConfig,
-): OpenClawConfig {
+): Promise<OpenClawConfig> {
+  const tempDir = tempDirs.make("case-", sessionRoot);
+  const storePath = path.join(tempDir, "sessions.json");
+  await upsertSessionEntry({ sessionKey: currentDmSessionKey, storePath, entry });
   return {
-    session: {
-      store: createTempStore(entries),
-    },
-    channels: {
-      matrix,
-    },
+    session: { store: storePath },
+    channels: { matrix },
   } satisfies OpenClawConfig;
 }
 
@@ -55,261 +42,198 @@ function createStoredDirectDmSession(
     accountId?: string | null;
     nativeChannelId?: string;
     nativeDirectUserId?: string;
-    lastTo?: string;
-    lastAccountId?: string;
+    chatType?: "direct" | "channel";
   } = {},
-): Record<string, unknown> {
+): SessionEntry {
   const accountId = params.accountId === null ? undefined : (params.accountId ?? "ops");
   const to = params.to ?? "room:!dm:example.org";
-  const accountMetadata = accountId ? { accountId } : {};
-  const nativeMetadata = {
-    ...(params.nativeChannelId ? { nativeChannelId: params.nativeChannelId } : {}),
-    ...(params.nativeDirectUserId ? { nativeDirectUserId: params.nativeDirectUserId } : {}),
-  };
+  const chatType = params.chatType ?? "direct";
   return {
     sessionId: "sess-1",
     updatedAt: Date.now(),
-    chatType: "direct",
-    origin: {
-      chatType: "direct",
-      from: params.from ?? "matrix:@alice:example.org",
-      to,
-      ...nativeMetadata,
-      ...accountMetadata,
-    },
-    deliveryContext: {
-      channel: "matrix",
-      to,
-      ...accountMetadata,
-    },
-    ...(params.lastTo ? { lastTo: params.lastTo } : {}),
-    ...(params.lastAccountId ? { lastAccountId: params.lastAccountId } : {}),
+    chatType,
+    delivery: normalizeSessionDeliveryState({
+      origin: {
+        ...params,
+        accountId,
+        chatType,
+        from: params.from ?? "matrix:@alice:example.org",
+        to,
+      },
+      context: { channel: "matrix", to, accountId },
+    }),
   };
 }
 
-function createStoredChannelSession(): Record<string, unknown> {
-  return {
-    sessionId: "sess-1",
-    updatedAt: Date.now(),
-    chatType: "channel",
-    origin: {
-      chatType: "channel",
-      from: "matrix:channel:!ops:example.org",
-      to: "room:!ops:example.org",
-      nativeChannelId: "!ops:example.org",
-      nativeDirectUserId: "@alice:example.org",
-      accountId: "ops",
-    },
-    deliveryContext: {
-      channel: "matrix",
-      to: "room:!ops:example.org",
-      accountId: "ops",
-    },
-    lastTo: "room:!ops:example.org",
-    lastAccountId: "ops",
-  };
-}
-
-function resolveUserRoute(params: { cfg: OpenClawConfig; accountId?: string; target?: string }) {
+function resolveUserRoute(params: {
+  cfg: OpenClawConfig;
+  accountId?: string;
+  target?: string;
+  currentSessionKey?: string;
+}) {
   const target = params.target ?? "@alice:example.org";
   return resolveMatrixOutboundSessionRoute({
     cfg: params.cfg,
     agentId: "main",
-    ...(params.accountId ? { accountId: params.accountId } : {}),
-    currentSessionKey: currentDmSessionKey,
+    accountId: params.accountId,
+    currentSessionKey: params.currentSessionKey ?? currentDmSessionKey,
     target,
-    resolvedTarget: {
-      to: target,
-      kind: "user",
-      source: "normalized",
-    },
+    resolvedTarget: { to: target, kind: "user", source: "normalized" },
   });
 }
 
-afterEach(() => {
-  for (const tempDir of tempDirs) {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+function expectCurrentDmRoomRoute(
+  route: Awaited<ReturnType<typeof resolveMatrixOutboundSessionRoute>>,
+) {
+  expect(expectRoute(route)).toMatchObject({
+    sessionKey: currentDmSessionKey,
+    baseSessionKey: currentDmSessionKey,
+    peer: { kind: "channel", id: "!dm:example.org" },
+    chatType: "direct",
+    from: "matrix:@alice:example.org",
+    to: "room:!dm:example.org",
+    recipientSessionExact: true,
+  });
+}
+
+function expectFallbackUserRoute(
+  route: Awaited<ReturnType<typeof resolveMatrixOutboundSessionRoute>>,
+  params?: {
+    userId?: string;
+  },
+) {
+  const userId = params?.userId ?? "@alice:example.org";
+  expect(expectRoute(route)).toMatchObject({
+    sessionKey: "agent:main:main",
+    baseSessionKey: "agent:main:main",
+    peer: { kind: "direct", id: userId },
+    chatType: "direct",
+    from: `matrix:${userId}`,
+    to: `room:${userId}`,
+    recipientSessionExact: false,
+  });
+}
+
+function expectRoute(route: Awaited<ReturnType<typeof resolveMatrixOutboundSessionRoute>>) {
+  if (!route) {
+    throw new Error("Expected Matrix route");
   }
-  tempDirs.clear();
-});
+  return route;
+}
 
 describe("resolveMatrixOutboundSessionRoute", () => {
-  it("reuses the current DM room session for same-user sends when Matrix DMs are per-room", () => {
-    const cfg = createMatrixRouteConfig({
-      [currentDmSessionKey]: createStoredDirectDmSession(),
-    });
-
-    const route = resolveUserRoute({
-      cfg,
-      accountId: "ops",
-    });
-
-    expect(route).toMatchObject({
-      sessionKey: currentDmSessionKey,
-      baseSessionKey: currentDmSessionKey,
-      peer: { kind: "channel", id: "!dm:example.org" },
-      chatType: "direct",
-      from: "matrix:@alice:example.org",
-      to: "room:!dm:example.org",
-    });
-  });
-
-  it("falls back to user-scoped routing when the current session is for another DM peer", () => {
-    const cfg = createMatrixRouteConfig({
-      [currentDmSessionKey]: createStoredDirectDmSession({ from: "matrix:@bob:example.org" }),
-    });
-
-    const route = resolveUserRoute({
-      cfg,
-      accountId: "ops",
-    });
-
-    expect(route).toMatchObject({
-      sessionKey: "agent:main:main",
-      baseSessionKey: "agent:main:main",
-      peer: { kind: "direct", id: "@alice:example.org" },
-      chatType: "direct",
-      from: "matrix:@alice:example.org",
-      to: "room:@alice:example.org",
-    });
-  });
-
-  it("falls back to user-scoped routing when the current session belongs to another Matrix account", () => {
-    const cfg = createMatrixRouteConfig({
-      [currentDmSessionKey]: createStoredDirectDmSession(),
-    });
-
-    const route = resolveUserRoute({
-      cfg,
-      accountId: "support",
-    });
-
-    expect(route).toMatchObject({
-      sessionKey: "agent:main:main",
-      baseSessionKey: "agent:main:main",
-      peer: { kind: "direct", id: "@alice:example.org" },
-      chatType: "direct",
-      from: "matrix:@alice:example.org",
-      to: "room:@alice:example.org",
-    });
-  });
-
-  it("reuses the canonical DM room after user-target outbound metadata overwrites latest to fields", () => {
-    const cfg = createMatrixRouteConfig({
-      [currentDmSessionKey]: createStoredDirectDmSession({
-        from: "matrix:@bob:example.org",
-        to: "room:@bob:example.org",
-        nativeChannelId: "!dm:example.org",
-        nativeDirectUserId: "@alice:example.org",
-        lastTo: "room:@bob:example.org",
-        lastAccountId: "ops",
-      }),
-    });
-
-    const route = resolveUserRoute({
-      cfg,
-      accountId: "ops",
-    });
-
-    expect(route).toMatchObject({
-      sessionKey: currentDmSessionKey,
-      baseSessionKey: currentDmSessionKey,
-      peer: { kind: "channel", id: "!dm:example.org" },
-      chatType: "direct",
-      from: "matrix:@alice:example.org",
-      to: "room:!dm:example.org",
-    });
-  });
-
-  it("does not reuse the canonical DM room for a different Matrix user after latest metadata drift", () => {
-    const cfg = createMatrixRouteConfig({
-      [currentDmSessionKey]: createStoredDirectDmSession({
-        from: "matrix:@bob:example.org",
-        to: "room:@bob:example.org",
-        nativeChannelId: "!dm:example.org",
-        nativeDirectUserId: "@alice:example.org",
-        lastTo: "room:@bob:example.org",
-        lastAccountId: "ops",
-      }),
-    });
-
-    const route = resolveUserRoute({
-      cfg,
-      accountId: "ops",
-      target: "@bob:example.org",
-    });
-
-    expect(route).toMatchObject({
-      sessionKey: "agent:main:main",
-      baseSessionKey: "agent:main:main",
-      peer: { kind: "direct", id: "@bob:example.org" },
-      chatType: "direct",
+  const driftedSession = () =>
+    createStoredDirectDmSession({
       from: "matrix:@bob:example.org",
       to: "room:@bob:example.org",
+      nativeChannelId: "!dm:example.org",
+      nativeDirectUserId: "@alice:example.org",
+    });
+  it.each([
+    {
+      name: "another account",
+      session: createStoredDirectDmSession,
+      accountId: "support",
+      reuse: false,
+    },
+    {
+      name: "canonical peer after metadata drift",
+      session: driftedSession,
+      accountId: "ops",
+      reuse: true,
+    },
+    {
+      name: "different peer after metadata drift",
+      session: driftedSession,
+      accountId: "ops",
+      target: "@bob:example.org",
+      reuse: false,
+    },
+    {
+      name: "non-DM metadata",
+      session: () =>
+        createStoredDirectDmSession({
+          chatType: "channel",
+          from: "matrix:channel:!ops:example.org",
+          to: "room:!ops:example.org",
+          nativeChannelId: "!ops:example.org",
+          nativeDirectUserId: "@alice:example.org",
+        }),
+      accountId: "ops",
+      reuse: false,
+    },
+    {
+      name: "missing account metadata",
+      session: () => createStoredDirectDmSession({ accountId: null }),
+      matrix: { defaultAccount: "ops", accounts: { ops: perRoomDmMatrixConfig } },
+      reuse: true,
+    },
+  ])("routes $name", async ({ session, matrix, accountId, target, reuse }) => {
+    const route = await resolveUserRoute({
+      cfg: await createMatrixRouteConfig(session(), matrix),
+      accountId,
+      target,
+    });
+    if (reuse) {
+      expectCurrentDmRoomRoute(route);
+    } else {
+      expectFallbackUserRoute(route, { userId: target });
+    }
+  });
+
+  it("uses the Matrix thread root when replying to a child event", async () => {
+    const threadId = "$ThreadRoot:Example.Org";
+    const route = expectRoute(
+      await resolveMatrixOutboundSessionRoute({
+        cfg: {},
+        agentId: "main",
+        target: "room:!ops:example.org",
+        threadId,
+        replyToId: "$ReplyChild:Example.Org",
+      }),
+    );
+
+    expect(route.threadId).toBe(threadId);
+    expect(route.sessionKey).toBe(`agent:main:matrix:channel:!ops:example.org:thread:${threadId}`);
+  });
+
+  it("claims a room version 12 room id (no :server suffix) as canonical when DMs are room-scoped", async () => {
+    const route = await resolveMatrixOutboundSessionRoute({
+      cfg: { channels: { matrix: perRoomDmMatrixConfig } },
+      agentId: "main",
+      target: "room:!UIZ0YzC99dC1AyEM6mGl0_XNP8u8xeCCt_Zk8Uhkp70",
+    });
+
+    expect(route?.recipientSessionExact).toBe(true);
+  });
+
+  it("resolves per-room DM metadata from the base key when currentSessionKey has a thread suffix", async () => {
+    const threadedRoute = await resolveUserRoute({
+      cfg: await createMatrixRouteConfig(createStoredDirectDmSession()),
+      accountId: "ops",
+      currentSessionKey: `${currentDmSessionKey}:thread:$DmRoot:Example.Org`,
+    });
+
+    expect(expectRoute(threadedRoute)).toMatchObject({
+      sessionKey: `${currentDmSessionKey}:thread:$DmRoot:Example.Org`,
+      baseSessionKey: currentDmSessionKey,
+      to: "room:!dm:example.org",
+      threadId: "$DmRoot:Example.Org",
     });
   });
 
-  it("does not reuse a room after the session metadata was overwritten by a non-DM Matrix send", () => {
-    const cfg = createMatrixRouteConfig({
-      [currentDmSessionKey]: createStoredChannelSession(),
+  it('does not recover currentSessionKey threads for shared dmScope "main" DMs', async () => {
+    const route = await resolveUserRoute({
+      cfg: {},
+      target: "@alice:example.org",
+      currentSessionKey: "agent:main:main:thread:$DmRoot:Example.Org",
     });
 
-    const route = resolveUserRoute({
-      cfg,
-      accountId: "ops",
-    });
-
-    expect(route).toMatchObject({
+    expect(expectRoute(route)).toMatchObject({
       sessionKey: "agent:main:main",
       baseSessionKey: "agent:main:main",
-      peer: { kind: "direct", id: "@alice:example.org" },
-      chatType: "direct",
-      from: "matrix:@alice:example.org",
-      to: "room:@alice:example.org",
+      recipientSessionExact: true,
     });
-  });
-
-  it("uses the effective default Matrix account when accountId is omitted", () => {
-    const cfg = createMatrixRouteConfig(
-      {
-        [currentDmSessionKey]: createStoredDirectDmSession(),
-      },
-      defaultAccountPerRoomDmMatrixConfig,
-    );
-
-    const route = resolveUserRoute({
-      cfg,
-    });
-
-    expect(route).toMatchObject({
-      sessionKey: currentDmSessionKey,
-      baseSessionKey: currentDmSessionKey,
-      peer: { kind: "channel", id: "!dm:example.org" },
-      chatType: "direct",
-      from: "matrix:@alice:example.org",
-      to: "room:!dm:example.org",
-    });
-  });
-
-  it("reuses the current DM room when stored account metadata is missing", () => {
-    const cfg = createMatrixRouteConfig(
-      {
-        [currentDmSessionKey]: createStoredDirectDmSession({ accountId: null }),
-      },
-      defaultAccountPerRoomDmMatrixConfig,
-    );
-
-    const route = resolveUserRoute({
-      cfg,
-    });
-
-    expect(route).toMatchObject({
-      sessionKey: currentDmSessionKey,
-      baseSessionKey: currentDmSessionKey,
-      peer: { kind: "channel", id: "!dm:example.org" },
-      chatType: "direct",
-      from: "matrix:@alice:example.org",
-      to: "room:!dm:example.org",
-    });
+    expect(route?.threadId).toBeUndefined();
   });
 });

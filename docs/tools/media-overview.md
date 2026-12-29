@@ -1,60 +1,139 @@
 ---
-summary: "Unified landing page for media generation, understanding, and speech capabilities"
+summary: "Image, video, music, speech, and media-understanding capabilities at a glance"
 read_when:
-  - Looking for an overview of media capabilities
+  - Looking for an overview of OpenClaw's media capabilities
   - Deciding which media provider to configure
   - Understanding how async media generation works
-title: "Media Overview"
+title: "Media overview"
+sidebarTitle: "Media overview"
 ---
 
-# Media Generation and Understanding
+OpenClaw generates images, videos, and music, understands inbound media, and speaks
+replies aloud. The agent decides when to use each tool. A tool appears only when at
+least one provider for it is configured.
 
-OpenClaw generates images, videos, and music, understands inbound media (images, audio, video), and speaks replies aloud with text-to-speech. All media capabilities are tool-driven: the agent decides when to use them based on the conversation, and each tool only appears when at least one backing provider is configured.
+For live voice conversations, use [Talk mode](/nodes/talk).
 
-## Capabilities at a glance
+## Capabilities
 
-| Capability           | Tool             | Providers                                                                                    | What it does                                            |
-| -------------------- | ---------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| Image generation     | `image_generate` | ComfyUI, fal, Google, MiniMax, OpenAI, Vydra                                                 | Creates or edits images from text prompts or references |
-| Video generation     | `video_generate` | Alibaba, BytePlus, ComfyUI, fal, Google, MiniMax, OpenAI, Qwen, Runway, Together, Vydra, xAI | Creates videos from text, images, or existing videos    |
-| Music generation     | `music_generate` | ComfyUI, Google, MiniMax                                                                     | Creates music or audio tracks from text prompts         |
-| Text-to-speech (TTS) | `tts`            | ElevenLabs, Microsoft, MiniMax, OpenAI                                                       | Converts outbound replies to spoken audio               |
-| Media understanding  | (automatic)      | Any vision/audio-capable model provider, plus CLI fallbacks                                  | Summarizes inbound images, audio, and video             |
+<CardGroup cols={2}>
+  <Card title="Image generation" href="/tools/image-generation" icon="image">
+    Create and edit images from text prompts or reference images with
+    `image_generate`.
+  </Card>
+  <Card title="Video generation" href="/tools/video-generation" icon="video">
+    Text-to-video, image-to-video, and video-to-video with `video_generate`.
+  </Card>
+  <Card title="Music generation" href="/tools/music-generation" icon="music">
+    Generate music or audio tracks with `music_generate`.
+  </Card>
+  <Card title="Text-to-speech" href="/tools/tts" icon="microphone">
+    Convert replies to spoken audio with the `tts` tool or `tts` config.
+  </Card>
+  <Card title="Media understanding" href="/nodes/media-understanding" icon="eye">
+    Summarize inbound images, audio, and video.
+  </Card>
+  <Card title="Speech-to-text" href="/nodes/audio" icon="ear-listen">
+    Transcribe inbound voice messages and Voice Call audio.
+  </Card>
+  <Card title="Media playback" href="/nodes/media-playback" icon="play">
+    Play audio and video inline in the Control UI and native apps.
+  </Card>
+</CardGroup>
+
+## Local media files
+
+`view_image`, `pdf`, and reference inputs for `image_generate`, `music_generate`, and
+`video_generate` resolve relative paths from the task's working directory, including a
+Git worktree.
+
+| Session                             | Readable files                                                                                                                    |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Workspace-only access               | The session's approved root, plus the Gateway's media store (browser screenshots, inbound attachments). Other paths are rejected. |
+| Sandboxed                           | The sandbox filesystem only                                                                                                       |
+| Unsandboxed, without workspace-only | Also other host files, when tool policy allows `read`                                                                             |
 
 ## Provider capability matrix
 
-This table shows which providers support which media capabilities across the platform.
+These pages list the providers for each capability:
 
-| Provider   | Image | Video | Music | TTS | STT / Transcription | Media Understanding |
-| ---------- | ----- | ----- | ----- | --- | ------------------- | ------------------- |
-| Alibaba    |       | Yes   |       |     |                     |                     |
-| BytePlus   |       | Yes   |       |     |                     |                     |
-| ComfyUI    | Yes   | Yes   | Yes   |     |                     |                     |
-| Deepgram   |       |       |       |     | Yes                 |                     |
-| ElevenLabs |       |       |       | Yes |                     |                     |
-| fal        | Yes   | Yes   |       |     |                     |                     |
-| Google     | Yes   | Yes   | Yes   |     |                     | Yes                 |
-| Microsoft  |       |       |       | Yes |                     |                     |
-| MiniMax    | Yes   | Yes   | Yes   | Yes |                     |                     |
-| OpenAI     | Yes   | Yes   |       | Yes | Yes                 | Yes                 |
-| Qwen       |       | Yes   |       |     |                     |                     |
-| Runway     |       | Yes   |       |     |                     |                     |
-| Together   |       | Yes   |       |     |                     |                     |
-| Vydra      | Yes   | Yes   |       |     |                     |                     |
-| xAI        |       | Yes   |       |     |                     |                     |
+- [Image generation](/tools/image-generation#supported-providers)
+- [Video generation](/tools/video-generation#supported-providers)
+- [Music generation](/tools/music-generation#supported-providers)
+- [Text-to-speech](/tools/tts/quickstart#supported-providers)
+- [Media understanding and batch transcription](/nodes/media-understanding#provider-support-matrix)
 
-<Note>
-Media understanding uses any vision-capable or audio-capable model registered in your provider config. The table above highlights providers with dedicated media-understanding support; most LLM providers with multimodal models (Anthropic, Google, OpenAI, etc.) can also understand inbound media when configured as the active reply model.
-</Note>
+### Realtime transcription
 
-## How async generation works
+<!-- openclaw-plugin-inventory:realtime-transcription-start -->
 
-Video and music generation run as background tasks because provider processing typically takes 30 seconds to several minutes. When the agent calls `video_generate` or `music_generate`, OpenClaw submits the request to the provider, returns a task ID immediately, and tracks the job in the task ledger. The agent continues responding to other messages while the job runs. When the provider finishes, OpenClaw wakes the agent so it can post the finished media back into the original channel. Image generation and TTS are synchronous and complete inline with the reply.
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
 
-## Quick links
+These repository plugins serve realtime transcription, and availability on your host depends on installation, configuration, and credentials.
 
-- [Image Generation](/tools/image-generation) -- generating and editing images
-- [Video Generation](/tools/video-generation) -- text-to-video, image-to-video, and video-to-video
-- [Music Generation](/tools/music-generation) -- creating music and audio tracks
-- [Text-to-Speech](/tools/tts) -- converting replies to spoken audio
-- [Media Understanding](/nodes/media-understanding) -- understanding inbound images, audio, and video
+| Provider id  | Plugin                                      | Availability                                                  |
+| ------------ | ------------------------------------------- | ------------------------------------------------------------- |
+| `deepgram`   | [deepgram](/plugins/reference/deepgram)     | Included in OpenClaw                                          |
+| `elevenlabs` | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                          |
+| `google`     | [google](/plugins/reference/google)         | Included in OpenClaw                                          |
+| `mistral`    | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution) |
+| `openai`     | [openai](/plugins/reference/openai)         | Included in OpenClaw                                          |
+| `xai`        | [xai](/plugins/reference/xai)               | Included in OpenClaw                                          |
+
+<!-- openclaw-plugin-inventory:realtime-transcription-end -->
+
+### Realtime voice
+
+<!-- openclaw-plugin-inventory:realtime-voice-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve realtime voice, and availability on your host depends on installation, configuration, and credentials.
+
+| Provider id          | Plugin                              | Availability         |
+| -------------------- | ----------------------------------- | -------------------- |
+| `google`             | [google](/plugins/reference/google) | Included in OpenClaw |
+| `grok-voice`         | [xai](/plugins/reference/xai)       | Included in OpenClaw |
+| `openai`             | [openai](/plugins/reference/openai) | Included in OpenClaw |
+| `vllm-omni-duplex`   | [vllm](/plugins/reference/vllm)     | Included in OpenClaw |
+| `xai`                | [xai](/plugins/reference/xai)       | Included in OpenClaw |
+| `xai-realtime-voice` | [xai](/plugins/reference/xai)       | Included in OpenClaw |
+
+<!-- openclaw-plugin-inventory:realtime-voice-end -->
+
+Realtime voice is two-way audio for Talk `realtime` mode. Realtime transcription is
+one-way audio-to-text.
+
+## Async vs synchronous
+
+Image, video, and music generation run in the background in chat sessions. The tool
+returns a task id, and the agent keeps responding to other messages. When the provider
+finishes, the agent posts the result. If the agent cannot reply, OpenClaw sends the media
+directly. Video can take from 30 seconds to several minutes.
+
+Text-to-speech is synchronous and attaches audio to the reply.
+
+## Speech-to-text and Voice Call
+
+Any configured provider that supports audio transcription can transcribe voice messages
+through `tools.media.audio`. To list the providers on your host, run
+`openclaw capability audio providers`. See the
+[provider matrix](/nodes/media-understanding#provider-support-matrix).
+
+For live audio, use a [realtime transcription](#realtime-transcription) provider or
+[Talk mode](/nodes/talk).
+
+## Provider mappings (how vendors split across surfaces)
+
+See the [Plugin inventory](/plugins/plugin-inventory) for each plugin's declared capabilities.
+
+## Related
+
+- [Image generation](/tools/image-generation)
+- [Video generation](/tools/video-generation)
+- [Music generation](/tools/music-generation)
+- [Text-to-speech](/tools/tts)
+- [Media playback](/nodes/media-playback)
+- [Media understanding](/nodes/media-understanding)
+- [Audio nodes](/nodes/audio)
+- [Talk mode](/nodes/talk)

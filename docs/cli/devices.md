@@ -3,171 +3,228 @@ summary: "CLI reference for `openclaw devices` (device pairing + token rotation/
 read_when:
   - You are approving device pairing requests
   - You need to rotate or revoke device tokens
-title: "devices"
+title: "Devices"
 ---
 
 # `openclaw devices`
 
-Manage device pairing requests and device-scoped tokens.
+Approve devices that want to connect to the Gateway, and manage their access.
+
+## Common options
+
+| Flag                    | Description                                                    |
+| ----------------------- | -------------------------------------------------------------- |
+| `--url <url>`           | Gateway WebSocket URL. Default: `gateway.remote.url` when set. |
+| `--token <token>`       | Gateway token.                                                 |
+| `--password <password>` | Gateway password.                                              |
+| `--timeout <ms>`        | Request timeout.                                               |
+| `--json`                | JSON output.                                                   |
+
+<Warning>
+With `--url`, the CLI does not use saved or environment credentials. Pass `--token` or `--password` too.
+</Warning>
+
+## Permissions
+
+These commands need `operator.pairing`. You need `operator.admin` to:
+
+- approve a `node` or another role that is not `operator`
+- change or remove a device other than your own
+- approve or revoke operator access with more scopes than you have
+
+See [Operator scopes](/gateway/operator-scopes).
 
 ## Commands
 
 ### `openclaw devices list`
 
-List pending pairing requests and paired devices.
+Show pending requests and paired devices.
 
-```
+```bash
 openclaw devices list
 openclaw devices list --json
 ```
 
-Pending request output includes the requested role and scopes so approvals can
-be reviewed before you approve.
+If a paired device asks for more access, the list shows both the requested and the approved access. The device keeps its current access until you decide.
+
+Browsers marked `(OpenClaw ID)` (`managedBy: "openclaw-id"` in JSON) sign in through [OpenClaw ID](/concepts/experimental-features#openclaw-id-remote-access). Manage them on the **Access** page. `remove` and `revoke` refuse them, and `clear` keeps them.
+
+### `openclaw devices approve [requestId] [--latest]`
+
+Approve a request by its exact ID. Without an ID, or with `--latest`, the command only shows the newest request and exits `1`.
+
+```bash
+openclaw devices approve --latest
+openclaw devices approve <requestId>
+```
+
+Compare the requested role and scopes first, and approve only devices that you recognize. If a device asks again with other details, the request gets a new ID. Run `openclaw devices list` right before you approve.
+
+New nodes can also be approved automatically:
+
+| Setting                                  | Default | Effect                                                         |
+| ---------------------------------------- | ------- | -------------------------------------------------------------- |
+| `gateway.nodes.pairing.sshVerify`        | on      | Approve a new node when the Gateway verifies its key over SSH. |
+| `gateway.nodes.pairing.autoApproveCidrs` | off     | Approve new nodes from these addresses.                        |
+
+For manual approval only, set `sshVerify: false` and leave `autoApproveCidrs` unset. Neither applies to operators, browsers, or requests for more access.
+
+### `openclaw devices reject <requestId>`
+
+Decline a request. This does not ban the device; it can ask again.
+
+```bash
+openclaw devices reject <requestId>
+```
+
+### `openclaw devices join-code`
+
+Create a one-time link that connects a new node, with a command to paste on that machine. You need administrator access.
+
+```bash
+openclaw devices join-code
+openclaw devices join-code --json
+```
+
+Treat the link as a secret. The command includes `--session-host`, which lets the machine run whole agent sessions; leave it out on machines that should only run commands. See [Connect](/cli/connect). For Android and iOS, use [`openclaw qr`](/cli/qr) instead.
+
+JSON output has `joinUrl`, `command`, `serviceCommand` (without session hosting), `installedCommand` (for a machine that already has OpenClaw), and an optional `versionNote`.
+
+The new machine must be able to reach the link, over HTTPS unless it is a loopback address. If the Gateway has no such address, the command refuses to create a link. Set one of these:
+
+- `plugins.entries.device-pair.config.publicUrl`: always used first. It can include a path.
+- `gateway.publicOrigin`: the HTTPS address of your proxy, without a path. Also add the proxy to `gateway.trustedProxies`. Used when the Gateway finds no other address.
+
+On a local network without TLS, use a setup code instead. See [Gateway deployments that cannot host nodes](/nodes/node-host#gateway-deployments-that-cannot-host-nodes).
 
 ### `openclaw devices remove <deviceId>`
 
-Remove one paired device entry.
+Remove a paired device.
 
-When you are authenticated with a paired device token, non-admin callers can
-remove only **their own** device entry. Removing some other device requires
-`operator.admin`.
-
-```
+```bash
 openclaw devices remove <deviceId>
 openclaw devices remove <deviceId> --json
 ```
 
+### `openclaw devices rename --device <id> --name <label>`
+
+Give a device your own label, up to 64 characters. It stays when the device pairs again.
+
+```bash
+openclaw devices rename --device <deviceId> --name "Kitchen Mac"
+```
+
 ### `openclaw devices clear --yes [--pending]`
 
-Clear paired devices in bulk.
+Remove all paired devices. `--pending` also rejects all pending requests.
 
-```
+```bash
 openclaw devices clear --yes
 openclaw devices clear --yes --pending
 openclaw devices clear --yes --pending --json
 ```
 
-### `openclaw devices approve [requestId] [--latest]`
-
-Approve a pending device pairing request by exact `requestId`. If `requestId`
-is omitted or `--latest` is passed, OpenClaw only prints the selected pending
-request and exits; rerun approval with the exact request ID after verifying
-the details.
-
-Note: if a device retries pairing with changed auth details (role/scopes/public
-key), OpenClaw supersedes the previous pending entry and issues a new
-`requestId`. Run `openclaw devices list` right before approval to use the
-current ID.
-
-```
-openclaw devices approve
-openclaw devices approve <requestId>
-openclaw devices approve --latest
-```
-
-### `openclaw devices reject <requestId>`
-
-Reject a pending device pairing request.
-
-```
-openclaw devices reject <requestId>
-```
-
 ### `openclaw devices rotate --device <id> --role <role> [--scope <scope...>]`
 
-Rotate a device token for a specific role (optionally updating scopes).
-The target role must already exist in that device's approved pairing contract;
-rotation cannot mint a new unapproved role.
-If you omit `--scope`, later reconnects with the stored rotated token reuse that
-token's cached approved scopes. If you pass explicit `--scope` values, those
-become the stored scope set for future cached-token reconnects.
-Non-admin paired-device callers can rotate only their **own** device token.
-Also, any explicit `--scope` values must stay within the caller session's own
-operator scopes; rotation cannot mint a broader operator token than the caller
-already has.
+Replace a device's token for one role.
 
-```
+```bash
 openclaw devices rotate --device <deviceId> --role operator --scope operator.read --scope operator.write
 ```
 
-Returns the new token payload as JSON.
+Without `--scope`, the scopes stay the same. With it, they are replaced, but never beyond what was approved for the device. `--no-scopes` removes all scopes. The role must already be approved.
+
+If you rotate your own token, the output contains the new token. Treat it as a secret.
 
 ### `openclaw devices revoke --device <id> --role <role>`
 
-Revoke a device token for a specific role.
+Cancel a device's token for one role.
 
-Non-admin paired-device callers can revoke only their **own** device token.
-Revoking some other device's token requires `operator.admin`.
-
-```
+```bash
 openclaw devices revoke --device <deviceId> --role node
 ```
 
-Returns the revoke result as JSON.
+Rotating or revoking also ends access that running work got from the old token. Existing automations stay scheduled.
 
-## Common options
+## Browser-code pairing
 
-- `--url <url>`: Gateway WebSocket URL (defaults to `gateway.remote.url` when configured).
-- `--token <token>`: Gateway token (if required).
-- `--password <password>`: Gateway password (password auth).
-- `--timeout <ms>`: RPC timeout.
-- `--json`: JSON output (recommended for scripting).
+A browser can show a code for you to approve. This does not verify who the person is, so it is not available when `gateway.roles` is configured. Use the Gateway's sign-in instead.
 
-Note: when you set `--url`, the CLI does not fall back to config or environment credentials.
-Pass `--token` or `--password` explicitly. Missing explicit credentials is an error.
+**Cancel** in the browser withdraws a pending code. It does not undo an approval; use `openclaw devices remove`.
 
-## Notes
+## Doctor pairing findings
 
-- Token rotation returns a new token (sensitive). Treat it like a secret.
-- These commands require `operator.pairing` (or `operator.admin`) scope.
-- Token rotation stays inside the approved pairing role set and approved scope
-  baseline for that device. A stray cached token entry does not grant a new
-  rotate target.
-- For paired-device token sessions, cross-device management is admin-only:
-  `remove`, `rotate`, and `revoke` are self-only unless the caller has
-  `operator.admin`.
-- `devices clear` is intentionally gated by `--yes`.
-- If pairing scope is unavailable on local loopback (and no explicit `--url` is passed), list/approve can use a local pairing fallback.
-- `devices approve` requires an explicit request ID before minting tokens; omitting `requestId` or passing `--latest` only previews the newest pending request.
+- **Pending request:** review it as described above. It does not mean that existing access is broken.
+- **Missing scopes, missing token, changed identity, or old token:** run the command that Doctor prints. For missing scopes, reconnect the device, review the new request, and approve it.
+- **Old node token with operator scopes:** run this as an administrator, then restart the node:
+
+  ```bash
+  openclaw devices rotate --device <deviceId> --role node --no-scopes
+  ```
+
+  If the node uses a separate state directory, give it Gateway credentials before you restart it.
+
+Do not grant administrator access only to clear a warning.
+
+## If you cannot approve
+
+Use a device that is already an administrator, or pass the Gateway token or password. On the Gateway host, you can also stop the Gateway and run the approval command again; it then needs no credentials.
 
 ## Token drift recovery checklist
 
-Use this when Control UI or other clients keep failing with `AUTH_TOKEN_MISMATCH` or `AUTH_DEVICE_TOKEN_MISMATCH`.
+Use this when a client keeps failing with `AUTH_TOKEN_MISMATCH`, `AUTH_DEVICE_TOKEN_MISMATCH`, or `AUTH_SCOPE_MISMATCH`. For `AUTH_SCOPE_MISMATCH` the token is valid but has too few scopes, so fix the device's approval first.
 
-1. Confirm current gateway token source:
+1. Show the current Gateway token. Run this in a terminal on the Gateway host and keep the output secret:
+
+   ```bash
+   openclaw gateway auth-token --show
+   ```
+
+2. Find the device:
+
+   ```bash
+   openclaw devices list
+   ```
+
+3. Rotate its token:
+
+   ```bash
+   openclaw devices rotate --device <deviceId> --role operator
+   ```
+
+4. If that does not help, pair it again:
+
+   ```bash
+   openclaw devices remove <deviceId>
+   openclaw devices list
+   openclaw devices approve <requestId>
+   ```
+
+5. Connect again with the current token or password.
+
+See also [Dashboard sign-in problems](/web/dashboard#if-you-see-unauthorized-1008) and [Gateway troubleshooting](/gateway/troubleshooting#dashboard-control-ui-connectivity).
+
+## Paperclip / `openclaw_gateway` first-run approval
+
+If Paperclip reports `openclaw_gateway_pairing_required`, approve its device like any other:
 
 ```bash
-openclaw config get gateway.auth.token
+openclaw devices approve --latest --url <gateway-ws-url> --token <gateway-token>
 ```
 
-2. List paired devices and identify the affected device id:
+This shows the request and the exact command to approve it. To avoid a new approval after every restart, give Paperclip a fixed key:
 
-```bash
-openclaw devices list
+```json
+{
+  "adapterConfig": {
+    "devicePrivateKeyPem": "<ed25519-private-key-pkcs8-pem>"
+  }
+}
 ```
 
-3. Rotate operator token for the affected device:
+## Related
 
-```bash
-openclaw devices rotate --device <deviceId> --role operator
-```
-
-4. If rotation is not enough, remove stale pairing and approve again:
-
-```bash
-openclaw devices remove <deviceId>
-openclaw devices list
-openclaw devices approve <requestId>
-```
-
-5. Retry client connection with the current shared token/password.
-
-Notes:
-
-- Normal reconnect auth precedence is explicit shared token/password first, then explicit `deviceToken`, then stored device token, then bootstrap token.
-- Trusted `AUTH_TOKEN_MISMATCH` recovery can temporarily send both the shared token and the stored device token together for the one bounded retry.
-
-Related:
-
-- [Dashboard auth troubleshooting](/web/dashboard#if-you-see-unauthorized-1008)
-- [Gateway troubleshooting](/gateway/troubleshooting#dashboard-control-ui-connectivity)
+- [CLI reference](/cli)
+- [Nodes](/nodes)
+- [Connect](/cli/connect)
+- [`openclaw qr`](/cli/qr)

@@ -1,29 +1,69 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import path from "node:path";
-import { GoogleGenAI } from "@google/genai";
-import { isProviderApiKeyConfigured } from "openclaw/plugin-sdk/provider-auth";
-import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
-import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/text-runtime";
-import type {
-  GeneratedVideoAsset,
-  VideoGenerationProvider,
-  VideoGenerationRequest,
+import type { Interactions } from "@google/genai";
+import {
+  extractErrorCode,
+  formatErrorMessage,
+  readErrorName,
+} from "openclaw/plugin-sdk/error-runtime";
+import { resolveGeneratedMediaMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
+import { estimateBase64DecodedBytes } from "openclaw/plugin-sdk/media-runtime";
+import {
+  createProviderOperationDeadline,
+  executeProviderOperationWithRetry,
+  readProviderBinaryResponse,
+  readProviderJsonResponse,
+  redactProviderResponseErrorText,
+  resolveProviderOperationTimeoutMs,
+  waitProviderOperationPollInterval,
+} from "openclaw/plugin-sdk/provider-http";
+import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
+import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  normalizeVideoGenerationDuration,
+  type GeneratedVideoAsset,
+  type VideoGenerationProvider,
 } from "openclaw/plugin-sdk/video-generation";
-import { normalizeGoogleApiBaseUrl } from "./api.js";
+import { canonicalizeGoogleProviderBase64 } from "./base64.js";
+import { parseGeminiAuth } from "./gemini-auth.js";
+import { resolveGoogleGenerationApiKey } from "./generation-auth.js";
+import {
+  createGoogleVideoGenerationProviderMetadata,
+  DEFAULT_GOOGLE_VIDEO_MODEL,
+  GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,
+  GOOGLE_VIDEO_IMAGE_ROLES,
+} from "./generation-provider-metadata.js";
+import { resolveGoogleApiClientHeaders } from "./google-api-client-header.js";
+import { createGoogleGenAI } from "./google-genai-runtime.js";
+import { stripGoogleProviderPrefix } from "./model-id.js";
+import { resolveGoogleGenerativeAiSdkHttpOptions } from "./src/google-api-base-url.js";
 
-const DEFAULT_GOOGLE_VIDEO_MODEL = "veo-3.1-fast-generate-preview";
 const DEFAULT_TIMEOUT_MS = 180_000;
-const POLL_INTERVAL_MS = 10_000;
-const MAX_POLL_ATTEMPTS = 90;
-const GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS = [4, 6, 8] as const;
-const GOOGLE_VIDEO_MIN_DURATION_SECONDS = GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS[0];
-const GOOGLE_VIDEO_MAX_DURATION_SECONDS =
-  GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS[GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS.length - 1];
+const CREATE_TIMEOUT_MS = 600_000;
+const POLL_INTERVAL_MS = 5_000;
+const MAX_FILE_STATE_REQUESTS = 120;
+const GOOGLE_VIDEO_OPERATION_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 
-function resolveConfiguredGoogleVideoBaseUrl(req: VideoGenerationRequest): string | undefined {
-  const configured = normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl);
-  return configured ? normalizeGoogleApiBaseUrl(configured) : undefined;
+function exceedsGoogleVideoByteLimit(base64: string, maxBytes: number): boolean {
+  if (estimateBase64DecodedBytes(base64) <= maxBytes) {
+    return false;
+  }
+  let dataLength = 0;
+  for (let index = 0; index < base64.length; index += 1) {
+    const code = base64.charCodeAt(index);
+    if (code <= 0x20 || code === 0x3d) {
+      continue;
+    }
+    dataLength += 1;
+    if (Math.floor((dataLength * 3) / 4) > maxBytes) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resolveGoogleVideoRestBaseUrl(configuredBaseUrl?: string): string {
+  const { baseUrl, apiVersion } = resolveGoogleGenerativeAiSdkHttpOptions(configuredBaseUrl);
+  return `${baseUrl ?? "https://generativelanguage.googleapis.com"}${apiVersion ? `/${apiVersion}` : ""}`;
 }
 
 function parseVideoSize(size: string | undefined): { width: number; height: number } | undefined {
@@ -43,255 +83,398 @@ function parseVideoSize(size: string | undefined): { width: number; height: numb
   return { width, height };
 }
 
-function resolveAspectRatio(params: {
-  aspectRatio?: string;
-  size?: string;
-}): "16:9" | "9:16" | undefined {
-  const direct = normalizeOptionalString(params.aspectRatio);
-  if (direct === "16:9" || direct === "9:16") {
-    return direct;
+function extractGoogleApiErrorCode(error: unknown): number | undefined {
+  for (const candidate of [error, error instanceof Error ? error.cause : undefined]) {
+    if (candidate && typeof candidate === "object" && "status" in candidate) {
+      if (typeof candidate.status === "number") {
+        return candidate.status;
+      }
+    }
   }
-  const parsedSize = parseVideoSize(params.size);
-  if (!parsedSize) {
+  const message = error instanceof Error ? error.message : String(error);
+  try {
+    const parsed = JSON.parse(message) as { code?: unknown; error?: { code?: unknown } };
+    const code = typeof parsed.code === "number" ? parsed.code : parsed.error?.code;
+    return typeof code === "number" ? code : undefined;
+  } catch {
     return undefined;
   }
-  return parsedSize.width >= parsedSize.height ? "16:9" : "9:16";
 }
 
-function resolveResolution(params: {
-  resolution?: string;
-  size?: string;
-}): "720p" | "1080p" | undefined {
-  if (params.resolution === "720P") {
-    return "720p";
-  }
-  if (params.resolution === "1080P") {
-    return "1080p";
-  }
-  const parsedSize = parseVideoSize(params.size);
-  if (!parsedSize) {
-    return undefined;
-  }
-  const maxEdge = Math.max(parsedSize.width, parsedSize.height);
-  return maxEdge >= 1920 ? "1080p" : maxEdge >= 1280 ? "720p" : undefined;
+function redactGoogleVideoSdkError(error: unknown, headers: Record<string, string>): Error {
+  const safeError = new Error(redactProviderResponseErrorText(formatErrorMessage(error), headers));
+  safeError.name = redactProviderResponseErrorText(readErrorName(error) || "Error", headers);
+  const code = extractErrorCode(error);
+  Object.assign(safeError, {
+    status: extractGoogleApiErrorCode(error),
+    ...(code ? { code: redactProviderResponseErrorText(code, headers) } : {}),
+  });
+  return safeError;
 }
 
-function resolveDurationSeconds(durationSeconds: number | undefined): number | undefined {
-  if (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds)) {
-    return undefined;
+async function requestGoogleVideoJson(params: {
+  url: string;
+  headers: Record<string, string>;
+  deadline: ReturnType<typeof createProviderOperationDeadline>;
+  beforeRequest: () => void;
+}): Promise<unknown> {
+  function createHttpError(response: Response, detail: unknown): Error {
+    const parts = [`HTTP ${response.status}`];
+    const statusText = response.statusText.trim();
+    if (statusText) {
+      parts.push(statusText);
+    }
+    if (typeof detail === "string") {
+      const trimmed = detail.trim();
+      if (trimmed) {
+        parts.push(trimmed);
+      }
+    } else if (detail && typeof detail === "object") {
+      parts.push(JSON.stringify(detail));
+    }
+    const error = new Error(redactProviderResponseErrorText(parts.join(": "), params.headers));
+    Object.assign(error, { status: response.status, statusCode: response.status });
+    return error;
   }
-  const rounded = Math.min(
-    GOOGLE_VIDEO_MAX_DURATION_SECONDS,
-    Math.max(GOOGLE_VIDEO_MIN_DURATION_SECONDS, Math.round(durationSeconds)),
-  );
-  return GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS.reduce((best, current) => {
-    const currentDistance = Math.abs(current - rounded);
-    const bestDistance = Math.abs(best - rounded);
-    if (currentDistance < bestDistance) {
-      return current;
-    }
-    if (currentDistance === bestDistance && current > best) {
-      return current;
-    }
-    return best;
+
+  return await executeProviderOperationWithRetry({
+    provider: "google",
+    stage: "poll",
+    operation: async () => {
+      params.beforeRequest();
+      const { response, release } = await fetchWithSsrFGuard({
+        url: params.url,
+        init: { method: "GET", headers: params.headers },
+        timeoutMs: resolveProviderOperationTimeoutMs({
+          deadline: params.deadline,
+          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        }),
+      });
+      try {
+        if (!response.ok) {
+          const text = new TextDecoder().decode(
+            await readResponseWithLimit(response, GOOGLE_VIDEO_OPERATION_RESPONSE_MAX_BYTES, {
+              onOverflow: ({ maxBytes }) =>
+                new Error(`Google video operation response exceeds ${maxBytes} bytes`),
+            }),
+          );
+          let detail: unknown = text;
+          if (text) {
+            try {
+              detail = JSON.parse(text) as unknown;
+            } catch {
+              detail = text;
+            }
+          }
+          throw createHttpError(response, detail);
+        }
+        return await readProviderJsonResponse(response, "Google video operation response", {
+          maxBytes: GOOGLE_VIDEO_OPERATION_RESPONSE_MAX_BYTES,
+          requestHeaders: params.headers,
+        });
+      } finally {
+        await release();
+      }
+    },
   });
 }
 
-function resolveInputImage(req: VideoGenerationRequest) {
-  const input = req.inputImages?.[0];
-  if (!input?.buffer) {
-    return undefined;
-  }
-  return {
-    imageBytes: input.buffer.toString("base64"),
-    mimeType: normalizeOptionalString(input.mimeType) || "image/png",
-  };
-}
+export const googleVideoGenerationProvider: VideoGenerationProvider = {
+  ...createGoogleVideoGenerationProviderMetadata(),
+  async generateVideo(req) {
+    const model = normalizeOptionalString(req.model);
+    if (!model) {
+      throw new Error(
+        "Select Google video explicitly. Google stores the prompt and any reference image.",
+      );
+    }
+    const modelId = stripGoogleProviderPrefix(model).replace(/^models\//u, "");
+    if (modelId.startsWith("veo-")) {
+      throw new Error(
+        `Google shut down the Veo preview video models; ${model} is no longer available. ` +
+          `Use google/${DEFAULT_GOOGLE_VIDEO_MODEL} instead.`,
+      );
+    }
+    if ((req.inputVideos?.length ?? 0) > 0) {
+      throw new Error("Google video generation does not support input videos.");
+    }
+    if ((req.inputImages?.length ?? 0) > 1) {
+      throw new Error("Google video generation supports at most one input image.");
+    }
+    const inputImage = req.inputImages?.[0];
+    if (inputImage && !inputImage.buffer) {
+      throw new Error(
+        "Google video generation can't use an image URL. Attach the image or pass a local image file instead.",
+      );
+    }
+    if (inputImage?.role && !GOOGLE_VIDEO_IMAGE_ROLES.includes(inputImage.role)) {
+      throw new Error(
+        `Google video generation does not support the ${inputImage.role} image role; use first_frame or reference_image.`,
+      );
+    }
+    const apiKey = await resolveGoogleGenerationApiKey(req, "video-generation");
 
-function resolveInputVideo(req: VideoGenerationRequest) {
-  const input = req.inputVideos?.[0];
-  if (!input?.buffer) {
-    return undefined;
-  }
-  return {
-    videoBytes: input.buffer.toString("base64"),
-    mimeType: normalizeOptionalString(input.mimeType) || "video/mp4",
-  };
-}
-
-async function downloadGeneratedVideo(params: {
-  client: GoogleGenAI;
-  file: unknown;
-  index: number;
-}): Promise<GeneratedVideoAsset> {
-  const tempDir = await mkdtemp(
-    path.join(resolvePreferredOpenClawTmpDir(), "openclaw-google-video-"),
-  );
-  const downloadPath = path.join(tempDir, `video-${params.index + 1}.mp4`);
-  try {
-    await params.client.files.download({
-      file: params.file as never,
-      downloadPath,
-    });
-    const buffer = await readFile(downloadPath);
-    return {
-      buffer,
-      mimeType: "video/mp4",
-      fileName: `video-${params.index + 1}.mp4`,
-    };
-  } finally {
-    await rm(tempDir, { recursive: true, force: true });
-  }
-}
-
-export function buildGoogleVideoGenerationProvider(): VideoGenerationProvider {
-  return {
-    id: "google",
-    label: "Google",
-    defaultModel: DEFAULT_GOOGLE_VIDEO_MODEL,
-    models: [
-      DEFAULT_GOOGLE_VIDEO_MODEL,
-      "veo-3.1-generate-preview",
-      "veo-3.1-lite-generate-preview",
-      "veo-3.0-fast-generate-001",
-      "veo-3.0-generate-001",
-      "veo-2.0-generate-001",
-    ],
-    isConfigured: ({ agentDir }) =>
-      isProviderApiKeyConfigured({
-        provider: "google",
-        agentDir,
+    const configuredUrl = normalizeOptionalString(req.cfg?.models?.providers?.google?.baseUrl);
+    const httpOptions = resolveGoogleGenerativeAiSdkHttpOptions(configuredUrl);
+    const configuredBaseUrl = httpOptions.baseUrl;
+    const restBaseUrl = resolveGoogleVideoRestBaseUrl(configuredBaseUrl);
+    const authHeaders = {
+      ...parseGeminiAuth(apiKey).headers,
+      ...resolveGoogleApiClientHeaders({
+        baseUrl: restBaseUrl,
+        api: "google-generative-ai",
+        capability: "video",
+        transport: "http",
       }),
-    capabilities: {
-      generate: {
-        maxVideos: 1,
-        maxDurationSeconds: GOOGLE_VIDEO_MAX_DURATION_SECONDS,
-        supportedDurationSeconds: GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,
-        aspectRatios: ["16:9", "9:16"],
-        resolutions: ["720P", "1080P"],
-        supportsAspectRatio: true,
-        supportsResolution: true,
-        supportsSize: true,
-        supportsAudio: true,
-      },
-      imageToVideo: {
-        enabled: true,
-        maxVideos: 1,
-        maxInputImages: 1,
-        maxDurationSeconds: GOOGLE_VIDEO_MAX_DURATION_SECONDS,
-        supportedDurationSeconds: GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,
-        aspectRatios: ["16:9", "9:16"],
-        resolutions: ["720P", "1080P"],
-        supportsAspectRatio: true,
-        supportsResolution: true,
-        supportsSize: true,
-        supportsAudio: true,
-      },
-      videoToVideo: {
-        enabled: true,
-        maxVideos: 1,
-        maxInputVideos: 1,
-        maxDurationSeconds: GOOGLE_VIDEO_MAX_DURATION_SECONDS,
-        supportedDurationSeconds: GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,
-        aspectRatios: ["16:9", "9:16"],
-        resolutions: ["720P", "1080P"],
-        supportsAspectRatio: true,
-        supportsResolution: true,
-        supportsSize: true,
-        supportsAudio: true,
-      },
-    },
-    async generateVideo(req) {
-      if ((req.inputImages?.length ?? 0) > 1) {
-        throw new Error("Google video generation supports at most one input image.");
+    };
+    const durationSeconds = normalizeVideoGenerationDuration({
+      durationSeconds: req.durationSeconds,
+      supportedDurationSeconds: GOOGLE_VIDEO_ALLOWED_DURATION_SECONDS,
+    });
+    const requestedAspectRatio = normalizeOptionalString(req.aspectRatio);
+    const directAspectRatio =
+      requestedAspectRatio === "16:9" || requestedAspectRatio === "9:16"
+        ? requestedAspectRatio
+        : undefined;
+    const requestedResolution = normalizeOptionalString(req.resolution)?.toLowerCase();
+    const directResolution =
+      requestedResolution === "360p" ||
+      requestedResolution === "720p" ||
+      requestedResolution === "1080p" ||
+      requestedResolution === "4k"
+        ? requestedResolution
+        : undefined;
+    const parsedSize = directAspectRatio && directResolution ? undefined : parseVideoSize(req.size);
+    const aspectRatio =
+      directAspectRatio ??
+      (parsedSize ? (parsedSize.width >= parsedSize.height ? "16:9" : "9:16") : undefined);
+    const maxEdge =
+      parsedSize && !directResolution ? Math.max(parsedSize.width, parsedSize.height) : 0;
+    const resolution =
+      directResolution ??
+      (maxEdge >= 3840
+        ? "4k"
+        : maxEdge >= 1920
+          ? "1080p"
+          : maxEdge >= 1280
+            ? "720p"
+            : maxEdge >= 640
+              ? "360p"
+              : undefined);
+    const input: Interactions.Content[] = [];
+    if (inputImage?.buffer) {
+      input.push({
+        type: "image",
+        data: inputImage.buffer.toString("base64"),
+        mime_type: normalizeOptionalString(inputImage.mimeType) || "image/png",
+      });
+      if (inputImage.role !== "reference_image") {
+        input.push({ type: "text", text: "Use this image as the starting frame." });
       }
-      if ((req.inputVideos?.length ?? 0) > 1) {
-        throw new Error("Google video generation supports at most one input video.");
+    }
+    input.push({ type: "text", text: req.prompt });
+    const deadline = createProviderOperationDeadline({
+      timeoutMs: req.timeoutMs,
+      label: "Google video generation",
+    });
+    const client = createGoogleGenAI({
+      apiKey,
+      httpOptions: {
+        ...httpOptions,
+        fetch: async (resource, init) => {
+          const request = new Request(resource, init ?? undefined);
+          const { response, release } = await fetchWithSsrFGuard({
+            url: request.url,
+            init: {
+              method: request.method,
+              headers: request.headers,
+              body: await request.arrayBuffer(),
+            },
+            signal: request.signal,
+          });
+          try {
+            const headers = { "content-type": "application/json" };
+            if (!response.ok) {
+              const body = await readResponseWithLimit(
+                response,
+                GOOGLE_VIDEO_OPERATION_RESPONSE_MAX_BYTES,
+                {
+                  onOverflow: ({ maxBytes }) =>
+                    new Error(`Google video interaction response exceeds ${maxBytes} bytes`),
+                },
+              );
+              return new Response(new Uint8Array(body), {
+                status: response.status,
+                statusText: response.statusText,
+                headers,
+              });
+            }
+            const payload = await readProviderJsonResponse(
+              response,
+              "Google video interaction response",
+              { maxBytes: GOOGLE_VIDEO_OPERATION_RESPONSE_MAX_BYTES, requestHeaders: authHeaders },
+            );
+            return Response.json(payload, { status: response.status, headers });
+          } finally {
+            await release();
+          }
+        },
+      },
+    });
+    const interaction = await client.interactions
+      .create(
+        {
+          model: modelId,
+          input,
+          automatic_continuation: false,
+          response_format: {
+            type: "video",
+            delivery: "uri",
+            ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
+            ...(resolution ? { resolution } : {}),
+            ...(durationSeconds !== undefined ? { duration: `${durationSeconds}s` } : {}),
+          },
+        },
+        {
+          retries: { strategy: "none" },
+          timeout_ms: resolveProviderOperationTimeoutMs({
+            deadline,
+            defaultTimeoutMs: CREATE_TIMEOUT_MS,
+          }),
+        },
+      )
+      .catch((error: unknown) => {
+        throw redactGoogleVideoSdkError(error, authHeaders);
+      });
+
+    const outputVideo = interaction.output_video;
+    if (!outputVideo?.data && !outputVideo?.uri) {
+      const details = [
+        `status ${interaction.status}`,
+        ...(interaction.errors ?? []).map((error) => error.message ?? error.code ?? ""),
+      ].filter(Boolean);
+      throw new Error(
+        redactProviderResponseErrorText(
+          `Google video generation returned no video (${details.join("; ")})`,
+          authHeaders,
+        ),
+      );
+    }
+    const maxVideoBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
+    const mimeType = normalizeOptionalString(outputVideo.mime_type) || "video/mp4";
+    const metadata = { interactionId: interaction.id };
+    if (outputVideo.data) {
+      if (exceedsGoogleVideoByteLimit(outputVideo.data, maxVideoBytes)) {
+        throw new Error(`Google generated video download exceeds ${maxVideoBytes} bytes`);
       }
-      if ((req.inputImages?.length ?? 0) > 0 && (req.inputVideos?.length ?? 0) > 0) {
+      const canonicalVideo = canonicalizeGoogleProviderBase64(outputVideo.data);
+      if (!canonicalVideo) {
+        throw new Error("Google video generation returned malformed base64 video data");
+      }
+      return {
+        videos: [
+          { buffer: Buffer.from(canonicalVideo, "base64"), mimeType, fileName: "video-1.mp4" },
+        ],
+        model,
+        metadata,
+      };
+    }
+
+    const allowedOrigins = new Set(["https://generativelanguage.googleapis.com"]);
+    const configuredOrigin = URL.parse(configuredBaseUrl ?? "")?.origin;
+    if (configuredOrigin?.startsWith("https://")) {
+      allowedOrigins.add(configuredOrigin);
+    }
+    const outputUrl = URL.parse(outputVideo.uri ?? "");
+    const fileName =
+      outputUrl?.protocol === "https:" && allowedOrigins.has(outputUrl.origin)
+        ? /\/(files\/[^/:?#]+)(?::download)?$/u.exec(outputUrl.pathname)?.[1]
+        : /^files\/[^/:?#]+$/u.exec(outputVideo.uri ?? "")?.[0];
+    if (!fileName) {
+      throw new Error("Google generated video missing bounded download URL");
+    }
+
+    let fileStateRequests = 0;
+    const pollTimeoutMessage = "Google video generation did not finish in time";
+    for (;;) {
+      const file = await requestGoogleVideoJson({
+        url: `${restBaseUrl}/${fileName}`,
+        headers: authHeaders,
+        deadline,
+        beforeRequest: () => {
+          if (fileStateRequests >= MAX_FILE_STATE_REQUESTS) {
+            throw new Error(pollTimeoutMessage);
+          }
+          fileStateRequests += 1;
+        },
+      });
+      const state = file && typeof file === "object" && "state" in file ? file.state : undefined;
+      if (state === "ACTIVE") {
+        break;
+      }
+      if (state !== "PROCESSING") {
+        const fileError = file && typeof file === "object" && "error" in file ? file.error : {};
+        const detail =
+          fileError && typeof fileError === "object"
+            ? [
+                "code" in fileError ? fileError.code : undefined,
+                "message" in fileError ? fileError.message : undefined,
+              ].filter((value) => typeof value === "string" || typeof value === "number")
+            : [];
         throw new Error(
-          "Google video generation does not support image and video inputs together.",
+          redactProviderResponseErrorText(
+            `Google generated video file ${state === "FAILED" ? "failed processing" : `has state ${String(state)}`}${detail.length ? `: ${detail.join(" ")}` : ""}`,
+            authHeaders,
+          ),
         );
       }
-      const auth = await resolveApiKeyForProvider({
-        provider: "google",
-        cfg: req.cfg,
-        agentDir: req.agentDir,
-        store: req.authStore,
-      });
-      if (!auth.apiKey) {
-        throw new Error("Google API key missing");
+      if (fileStateRequests >= MAX_FILE_STATE_REQUESTS) {
+        throw new Error(pollTimeoutMessage);
       }
+      await waitProviderOperationPollInterval({ deadline, pollIntervalMs: POLL_INTERVAL_MS });
+    }
 
-      const configuredBaseUrl = resolveConfiguredGoogleVideoBaseUrl(req);
-      const durationSeconds = resolveDurationSeconds(req.durationSeconds);
-      const client = new GoogleGenAI({
-        apiKey: auth.apiKey,
-        httpOptions: {
-          ...(configuredBaseUrl ? { baseUrl: configuredBaseUrl } : {}),
-          timeout: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        },
-      });
-      let operation = await client.models.generateVideos({
-        model: normalizeOptionalString(req.model) || DEFAULT_GOOGLE_VIDEO_MODEL,
-        prompt: req.prompt,
-        image: resolveInputImage(req),
-        video: resolveInputVideo(req),
-        config: {
-          ...(typeof durationSeconds === "number" ? { durationSeconds } : {}),
-          ...(resolveAspectRatio({ aspectRatio: req.aspectRatio, size: req.size })
-            ? { aspectRatio: resolveAspectRatio({ aspectRatio: req.aspectRatio, size: req.size }) }
-            : {}),
-          ...(resolveResolution({ resolution: req.resolution, size: req.size })
-            ? { resolution: resolveResolution({ resolution: req.resolution, size: req.size }) }
-            : {}),
-          ...(req.audio === true ? { generateAudio: true } : {}),
-        },
-      });
-
-      for (let attempt = 0; !(operation.done ?? false); attempt += 1) {
-        if (attempt >= MAX_POLL_ATTEMPTS) {
-          throw new Error("Google video generation did not finish in time");
-        }
-        await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-        operation = await client.operations.getVideosOperation({ operation });
-      }
-      if (operation.error) {
-        throw new Error(JSON.stringify(operation.error));
-      }
-      const generatedVideos = operation.response?.generatedVideos ?? [];
-      if (generatedVideos.length === 0) {
-        throw new Error("Google video generation response missing generated videos");
-      }
-      const videos = await Promise.all(
-        generatedVideos.map(async (entry, index) => {
-          const inline = entry.video;
-          if (inline?.videoBytes) {
-            return {
-              buffer: Buffer.from(inline.videoBytes, "base64"),
-              mimeType: normalizeOptionalString(inline.mimeType) || "video/mp4",
-              fileName: `video-${index + 1}.mp4`,
-            };
+    const downloadLabel = "Google generated video download";
+    const video = await executeProviderOperationWithRetry({
+      provider: "google",
+      stage: "download",
+      operation: async (): Promise<GeneratedVideoAsset> => {
+        const timeoutMs = resolveProviderOperationTimeoutMs({
+          deadline,
+          defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        });
+        const { response, release } = await fetchWithSsrFGuard({
+          url: `${restBaseUrl}/${fileName}:download?alt=media`,
+          init: { headers: authHeaders },
+          timeoutMs,
+        });
+        try {
+          if (!response.ok) {
+            void response.body?.cancel().catch(() => undefined);
+            throw new Error(
+              redactProviderResponseErrorText(
+                `Failed to download Google generated video: ${response.status} ${response.statusText}`,
+                authHeaders,
+              ),
+            );
           }
-          if (!inline) {
-            throw new Error("Google generated video missing file handle");
-          }
-          return await downloadGeneratedVideo({
-            client,
-            file: inline,
-            index,
+          const buffer = await readProviderBinaryResponse(response, downloadLabel, "video", {
+            maxBytes: maxVideoBytes,
+            chunkTimeoutMs: timeoutMs,
+            onOverflow: ({ maxBytes }) => new Error(`${downloadLabel} exceeds ${maxBytes} bytes`),
+            onIdleTimeout: ({ chunkTimeoutMs }) =>
+              new Error(`${downloadLabel} stalled after ${chunkTimeoutMs}ms`),
           });
-        }),
-      );
-      return {
-        videos,
-        model: normalizeOptionalString(req.model) || DEFAULT_GOOGLE_VIDEO_MODEL,
-        metadata: operation.name
-          ? {
-              operationName: operation.name,
-            }
-          : undefined,
-      };
-    },
-  };
-}
+          return {
+            buffer,
+            mimeType: normalizeOptionalString(response.headers.get("content-type")) || mimeType,
+            fileName: "video-1.mp4",
+          };
+        } finally {
+          await release();
+        }
+      },
+    });
+    return { videos: [video], model, metadata };
+  },
+};

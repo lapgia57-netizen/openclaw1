@@ -1,13 +1,4 @@
-/**
- * Minimal public surface we depend on from the Microsoft SDK types.
- *
- * Note: we intentionally avoid coupling to SDK classes with private members
- * (like TurnContext) in our own public signatures. The SDK's TS surface is also
- * stricter than what the runtime accepts (e.g. it allows plain activity-like
- * objects), so we model the minimal structural shape we rely on.
- */
-
-export type MSTeamsActivity = {
+type MSTeamsActivity = {
   type: string;
   id?: string;
   timestamp?: string;
@@ -27,7 +18,7 @@ export type MSTeamsActivity = {
   locale?: string;
   serviceUrl?: string;
   channelData?: {
-    team?: { id?: string; name?: string };
+    team?: { id?: string; aadGroupId?: string; name?: string };
     channel?: { id?: string; name?: string };
     tenant?: { id?: string };
     [key: string]: unknown;
@@ -44,16 +35,27 @@ export type MSTeamsActivity = {
   name?: string;
   membersAdded?: Array<{ id?: string; name?: string }>;
   membersRemoved?: Array<{ id?: string; name?: string }>;
+  reactionsAdded?: Array<{ type?: string }>;
+  reactionsRemoved?: Array<{ type?: string }>;
   replyToId?: string;
   [key: string]: unknown;
 };
 
+type MSTeamsActivityParams = { type?: string; [key: string]: unknown };
+export type MSTeamsActivityLike = MSTeamsActivityParams | string;
+
+type MSTeamsStreamer = {
+  emit(activity: MSTeamsActivityParams | string): void;
+  update(text: string): void;
+  clearText(): void;
+  close(): Promise<unknown>;
+  readonly canceled: boolean;
+};
+
 export type MSTeamsTurnContext = {
   activity: MSTeamsActivity;
-  sendActivity: (textOrActivity: string | object) => Promise<unknown>;
-  sendActivities: (
-    activities: Array<{ type: string } & Record<string, unknown>>,
-  ) => Promise<unknown>;
-  updateActivity: (activity: object) => Promise<{ id?: string } | void>;
-  deleteActivity: (activityId: string) => Promise<void>;
+  sendActivity: (activity: MSTeamsActivityLike) => Promise<unknown>;
+  updateActivity: (activity: MSTeamsActivityParams) => Promise<{ id?: string } | void>;
+  getTeamDetails?: (teamId: string) => Promise<{ aadGroupId?: string }>;
+  stream?: MSTeamsStreamer;
 };

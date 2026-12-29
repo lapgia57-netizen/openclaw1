@@ -1,13 +1,33 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+
+const TOML_BASIC_ESCAPES: Readonly<Record<number, string>> = {
+  0x08: "\\b",
+  0x09: "\\t",
+  0x0a: "\\n",
+  0x0c: "\\f",
+  0x0d: "\\r",
+  0x22: '\\"',
+  0x5c: "\\\\",
+};
+
 function escapeTomlString(value: string): string {
-  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+  let out = "";
+  let start = 0;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    const escaped =
+      TOML_BASIC_ESCAPES[code] ??
+      (code < 0x20 || code === 0x7f ? `\\u${code.toString(16).padStart(4, "0")}` : undefined);
+    if (escaped !== undefined) {
+      out += value.slice(start, i) + escaped;
+      start = i + 1;
+    }
+  }
+  return start === 0 ? value : out + value.slice(start);
 }
 
 function formatTomlKey(key: string): string {
   return /^[A-Za-z0-9_-]+$/.test(key) ? key : `"${escapeTomlString(key)}"`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function serializeTomlInlineValue(value: unknown): string {

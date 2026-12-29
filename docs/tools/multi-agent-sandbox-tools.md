@@ -1,317 +1,367 @@
 ---
-summary: “Per-agent sandbox + tool restrictions, precedence, and examples”
-title: Multi-Agent Sandbox & Tools
-read_when: “You want per-agent sandboxing or per-agent tool allow/deny policies in a multi-agent gateway.”
+summary: "Per-agent sandbox + tool restrictions, precedence, and examples"
+title: "Multi-agent sandbox and tools"
+sidebarTitle: "Multi-agent sandbox and tools"
+read_when: "You want per-agent sandboxing or per-agent tool allow/deny policies in a multi-agent gateway."
 status: active
 ---
 
-# Multi-Agent Sandbox & Tools Configuration
+Each agent can override the global sandbox and tool policy. This page shows how to set per-agent limits and which setting wins.
 
-Each agent in a multi-agent setup can override the global sandbox and tool
-policy. This page covers per-agent configuration, precedence rules, and
-examples.
+<CardGroup cols={3}>
+  <Card title="Sandboxing" href="/gateway/sandboxing">
+    Backends and modes — full sandbox reference.
+  </Card>
+  <Card title="Sandbox vs tool policy vs elevated" href="/gateway/sandbox-vs-tool-policy-vs-elevated">
+    Debug "why is this blocked?"
+  </Card>
+  <Card title="Elevated mode" href="/tools/elevated">
+    Elevated exec for trusted senders.
+  </Card>
+</CardGroup>
 
-- **Sandbox backends and modes**: see [Sandboxing](/gateway/sandboxing).
-- **Debugging blocked tools**: see [Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated) and `openclaw sandbox explain`.
-- **Elevated exec**: see [Elevated Mode](/tools/elevated).
-
-Auth is per-agent: each agent reads from its own `agentDir` auth store at
-`~/.openclaw/agents/<agentId>/agent/auth-profiles.json`.
-Credentials are **not** shared between agents. Never reuse `agentDir` across agents.
-If you want to share creds, copy `auth-profiles.json` into the other agent's `agentDir`.
+<Warning>
+Each agent has its own auth store, by default `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite`. Never reuse `agentDir` across agents. An agent without a local auth profile can use the main agent's profiles. If you copy credentials by hand, copy only static `api_key` or `token` profiles, not OAuth refresh tokens.
+</Warning>
 
 ---
 
-## Configuration Examples
+## Configuration examples
 
-### Example 1: Personal + Restricted Family Agent
-
-```json
-{
-  "agents": {
-    "list": [
-      {
-        "id": "main",
-        "default": true,
-        "name": "Personal Assistant",
-        "workspace": "~/.openclaw/workspace",
-        "sandbox": { "mode": "off" }
-      },
-      {
-        "id": "family",
-        "name": "Family Bot",
-        "workspace": "~/.openclaw/workspace-family",
-        "sandbox": {
-          "mode": "all",
-          "scope": "agent"
-        },
-        "tools": {
-          "allow": ["read"],
-          "deny": ["exec", "write", "edit", "apply_patch", "process", "browser"]
-        }
-      }
-    ]
-  },
-  "bindings": [
+<AccordionGroup>
+  <Accordion title="Example 1: Personal + restricted family agent">
+    ```json
     {
-      "agentId": "family",
-      "match": {
-        "provider": "whatsapp",
-        "accountId": "*",
-        "peer": {
-          "kind": "group",
-          "id": "120363424282127706@g.us"
-        }
-      }
-    }
-  ]
-}
-```
-
-**Result:**
-
-- `main` agent: Runs on host, full tool access
-- `family` agent: Runs in Docker (one container per agent), only `read` tool
-
----
-
-### Example 2: Work Agent with Shared Sandbox
-
-```json
-{
-  "agents": {
-    "list": [
-      {
-        "id": "personal",
-        "workspace": "~/.openclaw/workspace-personal",
-        "sandbox": { "mode": "off" }
-      },
-      {
-        "id": "work",
-        "workspace": "~/.openclaw/workspace-work",
-        "sandbox": {
-          "mode": "all",
-          "scope": "shared",
-          "workspaceRoot": "/tmp/work-sandboxes"
+      "agents": {
+        "ownership": "explicit",
+        "defaults": {
+          "systemAgent": { "agentId": "main" }
         },
-        "tools": {
-          "allow": ["read", "write", "apply_patch", "exec"],
-          "deny": ["browser", "gateway", "discord"]
+        "entries": {
+          "main": {
+            "name": "Personal Assistant",
+            "workspace": "~/.openclaw/workspace",
+            "sandbox": { "mode": "off" }
+          },
+          "family": {
+            "name": "Family Bot",
+            "workspace": "~/.openclaw/workspace-family",
+            "sandbox": {
+              "mode": "all",
+              "scope": "agent"
+            },
+            "tools": {
+              "allow": ["read", "message"],
+              "deny": ["exec", "write", "edit", "apply_patch", "process", "browser"],
+              "message": {
+                "crossContext": {
+                  "allowWithinProvider": false,
+                  "allowAcrossProviders": false
+                }
+              }
+            }
+          }
         }
-      }
-    ]
-  }
-}
-```
+      },
+      "bindings": [
+        {
+          "agentId": "family",
+          "match": {
+            "channel": "whatsapp",
+            "accountId": "*",
+            "peer": {
+              "kind": "group",
+              "id": "120363424282127706@g.us"
+            }
+          }
+        },
+        {
+          "agentId": "main",
+          "match": { "channel": "whatsapp", "accountId": "*" }
+        }
+      ],
+      "talk": { "agentId": "main" }
+    }
+    ```
+
+    **Result:**
+
+    - `main` agent: runs on host, full tool access.
+    - `family` agent: runs in the configured container sandbox backend (one container per agent), only `read` and current-conversation message sends.
+
+  </Accordion>
+  <Accordion title="Example 2: Work agent with shared sandbox">
+    ```json
+    {
+      "agents": {
+        "ownership": "explicit",
+        "defaults": {
+          "systemAgent": { "agentId": "personal" },
+          "authInheritance": { "agentId": "personal" }
+        },
+        "entries": {
+          "personal": {
+            "workspace": "~/.openclaw/workspace-personal",
+            "sandbox": { "mode": "off" }
+          },
+          "work": {
+            "workspace": "~/.openclaw/workspace-work",
+            "sandbox": {
+              "mode": "all",
+              "scope": "shared",
+              "workspaceRoot": "/tmp/work-sandboxes"
+            },
+            "tools": {
+              "allow": ["read", "write", "apply_patch", "exec"],
+              "deny": ["browser", "gateway", "discord"]
+            }
+          }
+        }
+      },
+      "talk": { "agentId": "personal" }
+    }
+    ```
+  </Accordion>
+  <Accordion title="Example 2b: Global coding profile + messaging-only agent">
+    ```json
+    {
+      "tools": { "profile": "coding" },
+      "agents": {
+        "ownership": "explicit",
+        "defaults": {
+          "systemAgent": { "agentId": "main" }
+        },
+        "entries": {
+          "main": {
+            "workspace": "~/.openclaw/workspace"
+          },
+          "support": {
+            "tools": { "profile": "messaging", "allow": ["slack"] }
+          }
+        }
+      },
+      "talk": { "agentId": "main" }
+    }
+    ```
+
+    **Result:**
+
+    - `main` inherits the global coding tool profile.
+    - `support` agent is messaging-only (+ Slack tool).
+
+  </Accordion>
+  <Accordion title="Example 3: Different sandbox modes per agent">
+    ```json
+    {
+      "agents": {
+        "ownership": "explicit",
+        "defaults": {
+          "systemAgent": { "agentId": "main" },
+          "sandbox": {
+            "mode": "non-main",
+            "scope": "session"
+          }
+        },
+        "entries": {
+          "main": {
+            "workspace": "~/.openclaw/workspace",
+            "sandbox": {
+              "mode": "off"
+            }
+          },
+          "public": {
+            "workspace": "~/.openclaw/workspace-public",
+            "sandbox": {
+              "mode": "all",
+              "scope": "agent"
+            },
+            "tools": {
+              "allow": ["read"],
+              "deny": ["exec", "write", "edit", "apply_patch"]
+            }
+          }
+        }
+      },
+      "talk": { "agentId": "main" }
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
 
 ---
 
-### Example 2b: Global coding profile + messaging-only agent
+## Configuration precedence
 
-```json
-{
-  "tools": { "profile": "coding" },
-  "agents": {
-    "list": [
-      {
-        "id": "support",
-        "tools": { "profile": "messaging", "allow": ["slack"] }
-      }
-    ]
-  }
-}
+### Sandbox config
+
+Agent settings override the global defaults:
+
+```text
+agents.entries.*.sandbox.mode > agents.defaults.sandbox.mode
+agents.entries.*.sandbox.scope > agents.defaults.sandbox.scope
+agents.entries.*.sandbox.workspaceRoot > agents.defaults.sandbox.workspaceRoot
+agents.entries.*.sandbox.workspaceAccess > agents.defaults.sandbox.workspaceAccess
+agents.entries.*.sandbox.docker.* > agents.defaults.sandbox.docker.*
+agents.entries.*.sandbox.browser.* > agents.defaults.sandbox.browser.*
+agents.entries.*.sandbox.prune.* > agents.defaults.sandbox.prune.*
 ```
 
-**Result:**
+<Note>
+The `docker`, `browser`, and `prune` overrides are ignored when the sandbox scope is `"shared"`. The `docker` block configures both built-in container backends.
+</Note>
 
-- default agents get coding tools
-- `support` agent is messaging-only (+ Slack tool)
+### Tool restrictions
 
----
+OpenClaw applies tool policies in this order. Each level can restrict tools further, but it cannot grant back a tool that an earlier level denied.
 
-### Example 3: Different Sandbox Modes per Agent
+| Order | Level                 | Keys                                                                                          |
+| ----- | --------------------- | --------------------------------------------------------------------------------------------- |
+| 1     | Tool profile          | `agents.entries.*.tools.profile`, else `tools.profile`                                        |
+| 2     | Provider tool profile | `tools.byProvider[provider].profile` or `agents.entries.*.tools.byProvider[provider].profile` |
+| 3     | Global policy         | `tools.allow` / `tools.deny`                                                                  |
+| 4     | Provider policy       | `tools.byProvider[provider].allow/deny`                                                       |
+| 5     | Agent policy          | `agents.entries.*.tools.allow/deny`                                                           |
+| 6     | Agent provider policy | `agents.entries.*.tools.byProvider[provider].allow/deny`                                      |
+| 7     | Sandbox policy        | `agents.entries.*.tools.sandbox.tools`, else `tools.sandbox.tools`                            |
+| 8     | Subagent policy       | `tools.subagents.tools`, if applicable                                                        |
 
-```json
+Provider keys accept a `provider` (such as `anthropic`) or a `provider/model` (such as `openai/gpt-5.4`).
+
+If an allowlist leaves the agent with no tools, the run stops before it reaches the model. For example, `allow: ["query_db"]` fails until you enable the plugin that registers `query_db`.
+
+Policies accept `group:*` names that cover several tools. See [Tool groups](/gateway/sandbox-vs-tool-policy-vs-elevated#tool-groups-shorthands).
+
+MCP tools use the same policies. Their names are `<server>__<tool>`, and globs can match a whole server:
+
+```json5
 {
-  "agents": {
-    "defaults": {
-      "sandbox": {
-        "mode": "non-main", // Global default
-        "scope": "session"
-      }
+  agents: {
+    entries: {
+      research: {
+        tools: {
+          allow: ["docs__read_docs"],
+          deny: ["docs__delete_*"],
+        },
+      },
     },
-    "list": [
-      {
-        "id": "main",
-        "workspace": "~/.openclaw/workspace",
-        "sandbox": {
-          "mode": "off" // Override: main never sandboxed
+  },
+}
+```
+
+A server with no allowed tools is not connected for that agent.
+
+To restrict elevated exec for an agent, set `agents.entries.*.tools.elevated`. See [Elevated mode](/tools/elevated).
+
+---
+
+## Migration from single agent
+
+<Tabs>
+  <Tab title="Before (single agent)">
+    ```json
+    {
+      "agents": {
+        "defaults": {
+          "workspace": "~/.openclaw/workspace",
+          "sandbox": {
+            "mode": "non-main"
+          }
         }
       },
-      {
-        "id": "public",
-        "workspace": "~/.openclaw/workspace-public",
+      "tools": {
         "sandbox": {
-          "mode": "all", // Override: public always sandboxed
-          "scope": "agent"
-        },
-        "tools": {
-          "allow": ["read"],
-          "deny": ["exec", "write", "edit", "apply_patch"]
+          "tools": {
+            "allow": ["read", "write", "apply_patch", "exec"],
+            "deny": []
+          }
         }
       }
-    ]
-  }
-}
-```
-
----
-
-## Configuration Precedence
-
-When both global (`agents.defaults.*`) and agent-specific (`agents.list[].*`) configs exist:
-
-### Sandbox Config
-
-Agent-specific settings override global:
-
-```
-agents.list[].sandbox.mode > agents.defaults.sandbox.mode
-agents.list[].sandbox.scope > agents.defaults.sandbox.scope
-agents.list[].sandbox.workspaceRoot > agents.defaults.sandbox.workspaceRoot
-agents.list[].sandbox.workspaceAccess > agents.defaults.sandbox.workspaceAccess
-agents.list[].sandbox.docker.* > agents.defaults.sandbox.docker.*
-agents.list[].sandbox.browser.* > agents.defaults.sandbox.browser.*
-agents.list[].sandbox.prune.* > agents.defaults.sandbox.prune.*
-```
-
-**Notes:**
-
-- `agents.list[].sandbox.{docker,browser,prune}.*` overrides `agents.defaults.sandbox.{docker,browser,prune}.*` for that agent (ignored when sandbox scope resolves to `"shared"`).
-
-### Tool Restrictions
-
-The filtering order is:
-
-1. **Tool profile** (`tools.profile` or `agents.list[].tools.profile`)
-2. **Provider tool profile** (`tools.byProvider[provider].profile` or `agents.list[].tools.byProvider[provider].profile`)
-3. **Global tool policy** (`tools.allow` / `tools.deny`)
-4. **Provider tool policy** (`tools.byProvider[provider].allow/deny`)
-5. **Agent-specific tool policy** (`agents.list[].tools.allow/deny`)
-6. **Agent provider policy** (`agents.list[].tools.byProvider[provider].allow/deny`)
-7. **Sandbox tool policy** (`tools.sandbox.tools` or `agents.list[].tools.sandbox.tools`)
-8. **Subagent tool policy** (`tools.subagents.tools`, if applicable)
-
-Each level can further restrict tools, but cannot grant back denied tools from earlier levels.
-If `agents.list[].tools.sandbox.tools` is set, it replaces `tools.sandbox.tools` for that agent.
-If `agents.list[].tools.profile` is set, it overrides `tools.profile` for that agent.
-Provider tool keys accept either `provider` (e.g. `google-antigravity`) or `provider/model` (e.g. `openai/gpt-5.4`).
-
-Tool policies support `group:*` shorthands that expand to multiple tools. See [Tool groups](/gateway/sandbox-vs-tool-policy-vs-elevated#tool-groups-shorthands) for the full list.
-
-Per-agent elevated overrides (`agents.list[].tools.elevated`) can further restrict elevated exec for specific agents. See [Elevated Mode](/tools/elevated) for details.
-
----
-
-## Migration from Single Agent
-
-**Before (single agent):**
-
-```json
-{
-  "agents": {
-    "defaults": {
-      "workspace": "~/.openclaw/workspace",
-      "sandbox": {
-        "mode": "non-main"
+    }
+    ```
+  </Tab>
+  <Tab title="After (explicit agent)">
+    ```json
+    {
+      "agents": {
+        "entries": {
+          "main": {
+            "workspace": "~/.openclaw/workspace",
+            "sandbox": { "mode": "off" }
+          }
+        }
       }
     }
-  },
-  "tools": {
-    "sandbox": {
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+If your config still uses `agents.list` or `default` markers, run `openclaw doctor --fix` before starting the Gateway. For configs with older keys such as `sandbox.perSession`, `embeddedPi`, or `embeddedHarness`, [upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions) before installing the latest version.
+</Note>
+
+---
+
+## Tool restriction examples
+
+<Tabs>
+  <Tab title="Read-only agent">
+    ```json
+    {
       "tools": {
-        "allow": ["read", "write", "apply_patch", "exec"],
-        "deny": []
+        "allow": ["read"],
+        "deny": ["exec", "write", "edit", "apply_patch", "process"]
       }
     }
-  }
-}
-```
-
-**After (multi-agent with different profiles):**
-
-```json
-{
-  "agents": {
-    "list": [
-      {
-        "id": "main",
-        "default": true,
-        "workspace": "~/.openclaw/workspace",
-        "sandbox": { "mode": "off" }
+    ```
+  </Tab>
+  <Tab title="Shell execution with filesystem tools disabled">
+    ```json
+    {
+      "tools": {
+        "allow": ["read", "exec", "process"],
+        "deny": ["write", "edit", "apply_patch", "browser", "gateway"]
       }
-    ]
-  }
-}
-```
+    }
+    ```
 
-Legacy `agent.*` configs are migrated by `openclaw doctor`; prefer `agents.defaults` + `agents.list` going forward.
+    <Warning>
+    `exec` is a shell, so this agent can still write files wherever the host or sandbox allows. For a read-only agent, also deny `exec` and `process`, or set `agents.defaults.sandbox.workspaceAccess` to `"ro"` or `"none"`.
+    </Warning>
 
----
+  </Tab>
+  <Tab title="Communication-only">
+    This configuration limits the `communication` agent to session tools:
 
-## Tool Restriction Examples
+    ```json
+    {
+      "tools": {
+        "sessions": { "visibility": "tree" }
+      },
+      "agents": {
+        "entries": {
+          "communication": {
+            "tools": {
+              "allow": ["sessions_list", "sessions_send", "sessions_history", "session_status"],
+              "deny": ["exec", "write", "edit", "apply_patch", "read", "browser"]
+            }
+          }
+        }
+      }
+    }
+    ```
 
-### Read-only Agent
+    `tools.sessions.visibility` applies to the whole Gateway, not one agent. With `tree`, an agent can access its current session and the sessions it spawns. The main session can still access every session of its agent. The default is `all`. See [`tools.sessions`](/gateway/config-tools#tools-sessions) and [`tools.agentToAgent`](/gateway/config-tools#tools-agenttoagent).
 
-```json
-{
-  "tools": {
-    "allow": ["read"],
-    "deny": ["exec", "write", "edit", "apply_patch", "process"]
-  }
-}
-```
-
-### Safe Execution Agent (no file modifications)
-
-```json
-{
-  "tools": {
-    "allow": ["read", "exec", "process"],
-    "deny": ["write", "edit", "apply_patch", "browser", "gateway"]
-  }
-}
-```
-
-### Communication-only Agent
-
-```json
-{
-  "tools": {
-    "sessions": { "visibility": "tree" },
-    "allow": ["sessions_list", "sessions_send", "sessions_history", "session_status"],
-    "deny": ["exec", "write", "edit", "apply_patch", "read", "browser"]
-  }
-}
-```
-
-`sessions_history` in this profile still returns a bounded, sanitized recall
-view rather than a raw transcript dump. Assistant recall strips thinking tags,
-`<relevant-memories>` scaffolding, plain-text tool-call XML payloads
-(including `<tool_call>...</tool_call>`,
-`<function_call>...</function_call>`, `<tool_calls>...</tool_calls>`,
-`<function_calls>...</function_calls>`, and truncated tool-call blocks),
-downgraded tool-call scaffolding, leaked ASCII/full-width model control
-tokens, and malformed MiniMax tool-call XML before redaction/truncation.
+  </Tab>
+</Tabs>
 
 ---
 
-## Common Pitfall: "non-main"
+## Common pitfall: "non-main"
 
-`agents.defaults.sandbox.mode: "non-main"` is based on `session.mainKey` (default `"main"`),
-not the agent id. Group/channel sessions always get their own keys, so they
-are treated as non-main and will be sandboxed. If you want an agent to never
-sandbox, set `agents.list[].sandbox.mode: "off"`.
+<Warning>
+`agents.defaults.sandbox.mode: "non-main"` refers to the main session, not to an agent named `main`. External DMs, groups, and channels are still sandboxed, even when a DM shares the main conversation. To never sandbox an agent, set `agents.entries.*.sandbox.mode: "off"`.
+</Warning>
 
 ---
 
@@ -319,55 +369,61 @@ sandbox, set `agents.list[].sandbox.mode: "off"`.
 
 After configuring multi-agent sandbox and tools:
 
-1. **Check agent resolution:**
+<Steps>
+  <Step title="Check agent resolution">
+    ```bash
+    openclaw agents list --bindings
+    ```
+  </Step>
+  <Step title="Verify sandbox containers">
+    ```bash
+    docker ps --filter "name=openclaw-sbx-"
+    ```
+  </Step>
+  <Step title="Test tool restrictions">
+    - Send a message requiring restricted tools.
+    - Verify the agent cannot use denied tools.
 
-   ```exec
-   openclaw agents list --bindings
-   ```
-
-2. **Verify sandbox containers:**
-
-   ```exec
-   docker ps --filter "name=openclaw-sbx-"
-   ```
-
-3. **Test tool restrictions:**
-   - Send a message requiring restricted tools
-   - Verify the agent cannot use denied tools
-
-4. **Monitor logs:**
-
-   ```exec
-   tail -f "${OPENCLAW_STATE_DIR:-$HOME/.openclaw}/logs/gateway.log" | grep -E "routing|sandbox|tools"
-   ```
+  </Step>
+  <Step title="Monitor logs">
+    ```bash
+    openclaw logs --follow | grep -E "routing|sandbox|tools"
+    ```
+  </Step>
+</Steps>
 
 ---
 
 ## Troubleshooting
 
-### Agent not sandboxed despite `mode: "all"`
+<AccordionGroup>
+  <Accordion title="Agent not sandboxed despite `mode: 'all'`">
+    Check that `agents.entries.*.sandbox.mode` does not set a different mode for that agent. It overrides `agents.defaults.sandbox.mode`.
 
-- Check if there's a global `agents.defaults.sandbox.mode` that overrides it
-- Agent-specific config takes precedence, so set `agents.list[].sandbox.mode: "all"`
+  </Accordion>
+  <Accordion title="Tools still available despite deny list">
+    - A later level cannot grant a tool back, so check that the deny entry is at the right level. See the [filtering order](#tool-restrictions).
+    - For MCP tools, use the name OpenClaw shows, such as `docs__read_docs` or `docs__*`.
+    - For step-by-step debugging, see [Sandbox vs tool policy vs elevated](/gateway/sandbox-vs-tool-policy-vs-elevated).
 
-### Tools still available despite deny list
+  </Accordion>
+  <Accordion title="Container not isolated per agent">
+    - Default `scope` is `"agent"` (one container per agent id).
+    - Set `scope: "session"` for one container per session, or `scope: "shared"` to reuse one container across agents.
 
-- Check tool filtering order: global → agent → sandbox → subagent
-- Each level can only further restrict, not grant back
-- Verify with logs: `[tools] filtering tools for agent:${agentId}`
-
-### Container not isolated per agent
-
-- Set `scope: "agent"` in agent-specific sandbox config
-- Default is `"session"` which creates one container per session
+  </Accordion>
+</AccordionGroup>
 
 ---
 
-## See also
+## Related
 
-- [Sandboxing](/gateway/sandboxing) -- full sandbox reference (modes, scopes, backends, images)
-- [Sandbox vs Tool Policy vs Elevated](/gateway/sandbox-vs-tool-policy-vs-elevated) -- debugging "why is this blocked?"
-- [Elevated Mode](/tools/elevated)
-- [Multi-Agent Routing](/concepts/multi-agent)
-- [Sandbox Configuration](/gateway/configuration-reference#agentsdefaultssandbox)
-- [Session Management](/concepts/session)
+- [Elevated mode](/tools/elevated)
+- [Multi-agent routing](/concepts/multi-agent)
+- [Sandbox configuration](/gateway/config-agents/sandbox#agentsdefaultssandbox)
+- [Sandbox vs tool policy vs elevated](/gateway/sandbox-vs-tool-policy-vs-elevated) — debugging "why is this blocked?"
+- [Sandboxing](/gateway/sandboxing) — full sandbox reference (modes, scopes, backends, images)
+- [Session management](/concepts/session)
+- [OpenShell](/gateway/openshell) — a managed sandbox backend a per-agent sandbox can delegate to
+- [ACP agents](/tools/acp-agents) — a separate boundary: OpenClaw sandbox policy does not wrap ACP harness execution
+- [Sub-agents](/tools/subagents) — the spawned sessions these limits clamp

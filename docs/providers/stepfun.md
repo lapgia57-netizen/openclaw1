@@ -6,147 +6,54 @@ read_when:
 title: "StepFun"
 ---
 
-# StepFun
+StepFun is an official external plugin with two OpenAI-compatible providers.
+Follow [OpenAI-compatible providers](/providers/openai-compatible) for install,
+auth, and config; StepFun-specific values are below.
 
-OpenClaw includes a bundled StepFun provider plugin with two provider ids:
+| Property        | Value                                                                                                          |
+| --------------- | -------------------------------------------------------------------------------------------------------------- |
+| Provider ids    | `stepfun` (models.dev alias `stepfun-ai`), `stepfun-plan` (Step Plan, models.dev alias `stepfun-ai-step-plan`) |
+| Package         | `@openclaw/stepfun-provider`                                                                                   |
+| Auth env var    | `STEPFUN_API_KEY` (both providers)                                                                             |
+| Direct CLI flag | `--stepfun-api-key <key>`                                                                                      |
+| API             | OpenAI-compatible (`openai-completions`)                                                                       |
+| Default models  | `stepfun/step-3.5-flash`, `stepfun-plan/step-3.5-flash`                                                        |
 
-- `stepfun` for the standard endpoint
-- `stepfun-plan` for the Step Plan endpoint
+<Warning>
+Standard and Step Plan are **separate providers** with different endpoints and
+model ref prefixes (`stepfun/...` vs `stepfun-plan/...`). Use a China key with
+the `.com` endpoints and a global key with the `.ai` endpoints.
+</Warning>
 
-The built-in catalogs currently differ by surface:
+## Endpoints and auth choices
 
-- Standard: `step-3.5-flash`
-- Step Plan: `step-3.5-flash`, `step-3.5-flash-2603`
-
-## Region and endpoint overview
-
-- China standard endpoint: `https://api.stepfun.com/v1`
-- Global standard endpoint: `https://api.stepfun.ai/v1`
-- China Step Plan endpoint: `https://api.stepfun.com/step_plan/v1`
-- Global Step Plan endpoint: `https://api.stepfun.ai/step_plan/v1`
-- Auth env var: `STEPFUN_API_KEY`
-
-Use a China key with the `.com` endpoints and a global key with the `.ai`
-endpoints.
-
-## CLI setup
-
-Interactive setup:
-
-```bash
-openclaw onboard
-```
-
-Choose one of these auth choices:
-
-- `stepfun-standard-api-key-cn`
-- `stepfun-standard-api-key-intl`
-- `stepfun-plan-api-key-cn`
-- `stepfun-plan-api-key-intl`
-
-Non-interactive examples:
+| Auth choice                     | Provider       | Base URL                               | Region        |
+| ------------------------------- | -------------- | -------------------------------------- | ------------- |
+| `stepfun-standard-api-key-intl` | `stepfun`      | `https://api.stepfun.ai/v1`            | International |
+| `stepfun-standard-api-key-cn`   | `stepfun`      | `https://api.stepfun.com/v1`           | China         |
+| `stepfun-plan-api-key-intl`     | `stepfun-plan` | `https://api.stepfun.ai/step_plan/v1`  | International |
+| `stepfun-plan-api-key-cn`       | `stepfun-plan` | `https://api.stepfun.com/step_plan/v1` | China         |
 
 ```bash
-openclaw onboard --auth-choice stepfun-standard-api-key-intl --stepfun-api-key "$STEPFUN_API_KEY"
-openclaw onboard --auth-choice stepfun-plan-api-key-intl --stepfun-api-key "$STEPFUN_API_KEY"
+openclaw onboard --auth-choice stepfun-standard-api-key-intl
 ```
 
-## Model refs
+One setup run configures both `stepfun` and `stepfun-plan` for the same region.
 
-- Standard default model: `stepfun/step-3.5-flash`
-- Step Plan default model: `stepfun-plan/step-3.5-flash`
-- Step Plan alternate model: `stepfun-plan/step-3.5-flash-2603`
+## Built-in catalog
 
-## Built-in catalogs
+| Model ref                          | Context | Max output | Input       | Cost in/out/cache read (USD per 1M) | Notes                   |
+| ---------------------------------- | ------- | ---------- | ----------- | ----------------------------------- | ----------------------- |
+| `stepfun/step-3.5-flash`           | 262,144 | 65,536     | text        | 0.10 / 0.30 / 0.02                  | Default standard model  |
+| `stepfun/step-3.7-flash`           | 262,144 | 262,144    | text, image | 0.20 / 1.15 / 0.04                  |                         |
+| `stepfun-plan/step-3.5-flash`      | 262,144 | 65,536     | text        | 0                                   | Default Step Plan model |
+| `stepfun-plan/step-3.7-flash`      | 262,144 | 262,144    | text, image | 0                                   |                         |
+| `stepfun-plan/step-3.5-flash-2603` | 262,144 | 65,536     | text        | 0                                   | Step Plan only          |
 
-Standard (`stepfun`):
+All models are reasoning models. OpenClaw does not send video to StepFun models.
 
-| Model ref                | Context | Max output | Notes                  |
-| ------------------------ | ------- | ---------- | ---------------------- |
-| `stepfun/step-3.5-flash` | 262,144 | 65,536     | Default standard model |
+Step 3.7 supports `low`, `medium`, and `high` reasoning effort. It cannot turn
+reasoning off: `off` and `minimal` map to `low`, and `xhigh` and `max` map to
+`high`.
 
-Step Plan (`stepfun-plan`):
-
-| Model ref                          | Context | Max output | Notes                      |
-| ---------------------------------- | ------- | ---------- | -------------------------- |
-| `stepfun-plan/step-3.5-flash`      | 262,144 | 65,536     | Default Step Plan model    |
-| `stepfun-plan/step-3.5-flash-2603` | 262,144 | 65,536     | Additional Step Plan model |
-
-## Config snippets
-
-Standard provider:
-
-```json5
-{
-  env: { STEPFUN_API_KEY: "your-key" },
-  agents: { defaults: { model: { primary: "stepfun/step-3.5-flash" } } },
-  models: {
-    mode: "merge",
-    providers: {
-      stepfun: {
-        baseUrl: "https://api.stepfun.ai/v1",
-        api: "openai-completions",
-        apiKey: "${STEPFUN_API_KEY}",
-        models: [
-          {
-            id: "step-3.5-flash",
-            name: "Step 3.5 Flash",
-            reasoning: true,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 262144,
-            maxTokens: 65536,
-          },
-        ],
-      },
-    },
-  },
-}
-```
-
-Step Plan provider:
-
-```json5
-{
-  env: { STEPFUN_API_KEY: "your-key" },
-  agents: { defaults: { model: { primary: "stepfun-plan/step-3.5-flash" } } },
-  models: {
-    mode: "merge",
-    providers: {
-      "stepfun-plan": {
-        baseUrl: "https://api.stepfun.ai/step_plan/v1",
-        api: "openai-completions",
-        apiKey: "${STEPFUN_API_KEY}",
-        models: [
-          {
-            id: "step-3.5-flash",
-            name: "Step 3.5 Flash",
-            reasoning: true,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 262144,
-            maxTokens: 65536,
-          },
-          {
-            id: "step-3.5-flash-2603",
-            name: "Step 3.5 Flash 2603",
-            reasoning: true,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 262144,
-            maxTokens: 65536,
-          },
-        ],
-      },
-    },
-  },
-}
-```
-
-## Notes
-
-- The provider is bundled with OpenClaw, so there is no separate plugin install step.
-- `step-3.5-flash-2603` is currently exposed only on `stepfun-plan`.
-- A single auth flow writes region-matched profiles for both `stepfun` and `stepfun-plan`, so both surfaces can be discovered together.
-- Use `openclaw models list` and `openclaw models set <provider/model>` to inspect or switch models.
-- For the broader provider overview, see [Model providers](/concepts/model-providers).
+See [StepFun Platform](https://platform.stepfun.com) for keys and API docs.

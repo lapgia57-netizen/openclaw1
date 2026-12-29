@@ -1,63 +1,73 @@
+import type { z } from "zod";
+import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SecretRef } from "../../config/types.secrets.js";
+import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-identity.types.js";
+import type {
+  inlineAuthProfileCredentialSchema,
+  OAuthCredentialMetadata,
+} from "./credential-schema.js";
+import type { LegacyOAuthRef } from "./legacy-oauth-ref.js";
+
+type InlineAuthProfileCredential = z.infer<typeof inlineAuthProfileCredentialSchema>;
+
+export type SharedAuthStoreOwnership = { location: "legacy-main" } | { location: "state-db" };
+
+export type AuthProfileStoreOwner = {
+  databasePath: string;
+  databaseIdentity?: DatabasePathIdentity | AgentDatabaseExecutionFileIdentity;
+  sharedDatabasePath: string;
+  location: SharedAuthStoreOwnership["location"];
+};
+
+export type PreparedAuthProfileStoreOwner = AuthProfileStoreOwner & { env: NodeJS.ProcessEnv };
 
 export type OAuthProvider = string;
-export type ExternalOAuthManager = "codex-cli" | "minimax-cli";
 
-export type OAuthCredentials = {
-  access: string;
-  refresh: string;
-  expires: number;
-  provider?: OAuthProvider;
-  email?: string;
-  enterpriseUrl?: string;
-  projectId?: string;
-  accountId?: string;
-};
+export type OAuthCredentials = OAuthCredentialMetadata &
+  Pick<
+    Extract<InlineAuthProfileCredential, { type: "oauth" }>,
+    "access" | "refresh" | "expires" | "dpop" | "refreshExpiresAt"
+  > & {
+    provider?: OAuthProvider;
+    email?: string;
+  };
 
-export type ApiKeyCredential = {
-  type: "api_key";
-  provider: string;
+export type ApiKeyCredential = SchemaContract<
+  Omit<Extract<InlineAuthProfileCredential, { type: "api_key" }>, "key">
+> & {
   key?: string;
   keyRef?: SecretRef;
-  email?: string;
-  displayName?: string;
-  /** Optional provider-specific metadata (e.g., account IDs, gateway IDs). */
-  metadata?: Record<string, string>;
 };
 
-export type TokenCredential = {
-  /**
-   * Static bearer-style token (often OAuth access token / PAT).
-   * Not refreshable by OpenClaw (unlike `type: "oauth"`).
-   */
-  type: "token";
-  provider: string;
+type TokenCredential = SchemaContract<
+  Omit<Extract<InlineAuthProfileCredential, { type: "token" }>, "token">
+> & {
   token?: string;
   tokenRef?: SecretRef;
-  /** Optional expiry timestamp (ms since epoch). */
-  expires?: number;
-  email?: string;
-  displayName?: string;
 };
 
-export type OAuthCredential = OAuthCredentials & {
-  type: "oauth";
-  provider: string;
-  clientId?: string;
-  email?: string;
-  displayName?: string;
-  /**
-   * Compatibility/runtime metadata for CLI-managed OAuth entries.
-   *
-   * Core routing should prefer external-auth overlay contracts over direct
-   * branching on this field. Persisted stores may still carry it while older
-   * CLI sync paths remain supported.
-   */
-  managedBy?: ExternalOAuthManager;
+export type OAuthCredential = OAuthCredentialMetadata &
+  SchemaContract<
+    Omit<Extract<InlineAuthProfileCredential, { type: "oauth" }>, keyof OAuthCredentialMetadata>
+  > & {
+    oauthRef?: LegacyOAuthRef;
+  };
+
+export type SavedSetupCredential = {
+  apiKeyHeader?: true;
+  agentRuntimeId?: string;
+  replacement: boolean;
+  modelRef: string;
+  configJson: string;
+  authChoice?: string;
+  pluginId?: string;
 };
 
-export type AuthProfileCredential = ApiKeyCredential | TokenCredential | OAuthCredential;
+export type AuthProfileCredential = (ApiKeyCredential | TokenCredential | OAuthCredential) & {
+  setup?: SavedSetupCredential;
+};
 
 export type AuthProfileFailureReason =
   | "auth"
@@ -69,31 +79,69 @@ export type AuthProfileFailureReason =
   | "timeout"
   | "model_not_found"
   | "session_expired"
+  | "empty_response"
+  | "no_error_details"
+  | "unclassified"
   | "unknown";
 
-/** Per-profile usage statistics for round-robin and cooldown tracking */
+export type AuthProfileCooldownClassification = "wham_token_expired" | "wham_account_dead";
+
+export type AuthProfileBlockedReason = "subscription_limit";
+export type AuthProfileBlockedSource = "codex_rate_limits" | "wham";
+
+export type ProviderRateLimitReset = { at: number; model?: string; sharedUntil?: number };
+
+export type ModelCooldown = {
+  model: string;
+  at: number;
+  reason: "rate_limit" | "timeout" | "model_not_found";
+  reset?: ProviderRateLimitReset;
+};
+
 export type ProfileUsageStats = {
+  signInRejected?: true;
   lastUsed?: number;
+  lastInheritedUse?: number;
+  blockedUntil?: number;
+  blockedReason?: AuthProfileBlockedReason;
+  blockedSource?: AuthProfileBlockedSource;
+  blockedModel?: string;
+  blockedScope?: "model";
   cooldownUntil?: number;
   cooldownReason?: AuthProfileFailureReason;
+  cooldownClassification?: AuthProfileCooldownClassification;
   cooldownModel?: string;
+  rateLimitReset?: ProviderRateLimitReset;
+  otherModelCooldowns?: ModelCooldown[];
   disabledUntil?: number;
   disabledReason?: AuthProfileFailureReason;
   errorCount?: number;
-  failureCounts?: Partial<Record<AuthProfileFailureReason, number>>;
+  failureCounts?: Partial<Record<Exclude<AuthProfileFailureReason, "rate_limit">, number>>;
   lastFailureAt?: number;
+  lastRateLimitAt?: number;
+  lastProbeAt?: number;
+};
+
+export type UserModelAuthProfile = {
+  credential: AuthProfileCredential;
+  usageStats?: ProfileUsageStats;
 };
 
 export type AuthProfileState = {
-  /**
-   * Optional per-agent preferred profile order overrides.
-   * This lets you lock/override auth rotation for a specific agent without
-   * changing the global config.
-   */
   order?: Record<string, string[]>;
   lastGood?: Record<string, string>;
-  /** Usage statistics per profile for round-robin rotation */
   usageStats?: Record<string, ProfileUsageStats>;
+};
+
+export type PersistedAuthProfileStoreInspection =
+  | { status: "missing"; reason: "database" | "table" | "row" }
+  | { status: "readable"; raw: unknown }
+  | { status: "unreadable" };
+
+export type AuthProfileRowRead = {
+  store: PersistedAuthProfileStoreInspection;
+  state: PersistedAuthProfileStoreInspection;
+  cacheable: boolean;
 };
 
 export type AuthProfileSecretsStore = {
@@ -105,12 +153,28 @@ export type AuthProfileStateStore = {
   version: number;
 } & AuthProfileState;
 
-export type AuthProfileStore = AuthProfileSecretsStore & AuthProfileState;
+export type AuthProfileStore = AuthProfileSecretsStore &
+  AuthProfileState & {
+    runtimePersistedProfileIds?: string[];
+    runtimeExternalProfileIds?: string[];
+    runtimeExternalProfileIdsAuthoritative?: boolean;
+  };
+
+export type AuthProfileCredentialSource = {
+  readonly databasePath: string;
+  readonly provider: string;
+};
+
+export type RuntimeAuthProfileStore = AuthProfileStore & {
+  runtimeCredentialSources?: Record<string, AuthProfileCredentialSource>;
+  runtimeLocalProfileIds?: string[];
+  runtimeHasLocalOAuthProfiles?: boolean;
+  runtimeLocalOrderProviderIds?: string[];
+  runtimeInheritsMainState?: boolean;
+};
 
 export type AuthProfileIdRepairResult = {
   config: OpenClawConfig;
   changes: string[];
   migrated: boolean;
-  fromProfileId?: string;
-  toProfileId?: string;
 };

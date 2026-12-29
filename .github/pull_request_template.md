@@ -1,147 +1,57 @@
-## Summary
+<!--
+Optional linked context:
+Add a visible `Closes #<issue-number>` or `Related: #<issue-number>` line
+below this comment.
 
-Describe the problem and fix in 2–5 bullets:
+Use the headings below as a guide. Adapt them to the change.
+Write for people scanning open PRs who haven’t read the diff or linked issue.
+Keep private repositories, identifying details, review-bot output and routine
+test logs out of the description.
 
-If this PR fixes a plugin beta-release blocker, title it `fix(<plugin-id>): beta blocker - <summary>` and link the matching `Beta blocker: <plugin-name> - <summary>` issue labeled `beta-blocker`. Contributors cannot label PRs, so the title is the PR-side signal for maintainers and automation.
+Required PR title:
+type: <what changes for the person affected>
+Types: feat, fix, improve, refactor, docs, chore.
+Use a parenthesized scope only when it helps that reader.
 
-- Problem:
-- Why it matters:
-- What changed:
-- What did NOT change (scope boundary):
+Name the affected task and the symptom or outcome, not the implementation:
+Good: fix: keep automations running when you open another chat
+Bad: fix(cron): guard missing session IDs during authority restoration
+Good: fix: let users sign in again after their session expires
+Bad: fix(auth): add a null check to the token refresh handler
 
-## Change Type (select all)
+For internal-only work, name the actual developer or operator workflow affected.
 
-- [ ] Bug fix
-- [ ] Feature
-- [ ] Refactor required for the fix
-- [ ] Docs
-- [ ] Security hardening
-- [ ] Chore/infra
+For fork branch edits, follow CONTRIBUTING.md.
+-->
 
-## Scope (select all touched areas)
+## What Problem This Solves
 
-- [ ] Gateway / orchestration
-- [ ] Skills / tool execution
-- [ ] Auth / tokens
-- [ ] Memory / storage
-- [ ] Integrations
-- [ ] API / contracts
-- [ ] UI / DX
-- [ ] CI/CD / infra
+<!--
+What was someone trying to do? What happened, and how did it affect them?
+For example, “When I scrolled up to read earlier messages, the chat jumped
+back to the bottom and I lost my place.”
 
-## Linked Issue/PR
+For new features or preventive work, describe the need or risk.
+-->
 
-- Closes #
-- Related #
-- [ ] This PR fixes a bug or regression
+## What Changed
 
-## Root Cause (if applicable)
+<!--
+Describe what OpenClaw does differently now. Use a concrete before-and-after
+example if it helps. Mention a design choice only when it explains a tradeoff
+readers would otherwise miss.
+-->
 
-For bug fixes or regressions, explain why this happened, not just what changed. Otherwise write `N/A`. If the cause is unclear, write `Unknown`.
+## User Impact
 
-- Root cause:
-- Missing detection / guardrail:
-- Contributing context (if known):
+<!--
+What can people do now? Call out any steps they need to take, compatibility
+changes, risks or limits. For internal work, describe whose workflow changes
+and how. If nothing changes for users, say so.
 
-## Regression Test Plan (if applicable)
+Include an observation or testing gap when it helps readers judge the change.
+Run the required checks before submitting. Leave routine results in CI.
 
-For bug fixes or regressions, name the smallest reliable test coverage that should catch this. Otherwise write `N/A`.
-
-- Coverage level that should have caught this:
-  - [ ] Unit test
-  - [ ] Seam / integration test
-  - [ ] End-to-end test
-  - [ ] Existing coverage already sufficient
-- Target test or file:
-- Scenario the test should lock in:
-- Why this is the smallest reliable guardrail:
-- Existing test that already covers this (if any):
-- If no new test is added, why not:
-
-## User-visible / Behavior Changes
-
-List user-visible changes (including defaults/config).  
-If none, write `None`.
-
-## Diagram (if applicable)
-
-For UI changes or non-trivial logic flows, include a small ASCII diagram reviewers can scan quickly. Otherwise write `N/A`.
-
-```text
-Before:
-[user action] -> [old state]
-
-After:
-[user action] -> [new state] -> [result]
-```
-
-## Security Impact (required)
-
-- New permissions/capabilities? (`Yes/No`)
-- Secrets/tokens handling changed? (`Yes/No`)
-- New/changed network calls? (`Yes/No`)
-- Command/tool execution surface changed? (`Yes/No`)
-- Data access scope changed? (`Yes/No`)
-- If any `Yes`, explain risk + mitigation:
-
-## Repro + Verification
-
-### Environment
-
-- OS:
-- Runtime/container:
-- Model/provider:
-- Integration/channel (if any):
-- Relevant config (redacted):
-
-### Steps
-
-1.
-2.
-3.
-
-### Expected
-
--
-
-### Actual
-
--
-
-## Evidence
-
-Attach at least one:
-
-- [ ] Failing test/log before + passing after
-- [ ] Trace/log snippets
-- [ ] Screenshot/recording
-- [ ] Perf numbers (if relevant)
-
-## Human Verification (required)
-
-What you personally verified (not just CI), and how:
-
-- Verified scenarios:
-- Edge cases checked:
-- What you did **not** verify:
-
-## Review Conversations
-
-- [ ] I replied to or resolved every bot review conversation I addressed in this PR.
-- [ ] I left unresolved only the conversations that still need reviewer or maintainer judgment.
-
-If a bot review conversation is addressed by this PR, resolve that conversation yourself. Do not leave bot review conversation cleanup for maintainers.
-
-## Compatibility / Migration
-
-- Backward compatible? (`Yes/No`)
-- Config/env changes? (`Yes/No`)
-- Migration needed? (`Yes/No`)
-- If yes, exact upgrade steps:
-
-## Risks and Mitigations
-
-List only real risks for this PR. Add/remove entries as needed. If none, write `None`.
-
-- Risk:
-  - Mitigation:
+For visual changes, follow the PR visual-proof standard:
+https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof
+-->

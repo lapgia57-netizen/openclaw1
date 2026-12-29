@@ -1,4 +1,7 @@
+import { AsyncResource } from "node:async_hooks";
 import type { ChannelAccountSnapshot } from "../channels/plugins/types.core.js";
+import { createRunStateMachine, type RunStateStatusSink } from "../channels/run-state-machine.js";
+import { KeyedAsyncQueue } from "./keyed-async-queue.js";
 
 type CloseAwareServer = {
   once: (event: "close", listener: () => void) => unknown;
@@ -11,7 +14,21 @@ type PassiveAccountLifecycleParams<Handle> = {
   onStop?: () => void | Promise<void>;
 };
 
-/** Bind a fixed account id into a status writer so lifecycle code can emit partial snapshots. */
+export type ChannelRunQueueTaskContext = {
+  lifecycleSignal?: AbortSignal;
+};
+
+export type ChannelRunQueue = {
+  enqueue: (key: string, task: (context: ChannelRunQueueTaskContext) => Promise<void>) => void;
+  deactivate: () => void;
+};
+
+export type ChannelRunQueueParams = {
+  setStatus?: RunStateStatusSink;
+  abortSignal?: AbortSignal;
+  onError?: (error: unknown) => void;
+};
+
 export function createAccountStatusSink(params: {
   accountId: string;
   setStatus: (next: ChannelAccountSnapshot) => void;
@@ -21,19 +38,62 @@ export function createAccountStatusSink(params: {
   };
 }
 
-/**
- * Return a promise that resolves when the signal is aborted.
- *
- * If no signal is provided, the promise stays pending forever. When provided,
- * `onAbort` runs once before the promise resolves.
- */
+export function createChannelRunQueue(params: ChannelRunQueueParams): ChannelRunQueue {
+  const queue = new KeyedAsyncQueue();
+  const runStarts = new Map<symbol, number>();
+  const runState = createRunStateMachine({
+    setStatus: (patch) => {
+      params.setStatus?.({
+        ...patch,
+        activeRunStartedAt: runStarts.size > 0 ? Math.min(...runStarts.values()) : null,
+      });
+    },
+    abortSignal: params.abortSignal,
+  });
+
+  const reportError = (error: unknown) => {
+    try {
+      params.onError?.(error);
+    } catch {}
+  };
+
+  return {
+    enqueue(key, task) {
+      void queue
+        .enqueue(key, async () => {
+          if (!runState.isActive()) {
+            return;
+          }
+          const runHandle = Symbol("channel-run");
+          runStarts.set(runHandle, Date.now());
+          runState.onRunStart();
+          try {
+            if (!runState.isActive()) {
+              return;
+            }
+            await task({ lifecycleSignal: params.abortSignal });
+          } finally {
+            runStarts.delete(runHandle);
+            runState.onRunEnd();
+          }
+        })
+        .catch(reportError);
+    },
+    deactivate: runState.deactivate,
+  };
+}
+
+async function runAbortCleanup(onAbort: (() => void | Promise<void>) | undefined): Promise<void> {
+  return onAbort?.();
+}
+
 export function waitUntilAbort(
   signal?: AbortSignal,
   onAbort?: () => void | Promise<void>,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const complete = () => {
-      Promise.resolve(onAbort?.()).then(() => resolve(), reject);
+      void runAbortCleanup(onAbort).then(resolve, reject);
     };
     if (!signal) {
       return;
@@ -42,13 +102,10 @@ export function waitUntilAbort(
       complete();
       return;
     }
-    signal.addEventListener("abort", complete, { once: true });
+    signal.addEventListener("abort", AsyncResource.bind(complete), { once: true });
   });
 }
 
-/**
- * Keep a passive account task alive until abort, then run optional cleanup.
- */
 export async function runPassiveAccountLifecycle<Handle>(
   params: PassiveAccountLifecycleParams<Handle>,
 ): Promise<void> {
@@ -62,47 +119,31 @@ export async function runPassiveAccountLifecycle<Handle>(
   }
 }
 
-/**
- * Keep a channel/provider task pending until the HTTP server closes.
- *
- * When an abort signal is provided, `onAbort` is invoked once and should
- * trigger server shutdown. The returned promise resolves only after `close`.
- */
 export async function keepHttpServerTaskAlive(params: {
   server: CloseAwareServer;
   abortSignal?: AbortSignal;
   onAbort?: () => void | Promise<void>;
 }): Promise<void> {
   const { server, abortSignal, onAbort } = params;
+  const closed = new Promise<void>((resolve) => {
+    server.once("close", () => resolve());
+  });
   let abortTask: Promise<void> = Promise.resolve();
-  let abortTriggered = false;
 
   const triggerAbort = () => {
-    if (abortTriggered) {
-      return;
-    }
-    abortTriggered = true;
-    abortTask = Promise.resolve(onAbort?.()).then(() => undefined);
-  };
-
-  const onAbortSignal = () => {
-    triggerAbort();
+    abortTask = runAbortCleanup(onAbort);
+    void abortTask.catch(() => {});
   };
 
   if (abortSignal) {
     if (abortSignal.aborted) {
       triggerAbort();
     } else {
-      abortSignal.addEventListener("abort", onAbortSignal, { once: true });
+      abortSignal.addEventListener("abort", triggerAbort, { once: true });
     }
   }
 
-  await new Promise<void>((resolve) => {
-    server.once("close", () => resolve());
-  });
-
-  if (abortSignal) {
-    abortSignal.removeEventListener("abort", onAbortSignal);
-  }
+  await closed;
+  abortSignal?.removeEventListener("abort", triggerAbort);
   await abortTask;
 }

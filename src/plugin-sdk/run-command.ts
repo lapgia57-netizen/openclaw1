@@ -12,9 +12,9 @@ export type PluginCommandRunOptions = {
   timeoutMs: number;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  signal?: AbortSignal;
 };
 
-/** Run a plugin-managed command with timeout handling and normalized stdout/stderr results. */
 export async function runPluginCommandWithTimeout(
   options: PluginCommandRunOptions,
 ): Promise<PluginCommandRunResult> {
@@ -28,6 +28,7 @@ export async function runPluginCommandWithTimeout(
       timeoutMs: options.timeoutMs,
       cwd: options.cwd,
       env: options.env,
+      signal: options.signal,
     });
     const timedOut = result.termination === "timeout" || result.termination === "no-output-timeout";
     return {

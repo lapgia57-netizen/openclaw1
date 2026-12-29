@@ -2,8 +2,8 @@ import HOST_ENV_SECURITY_POLICY_JSON from "./host-env-security-policy.json" with
 
 function sortUniqueUppercase(values) {
   return Object.freeze(
-    Array.from(new Set(values.map((value) => value.toUpperCase()))).toSorted((a, b) =>
-      a.localeCompare(b),
+    Array.from(new Set(values.map((value) => value.toUpperCase()))).toSorted((left, right) =>
+      left < right ? -1 : left > right ? 1 : 0,
     ),
   );
 }
@@ -28,7 +28,10 @@ function derivePolicyArrays(policy) {
     ]),
     blockedInheritedPrefixes: sortUniqueUppercase(blockedInheritedPrefixes),
     blockedKeys: sortUniqueUppercase(blockedEverywhereKeys),
-    blockedOverrideKeys: sortUniqueUppercase(blockedOverrideOnlyKeys),
+    blockedOverrideKeys: sortUniqueUppercase([
+      ...blockedOverrideOnlyKeys,
+      ...(policy.blockedRequestOnlyKeys ?? []),
+    ]),
     blockedPrefixes: sortUniqueUppercase(blockedPrefixes),
     blockedOverridePrefixes: sortUniqueUppercase(blockedOverridePrefixes),
   };
@@ -39,6 +42,7 @@ export function loadHostEnvSecurityPolicy(rawPolicy = HOST_ENV_SECURITY_POLICY_J
   return Object.freeze({
     blockedEverywhereKeys: Object.freeze(rawPolicy.blockedEverywhereKeys ?? []),
     blockedOverrideOnlyKeys: Object.freeze(rawPolicy.blockedOverrideOnlyKeys ?? []),
+    blockedRequestOnlyKeys: sortUniqueUppercase(rawPolicy.blockedRequestOnlyKeys ?? []),
     allowedInheritedOverrideOnlyKeys: Object.freeze(
       rawPolicy.allowedInheritedOverrideOnlyKeys ?? [],
     ),

@@ -2,25 +2,23 @@
 summary: "Runbook for the Gateway service, lifecycle, and operations"
 read_when:
   - Running or debugging the gateway process
-title: "Gateway Runbook"
+title: "Gateway runbook"
 ---
 
-# Gateway runbook
-
-Use this page for day-1 startup and day-2 operations of the Gateway service.
+Start, check, and manage the Gateway service.
 
 <CardGroup cols={2}>
   <Card title="Deep troubleshooting" icon="siren" href="/gateway/troubleshooting">
-    Symptom-first diagnostics with exact command ladders and log signatures.
+    Find a fix by symptom.
   </Card>
   <Card title="Configuration" icon="sliders" href="/gateway/configuration">
-    Task-oriented setup guide + full configuration reference.
+    Set up channels, models, and access.
   </Card>
   <Card title="Secrets management" icon="key-round" href="/gateway/secrets">
-    SecretRef contract, runtime snapshot behavior, and migrate/reload operations.
+    Store and reload API keys and tokens.
   </Card>
   <Card title="Secrets plan contract" icon="shield-check" href="/gateway/secrets-plan-contract">
-    Exact `secrets apply` target/path rules and ref-only auth-profile behavior.
+    Write a plan for `openclaw secrets apply`.
   </Card>
 </CardGroup>
 
@@ -31,9 +29,9 @@ Use this page for day-1 startup and day-2 operations of the Gateway service.
 
 ```bash
 openclaw gateway --port 18789
-# debug/trace mirrored to stdio
+# print debug output
 openclaw gateway --port 18789 --verbose
-# force-kill listener on selected port, then start
+# stop whatever uses the port, then start
 openclaw gateway --force
 ```
 
@@ -47,7 +45,7 @@ openclaw status
 openclaw logs --follow
 ```
 
-Healthy baseline: `Runtime: running` and `RPC probe: ok`.
+A healthy Gateway shows `Runtime: running`, a successful connectivity check, and the `Capability` you expect. `openclaw gateway status --require-rpc` also checks that it answers RPC calls.
 
   </Step>
 
@@ -57,35 +55,33 @@ Healthy baseline: `Runtime: running` and `RPC probe: ok`.
 openclaw channels status --probe
 ```
 
-With a reachable gateway this runs live per-account channel probes and optional audits.
-If the gateway is unreachable, the CLI falls back to config-only channel summaries instead
-of live probe output.
+This tests each channel account live. If the Gateway is unreachable, it shows only what the config says.
 
   </Step>
 </Steps>
 
-<Note>
-Gateway config reload watches the active config file path (resolved from profile/state defaults, or `OPENCLAW_CONFIG_PATH` when set).
-Default mode is `gateway.reload.mode="hybrid"`.
-After the first successful load, the running process serves the active in-memory config snapshot; successful reload swaps that snapshot atomically.
-</Note>
+Config changes apply while the Gateway runs. See [Config hot reload](/gateway/configuration/hot-reload).
 
 ## Runtime model
 
-- One always-on process for routing, control plane, and channel connections.
-- Single multiplexed port for:
-  - WebSocket control/RPC
-  - HTTP APIs, OpenAI compatible (`/v1/models`, `/v1/embeddings`, `/v1/chat/completions`, `/v1/responses`, `/tools/invoke`)
-  - Control UI and hooks
-- Default bind mode: `loopback`.
-- Auth is required by default. Shared-secret setups use
-  `gateway.auth.token` / `gateway.auth.password` (or
-  `OPENCLAW_GATEWAY_TOKEN` / `OPENCLAW_GATEWAY_PASSWORD`), and non-loopback
-  reverse-proxy setups can use `gateway.auth.mode: "trusted-proxy"`.
+One Gateway process serves everything on one port: the WebSocket API, the HTTP APIs, plugin routes, hooks, and the Control UI.
+
+- The default bind is `loopback`, so only the same machine can connect. In a container the default is `auto` (`0.0.0.0`). Tailscale Serve and Funnel always use `loopback`.
+- Auth is required by default. Use `gateway.auth.token` / `gateway.auth.password` (or `OPENCLAW_GATEWAY_TOKEN` / `OPENCLAW_GATEWAY_PASSWORD`). Behind a reverse proxy that signs users in, use [`trusted-proxy`](/gateway/trusted-proxy-auth).
+
+### Resource profile
+
+<a id="resource-profile-and-worker-diagnostics" />
+
+`gateway.resources.profile` is `auto` (default), `standard`, or `lean`. `auto` uses `lean` below 8 GiB of memory, which runs fewer workers in parallel. `openclaw status` shows the profile in use. See [resource profile configuration](/gateway/config-gateway#gateway.resources.profile).
+
+### Module compile cache
+
+Leave `NODE_COMPILE_CACHE` unset for the Gateway service. If you set it earlier for faster startup, it can block updates; see the [update recovery steps](/install/updating#startup-tuning-blocks-updates). `NODE_DISABLE_COMPILE_CACHE=1` turns the cache off completely.
+
+To warm the cache before you switch to a new release, start and stop that release once with isolated state, on a loopback port, as the runtime user, from its final path. See [compile-cache environment policy](/help/environment#temporary-compile-cache).
 
 ## OpenAI-compatible endpoints
-
-OpenClaw’s highest-leverage compatibility surface is now:
 
 - `GET /v1/models`
 - `GET /v1/models/{id}`
@@ -93,35 +89,26 @@ OpenClaw’s highest-leverage compatibility surface is now:
 - `POST /v1/chat/completions`
 - `POST /v1/responses`
 
-Why this set matters:
+`/v1/models` lists your agents, not provider models: `openclaw`, `openclaw/default` (the default agent), and `openclaw/<agentId>`. To use another provider model, send the `x-openclaw-model` header.
 
-- Most Open WebUI, LobeChat, and LibreChat integrations probe `/v1/models` first.
-- Many RAG and memory pipelines expect `/v1/embeddings`.
-- Agent-native clients increasingly prefer `/v1/responses`.
+These endpoints use the Gateway port and Gateway auth. A valid credential has full operator access.
 
-Planning note:
-
-- `/v1/models` is agent-first: it returns `openclaw`, `openclaw/default`, and `openclaw/<agentId>`.
-- `openclaw/default` is the stable alias that always maps to the configured default agent.
-- Use `x-openclaw-model` when you want a backend provider/model override; otherwise the selected agent's normal model and embedding setup stays in control.
-
-All of these run on the main Gateway port and use the same trusted operator auth boundary as the rest of the Gateway HTTP API.
+Admin HTTP RPC (`POST /api/v1/admin/rpc`) is a plugin route for tools that cannot use WebSocket. It is off by default. See [Admin HTTP RPC](/plugins/admin-http-rpc). To run one tool over HTTP, use [`POST /tools/invoke`](/gateway/tools-invoke-http-api).
 
 ### Port and bind precedence
 
-| Setting      | Resolution order                                              |
-| ------------ | ------------------------------------------------------------- |
-| Gateway port | `--port` → `OPENCLAW_GATEWAY_PORT` → `gateway.port` → `18789` |
-| Bind mode    | CLI/override → `gateway.bind` → `loopback`                    |
+| Setting      | Resolution order                                                                      |
+| ------------ | ------------------------------------------------------------------------------------- |
+| Gateway port | `--port` → `OPENCLAW_GATEWAY_PORT` → `gateway.port` → named-profile default → `18789` |
+| Bind mode    | CLI/override → `gateway.bind` → `loopback` (or `auto` in containers)                  |
 
-### Hot reload modes
+The `dev` profile defaults to `19001`; other named profiles derive their port from the name (`--profile <name>` or `OPENCLAW_PROFILE`). For `--profile dev`, `19001` overrides `gateway.port` unless `OPENCLAW_GATEWAY_PORT` is set.
 
-| `gateway.reload.mode` | Behavior                                   |
-| --------------------- | ------------------------------------------ |
-| `off`                 | No config reload                           |
-| `hot`                 | Apply only hot-safe changes                |
-| `restart`             | Restart on reload-required changes         |
-| `hybrid` (default)    | Hot-apply when safe, restart when required |
+Installed services keep their port. After changing `gateway.port`, run `openclaw gateway install --force --port <port>` with the Gateway's profile, container, and environment.
+
+If you open the Control UI from another machine or through a proxy, add that origin to `gateway.controlUi.allowedOrigins`. Local origins are added for you.
+
+<a id="hot-reload-modes" />
 
 ## Operator command set
 
@@ -137,55 +124,33 @@ openclaw logs --follow
 openclaw doctor
 ```
 
-`gateway status --deep` is for extra service discovery (LaunchDaemons/systemd system
-units/schtasks), not a deeper RPC health probe.
+`--deep` looks for extra Gateway services on the machine. It does not test the Gateway more deeply.
 
 ## Multiple gateways (same host)
 
-Most installs should run one gateway per machine. A single gateway can host multiple
-agents and channels.
+Most people need one Gateway per machine. It can run many agents and channels. Run a second one only for isolation or as a rescue bot. Give each its own port, config, state directory, and workspace. See [Multiple gateways](/gateway/multiple-gateways).
 
-You only need multiple gateways when you intentionally want isolation or a rescue bot.
-
-Useful checks:
-
-```bash
-openclaw gateway status --deep
-openclaw gateway probe
-```
-
-What to expect:
-
-- `gateway status --deep` can report `Other gateway-like services detected (best effort)`
-  and print cleanup hints when stale launchd/systemd/schtasks installs are still around.
-- `gateway probe` can warn about `multiple reachable gateways` when more than one target
-  answers.
-- If that is intentional, isolate ports, config/state, and workspace roots per gateway.
-
-Detailed setup: [/gateway/multiple-gateways](/gateway/multiple-gateways).
+`openclaw gateway status --deep` finds leftover Gateway services. `openclaw gateway probe` shows which Gateways answer, and warns about `multiple reachable gateway identities`.
 
 ## Remote access
 
-Preferred: Tailscale/VPN.
-Fallback: SSH tunnel.
+Use Tailscale or a VPN if you can. Otherwise use an SSH tunnel:
 
 ```bash
-ssh -N -L 18789:127.0.0.1:18789 user@host
+ssh -N -L 18789:127.0.0.1:18789 user@gateway-host
 ```
 
 Then connect clients locally to `ws://127.0.0.1:18789`.
 
 <Warning>
-SSH tunnels do not bypass gateway auth. For shared-secret auth, clients still
-must send `token`/`password` even over the tunnel. For identity-bearing modes,
-the request still has to satisfy that auth path.
+A tunnel does not replace Gateway auth. Clients still need the token, password, or other login.
 </Warning>
 
 See: [Remote Gateway](/gateway/remote), [Authentication](/gateway/authentication), [Tailscale](/gateway/tailscale).
 
 ## Supervision and service lifecycle
 
-Use supervised runs for production-like reliability.
+Install the Gateway as a service so that it starts at boot and restarts after a crash.
 
 <Tabs>
   <Tab title="macOS (launchd)">
@@ -197,7 +162,22 @@ openclaw gateway restart
 openclaw gateway stop
 ```
 
-LaunchAgent labels are `ai.openclaw.gateway` (default) or `ai.openclaw.<profile>` (named profile). `openclaw doctor` audits and repairs service config drift.
+To restart, use `openclaw gateway restart`, not `stop` followed by `start`.
+
+`gateway stop` stops the Gateway until you start it or reboot. To keep it off after a reboot, use `openclaw gateway stop --disable`. If the command cannot confirm that the Gateway stopped, it prints a `launchctl bootout` command. Run that from a terminal in the desktop session of the user who owns the service.
+
+The LaunchAgent label is `ai.openclaw.gateway`, or `ai.openclaw.<profile>` for a named profile.
+
+If a multiline value such as a PEM key was cut off in the service environment, restore it in your config and run `openclaw gateway install --force`.
+
+### Existing system LaunchDaemons
+
+OpenClaw manages a LaunchAgent for one user. It does not manage system LaunchDaemons. If a LaunchDaemon in `/Library/LaunchDaemons` uses the same label, OpenClaw refuses to install, start, restart, or repair its own, even with `--force`, because the two would keep restarting the same Gateway. Use `openclaw gateway status --deep` to find it.
+
+Keep only one of them:
+
+- To keep the custom system LaunchDaemon, remove the user LaunchAgent, and set `OPENCLAW_SERVICE_REPAIR_POLICY=external` when you run Doctor so that it does not change services.
+- To use the LaunchAgent, unload the system job with `sudo launchctl bootout system/<label>`, remove or relocate its actual plist, sign in to the macOS desktop as the target user, then run `openclaw gateway install`.
 
   </Tab>
 
@@ -212,29 +192,41 @@ openclaw gateway status
 For persistence after logout, enable lingering:
 
 ```bash
-sudo loginctl enable-linger <user>
+sudo loginctl enable-linger $(whoami)
 ```
 
-Manual user-unit example when you need a custom install path:
+On a server without a desktop session, `systemctl --user` can fail to connect. Then:
+
+1. Set `XDG_RUNTIME_DIR`: `export XDG_RUNTIME_DIR=/run/user/$(id -u)`.
+2. On Debian or Ubuntu, install `dbus-user-session` and run `systemctl --user start dbus.socket`.
+3. Check with `systemctl --user status`.
+
+To write the unit yourself, for example for a custom install path:
 
 ```ini
 [Unit]
 Description=OpenClaw Gateway
 After=network-online.target
 Wants=network-online.target
+StartLimitBurst=10
+StartLimitIntervalSec=300
 
 [Service]
 ExecStart=/usr/local/bin/openclaw gateway --port 18789
 Restart=always
 RestartSec=5
-TimeoutStopSec=30
+RestartPreventExitStatus=78
+TimeoutStopSec=330
 TimeoutStartSec=30
 SuccessExitStatus=0 143
-KillMode=control-group
+OOMPolicy=continue
+KillMode=mixed
 
 [Install]
 WantedBy=default.target
 ```
+
+Keep `TimeoutStopSec` high enough for a clean shutdown. See [Systemd stop deadlines](/gateway/restart-recovery#systemd-stop-deadlines). To see the installed unit, run `systemctl --user cat openclaw-gateway.service` (or `openclaw-gateway-<profile>.service`).
 
   </Tab>
 
@@ -247,51 +239,40 @@ openclaw gateway restart
 openclaw gateway stop
 ```
 
-Native Windows managed startup uses a Scheduled Task named `OpenClaw Gateway`
-(or `OpenClaw Gateway (<profile>)` for named profiles). If Scheduled Task
-creation is denied, OpenClaw falls back to a per-user Startup-folder launcher
-that points at `gateway.cmd` inside the state directory.
+The service is a Scheduled Task named `OpenClaw Gateway`, or `OpenClaw Gateway (<profile>)`. If Windows does not allow the task, OpenClaw adds a launcher to your Startup folder instead.
 
   </Tab>
 
   <Tab title="Linux (system service)">
 
-Use a system unit for multi-user/always-on hosts.
+For a shared or always-on host, save the user unit example as `/etc/systemd/system/openclaw-gateway[-<profile>].service`. Adjust `ExecStart=` and add the account that owns the OpenClaw state:
+
+```ini
+[Service]
+User=<user>
+```
+
+<Warning>
+Use a non-root account. Without `User=`, the Gateway and every command its agents run would run as root.
+</Warning>
+
+OpenClaw reads state and config from that account's home. For other locations, set `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` in the unit.
+
+Do not install a user service for the same profile or port too. Set `OPENCLAW_SERVICE_REPAIR_POLICY=external` so that Doctor leaves services alone. To repair, stop the unit with `sudo systemctl stop`, run `openclaw doctor --fix` as the `User=` account, then start the unit again.
+
+Enable the unit:
 
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now openclaw-gateway[-<profile>].service
 ```
 
-Use the same service body as the user unit, but install it under
-`/etc/systemd/system/openclaw-gateway[-<profile>].service` and adjust
-`ExecStart=` if your `openclaw` binary lives elsewhere.
-
   </Tab>
 </Tabs>
 
-## Multiple gateways on one host
+The Gateway exits with code `78` when the config is invalid. The systemd unit above then stops until you fix it. After repeated failed starts, the Gateway starts without channels so that you can inspect and repair it. See [Restart recovery](/gateway/restart-recovery#safety-valves-and-observability).
 
-Most setups should run **one** Gateway.
-Use multiple only for strict isolation/redundancy (for example a rescue profile).
-
-Checklist per instance:
-
-- Unique `gateway.port`
-- Unique `OPENCLAW_CONFIG_PATH`
-- Unique `OPENCLAW_STATE_DIR`
-- Unique `agents.defaults.workspace`
-
-Example:
-
-```bash
-OPENCLAW_CONFIG_PATH=~/.openclaw/a.json OPENCLAW_STATE_DIR=~/.openclaw-a openclaw gateway --port 19001
-OPENCLAW_CONFIG_PATH=~/.openclaw/b.json OPENCLAW_STATE_DIR=~/.openclaw-b openclaw gateway --port 19002
-```
-
-See: [Multiple gateways](/gateway/multiple-gateways).
-
-### Dev profile quick path
+## Dev profile quick path
 
 ```bash
 openclaw --dev setup
@@ -299,34 +280,25 @@ openclaw --dev gateway --allow-unconfigured
 openclaw --dev status
 ```
 
-Defaults include isolated state/config and base gateway port `19001`.
+The dev profile has its own state and config and uses port `19001`.
+
+<a id="safety-guarantees" />
 
 ## Protocol quick reference (operator view)
 
-- First client frame must be `connect`.
-- Gateway returns `hello-ok` snapshot (`presence`, `health`, `stateVersion`, `uptimeMs`, limits/policy).
-- `hello-ok.features.methods` / `events` are a conservative discovery list, not
-  a generated dump of every callable helper route.
-- Requests: `req(method, params)` → `res(ok/payload|error)`.
-- Common events include `connect.challenge`, `agent`, `chat`,
-  `session.message`, `session.tool`, `sessions.changed`, `presence`, `tick`,
-  `health`, `heartbeat`, pairing/approval lifecycle events, and `shutdown`.
+- The first message must be `connect`. The Gateway answers with `hello-ok`, which holds a snapshot and size limits. It closes the connection after any other first message.
+- Send requests as `req(method, params)`. You get `res(ok/payload|error)`.
+- Agent runs answer twice: `status:"accepted"` at once, then `status:"ok"|"error"` at the end, with `agent` events in between.
+- Events are not replayed. If you miss some, refresh `health` and `system-presence`.
+- The Gateway sends a `shutdown` event before it closes.
 
-Agent runs are two-stage:
+See [Gateway protocol](/gateway/protocol).
 
-1. Immediate accepted ack (`status:"accepted"`)
-2. Final completion response (`status:"ok"|"error"`), with streamed `agent` events in between.
-
-See full protocol docs: [Gateway Protocol](/gateway/protocol).
+<a id="liveness" />
+<a id="readiness" />
+<a id="gap-recovery" />
 
 ## Operational checks
-
-### Liveness
-
-- Open WS and send `connect`.
-- Expect `hello-ok` response with snapshot.
-
-### Readiness
 
 ```bash
 openclaw gateway status
@@ -334,34 +306,27 @@ openclaw channels status --probe
 openclaw health
 ```
 
-### Gap recovery
-
-Events are not replayed. On sequence gaps, refresh state (`health`, `system-presence`) before continuing.
+For HTTP checks and uptime monitors, see [Health checks](/gateway/health#http-checks).
 
 ## Common failure signatures
 
-| Signature                                                      | Likely issue                                                                    |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `refusing to bind gateway ... without auth`                    | Non-loopback bind without a valid gateway auth path                             |
-| `another gateway instance is already listening` / `EADDRINUSE` | Port conflict                                                                   |
-| `Gateway start blocked: set gateway.mode=local`                | Config set to remote mode, or local-mode stamp is missing from a damaged config |
-| `unauthorized` during connect                                  | Auth mismatch between client and gateway                                        |
+| Signature                                                      | Likely issue                                                                  |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `refusing to bind gateway ... without auth`                    | Non-loopback bind without a valid gateway auth path                           |
+| `another gateway instance is already listening` / `EADDRINUSE` | Port conflict                                                                 |
+| `Gateway start blocked: set gateway.mode=local`                | Config set to remote mode, or `gateway.mode` is missing from a damaged config |
+| `unauthorized` during connect                                  | Auth mismatch between client and gateway                                      |
 
-For full diagnosis ladders, use [Gateway Troubleshooting](/gateway/troubleshooting).
+For more, see [Gateway troubleshooting](/gateway/troubleshooting).
 
-## Safety guarantees
+## Related
 
-- Gateway protocol clients fail fast when Gateway is unavailable (no implicit direct-channel fallback).
-- Invalid/non-connect first frames are rejected and closed.
-- Graceful shutdown emits `shutdown` event before socket close.
-
----
-
-Related:
-
-- [Troubleshooting](/gateway/troubleshooting)
-- [Background Process](/gateway/background-process)
 - [Configuration](/gateway/configuration)
+- [Gateway troubleshooting](/gateway/troubleshooting)
+- [Background exec and process tool](/gateway/background-process) — the agent-facing exec and process tool, not a Gateway service control
 - [Health](/gateway/health)
 - [Doctor](/gateway/doctor)
 - [Authentication](/gateway/authentication)
+- [Remote access](/gateway/remote)
+- [Secrets management](/gateway/secrets)
+- [CLI backends](/gateway/cli-backends) — running an external CLI agent as a Gateway backend

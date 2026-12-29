@@ -1,9 +1,7 @@
 import {
   hasConfiguredSecretInput,
   normalizeResolvedSecretInputString,
-  normalizeSecretInputString,
-  resolveSecretInputRef,
-} from "../../../../src/config/types.secrets.js";
+} from "./openclaw-runtime-config.js";
 
 export function hasConfiguredMemorySecretInput(value: unknown): boolean {
   return hasConfiguredSecretInput(value);
@@ -13,15 +11,9 @@ export function resolveMemorySecretInputString(params: {
   value: unknown;
   path: string;
 }): string | undefined {
-  const { ref } = resolveSecretInputRef({ value: params.value });
-  if (ref?.source === "env") {
-    const envValue = normalizeSecretInputString(process.env[ref.id]);
-    if (envValue) {
-      return envValue;
-    }
+  const resolved = normalizeResolvedSecretInputString(params);
+  if (params.value !== undefined && typeof params.value !== "string") {
+    throw new Error(`${params.path}: expected a resolved string value.`);
   }
-  return normalizeResolvedSecretInputString({
-    value: params.value,
-    path: params.path,
-  });
+  return resolved;
 }

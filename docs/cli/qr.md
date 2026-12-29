@@ -3,50 +3,110 @@ summary: "CLI reference for `openclaw qr` (generate mobile pairing QR + setup co
 read_when:
   - You want to pair a mobile node app with a gateway quickly
   - You need setup-code output for remote/manual sharing
-title: "qr"
+title: "QR"
 ---
 
 # `openclaw qr`
 
-Generate a mobile pairing QR and setup code from your current Gateway configuration.
-
-## Usage
+Print a QR code and setup code that connect the mobile app to your Gateway.
 
 ```bash
 openclaw qr
 openclaw qr --setup-code-only
 openclaw qr --json
 openclaw qr --remote
+openclaw qr --limited
+openclaw qr --voice-node
 openclaw qr --url wss://gateway.example/ws
+```
+
+<Warning>
+Anyone with the QR image or setup code can connect while it is valid. Share it only with the device you want to
+pair.
+</Warning>
+
+The official iOS and Android apps connect automatically. If a request stays pending, approve it:
+
+```bash
+openclaw devices list
+openclaw devices approve <requestId>
 ```
 
 ## Options
 
-- `--remote`: prefer `gateway.remote.url`; if it is unset, `gateway.tailscale.mode=serve|funnel` can still provide the remote public URL
-- `--url <url>`: override gateway URL used in payload
-- `--public-url <url>`: override public URL used in payload
-- `--token <token>`: override which gateway token the bootstrap flow authenticates against
-- `--password <password>`: override which gateway password the bootstrap flow authenticates against
-- `--setup-code-only`: print only setup code
-- `--no-ascii`: skip ASCII QR rendering
-- `--json`: emit JSON (`setupCode`, `gatewayUrl`, `auth`, `urlSource`)
+| Flag                    | Effect                                                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--limited`             | Pair without administrator access.                                                                                       |
+| `--voice-node`          | Pair a voice client with only `operator.read` and `operator.talk`. Cannot be combined with `--limited`.                  |
+| `--remote`              | Get the code from the Gateway at `gateway.remote.url`. If that is not set, use the Tailscale Serve/Funnel address.       |
+| `--url <url>`           | Gateway URL to put in the code.                                                                                          |
+| `--public-url <url>`    | Public URL to put in the code.                                                                                           |
+| `--token <token>`       | Gateway token to use. Cannot be combined with `--password`.                                                              |
+| `--password <password>` | Gateway password to use.                                                                                                 |
+| `--setup-code-only`     | Print only the setup code. `--json` wins if you pass both.                                                               |
+| `--no-ascii`            | Do not draw the QR code.                                                                                                 |
+| `--json`                | Print `setupCode`, `gatewayUrl`, optional `gatewayUrls`, `auth`, `access`, optional `accessDowngraded`, and `urlSource`. |
 
-## Notes
+The older [`openclaw clawbot qr`](/cli/clawbot) command accepts the same flags.
 
-- `--token` and `--password` are mutually exclusive.
-- The setup code itself now carries an opaque short-lived `bootstrapToken`, not the shared gateway token/password.
-- In the built-in node/operator bootstrap flow, the primary node token still lands with `scopes: []`.
-- If bootstrap handoff also issues an operator token, it stays bounded to the bootstrap allowlist: `operator.approvals`, `operator.read`, `operator.talk.secrets`, `operator.write`.
-- Bootstrap scope checks are role-prefixed. That operator allowlist only satisfies operator requests; non-operator roles still need scopes under their own role prefix.
-- Mobile pairing fails closed for Tailscale/public `ws://` gateway URLs. Private LAN `ws://` remains supported, but Tailscale/public mobile routes should use Tailscale Serve/Funnel or a `wss://` gateway URL.
-- With `--remote`, OpenClaw requires either `gateway.remote.url` or
-  `gateway.tailscale.mode=serve|funnel`.
-- With `--remote`, if effectively active remote credentials are configured as SecretRefs and you do not pass `--token` or `--password`, the command resolves them from the active gateway snapshot. If gateway is unavailable, the command fails fast.
-- Without `--remote`, local gateway auth SecretRefs are resolved when no CLI auth override is passed:
-  - `gateway.auth.token` resolves when token auth can win (explicit `gateway.auth.mode="token"` or inferred mode where no password source wins).
-  - `gateway.auth.password` resolves when password auth can win (explicit `gateway.auth.mode="password"` or inferred mode with no winning token from auth/env).
-- If both `gateway.auth.token` and `gateway.auth.password` are configured (including SecretRefs) and `gateway.auth.mode` is unset, setup-code resolution fails until mode is set explicitly.
-- Gateway version skew note: this command path requires a gateway that supports `secrets.resolve`; older gateways return an unknown-method error.
-- After scanning, approve device pairing with:
-  - `openclaw devices list`
-  - `openclaw devices approve <requestId>`
+<a id="setup-code-contents" />
+
+## Access that a code gives
+
+The code contains a short-lived token, not your Gateway token or password.
+
+| Access  | When                                              | Operator scopes                                                                                        |
+| ------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Full    | Default over `wss://` or on the same host         | `operator.admin`, `operator.approvals`, `operator.read`, `operator.talk.secrets`, and `operator.write` |
+| Limited | `--limited`, or any plaintext `ws://` LAN address | The same, without `operator.admin`                                                                     |
+| Voice   | `--voice-node`                                    | `operator.read` and `operator.talk`                                                                    |
+
+Every code also pairs the device as a node. To get full access from a LAN setup, configure `wss://` or
+Tailscale Serve and create a new code.
+
+## Gateway certificate
+
+If you replaced the Gateway's TLS certificate and `openclaw qr` reports a mismatch, restart the Gateway and run
+the command again.
+
+## Gateway URL resolution
+
+Plain `ws://` works for private LAN addresses and `.local` hosts only. For Tailscale or public addresses, use
+Tailscale Serve/Funnel or a `wss://` URL.
+
+Without `--url`, `--public-url`, or `--remote`, the command uses the first of these:
+
+1. `gateway.publicOrigin`, when `gateway.roles.default` is set and the origin is not a loopback address. This does not apply to `--voice-node`.
+2. `plugins.entries.device-pair.config.publicUrl`
+3. Tailscale Serve/Funnel, when `gateway.tailscale.mode` is `serve` or `funnel`
+4. `gateway.remote.url`
+5. The address from `gateway.bind`, with the running Gateway's port. `OPENCLAW_GATEWAY_PORT` overrides the port.
+6. `gateway.publicOrigin`
+
+`--remote` needs `gateway.remote.url`, or `gateway.tailscale.mode` set to `serve` or `funnel`.
+
+A Tailscale Serve route that you created yourself is not used. If an older setup used `gateway.bind=lan` with
+such a route, run `openclaw doctor` for guidance. Then remove the old route, set `gateway.bind=loopback` and
+`gateway.tailscale.mode=serve`, and restart the Gateway.
+
+<a id="auth-resolution-no-remote" />
+
+## Auth resolution
+
+For the local Gateway, the command uses `gateway.auth.token` or `gateway.auth.password`, as set by
+`gateway.auth.mode`. If both are configured and the mode is not set, it fails: set `gateway.auth.mode`.
+
+With `gateway.auth.mode="trusted-proxy"` you need no shared secret. The phone must still pass the proxy's own
+login.
+
+<a id="auth-resolution-remote" />
+
+With `--remote`, the command uses `--token`, `--password`, or the `gateway.remote` credentials. You must be
+allowed to administer that Gateway. It never sends your local Gateway's credentials there. If the remote Gateway
+refuses or is offline, no code is printed. The remote Gateway must support `device.pair.setupCode`.
+
+## Related
+
+- [CLI reference](/cli)
+- [Devices](/cli/devices)
+- [Pairing](/cli/pairing)

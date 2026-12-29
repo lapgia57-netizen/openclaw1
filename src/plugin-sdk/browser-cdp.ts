@@ -1,6 +1,25 @@
-import { redactSensitiveText } from "../logging/redact.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 
-export function parseBrowserHttpUrl(raw: string, label: string) {
+function hasRawExplicitPort(raw: string): boolean {
+  const authority = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[/?#]/, 1)[0] ?? "";
+  const hostPort = authority.slice(authority.lastIndexOf("@") + 1);
+
+  if (hostPort.startsWith("[")) {
+    return /^\[[^\]]+\]:\d+$/.test(hostPort);
+  }
+
+  return /:\d+$/.test(hostPort);
+}
+
+export type BrowserHttpUrlParseResult = {
+  parsed: URL;
+  port: number;
+  hasExplicitPort: boolean;
+  normalized: string;
+  normalizedWithPort: string;
+};
+
+export function parseBrowserHttpUrl(raw: string, label: string): BrowserHttpUrlParseResult {
   const trimmed = raw.trim();
   const parsed = new URL(trimmed);
   const allowed = ["http:", "https:", "ws:", "wss:"];
@@ -9,21 +28,25 @@ export function parseBrowserHttpUrl(raw: string, label: string) {
   }
 
   const isSecure = parsed.protocol === "https:" || parsed.protocol === "wss:";
-  const port =
-    parsed.port && Number.parseInt(parsed.port, 10) > 0
-      ? Number.parseInt(parsed.port, 10)
-      : isSecure
-        ? 443
-        : 80;
+  const hasExplicitPort = hasRawExplicitPort(trimmed);
+  const port = parsed.port ? Number.parseInt(parsed.port, 10) : isSecure ? 443 : 80;
 
   if (Number.isNaN(port) || port <= 0 || port > 65_535) {
     throw new Error(`${label} has invalid port: ${parsed.port}`);
   }
 
+  const normalized = parsed.toString().replace(/\/$/, "");
+  const normalizedWithPort =
+    hasExplicitPort && !parsed.port
+      ? normalized.replace(/^[^:]+:\/\/[^/?#]+/, (authority) => `${authority}:${port}`)
+      : normalized;
+
   return {
     parsed,
     port,
-    normalized: parsed.toString().replace(/\/$/, ""),
+    hasExplicitPort,
+    normalized,
+    normalizedWithPort,
   };
 }
 
@@ -39,8 +62,8 @@ export function redactCdpUrl(cdpUrl: string | null | undefined): string | null |
     const parsed = new URL(trimmed);
     parsed.username = "";
     parsed.password = "";
-    return redactSensitiveText(parsed.toString().replace(/\/$/, ""));
+    return redactToolPayloadText(parsed.toString().replace(/\/$/, ""));
   } catch {
-    return redactSensitiveText(trimmed);
+    return redactToolPayloadText(trimmed);
   }
 }

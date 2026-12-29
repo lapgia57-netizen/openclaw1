@@ -19,25 +19,51 @@ function stripWindowsNamespacePrefix(input: string): string {
   return input;
 }
 
-/**
- * Normalize a POSIX host path: resolve `.`, `..`, collapse `//`, strip trailing `/`.
- */
-export function normalizeSandboxHostPath(raw: string): string {
-  const trimmed = stripWindowsNamespacePrefix(raw.trim());
-  if (!trimmed) {
-    return "/";
-  }
-  const normalized = posix.normalize(trimmed.replaceAll("\\", "/"));
-  return normalized.replace(/\/+$/, "") || "/";
+function isWindowsDriveAbsolutePath(raw: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(stripWindowsNamespacePrefix(raw));
 }
 
-/**
- * Resolve a path through the deepest existing ancestor so parent symlinks are honored
- * even when the final source leaf does not exist yet.
- */
+export function isSandboxHostPathAbsolute(raw: string): boolean {
+  const input = stripWindowsNamespacePrefix(raw);
+  return input.startsWith("/") || isWindowsDriveAbsolutePath(input);
+}
+
+export function normalizeSandboxHostPath(raw: string): string {
+  const input = stripWindowsNamespacePrefix(raw);
+  if (!input) {
+    return "/";
+  }
+  const windows =
+    process.platform === "win32" ||
+    isWindowsDriveAbsolutePath(input) ||
+    raw.startsWith("\\\\") ||
+    raw.startsWith("//?/");
+  let normalizedInput = windows ? input.replaceAll("\\", "/") : input;
+  if (isWindowsDriveAbsolutePath(normalizedInput)) {
+    normalizedInput = normalizedInput.charAt(0).toUpperCase() + normalizedInput.slice(1);
+  }
+  const normalized = posix.normalize(normalizedInput);
+  const withoutTrailingSlash = normalized.replace(/\/+$/, "") || "/";
+  if (/^[A-Z]:$/.test(withoutTrailingSlash)) {
+    return `${withoutTrailingSlash}/`;
+  }
+  return withoutTrailingSlash;
+}
+
+export function getSandboxHostPathPolicyKey(raw: string): string {
+  const normalized = normalizeSandboxHostPath(raw);
+  if (isWindowsDriveAbsolutePath(normalized)) {
+    return normalized.toLowerCase();
+  }
+  return normalized;
+}
+
 export function resolveSandboxHostPathViaExistingAncestor(sourcePath: string): string {
-  if (!sourcePath.startsWith("/")) {
+  if (!isSandboxHostPathAbsolute(sourcePath)) {
     return sourcePath;
+  }
+  if (isWindowsDriveAbsolutePath(sourcePath) && process.platform !== "win32") {
+    return normalizeSandboxHostPath(sourcePath);
   }
   return normalizeSandboxHostPath(resolvePathViaExistingAncestorSync(sourcePath));
 }

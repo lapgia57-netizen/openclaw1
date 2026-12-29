@@ -6,121 +6,82 @@ read_when:
 title: "Web"
 ---
 
-# Web (Gateway)
+The Gateway serves the browser [Control UI](/web/control-ui) from the same port as the Gateway WebSocket. It is on by default.
 
-The Gateway serves a small **browser Control UI** (Vite + Lit) from the same port as the Gateway WebSocket:
+- Default: `http://<host>:18789/`
+- With `gateway.tls.enabled: true`: `https://<host>:18789/`
 
-- default: `http://<host>:18789/`
-- optional prefix: set `gateway.controlUi.basePath` (e.g. `/openclaw`)
+| Key                          | Default | Effect                                        |
+| ---------------------------- | ------- | --------------------------------------------- |
+| `gateway.controlUi.enabled`  | `true`  | Serve the Control UI.                         |
+| `gateway.controlUi.basePath` | Unset   | Serve it under a prefix, such as `/openclaw`. |
 
-Capabilities live in [Control UI](/web/control-ui).
-This page focuses on bind modes, security, and web-facing surfaces.
+This page covers remote access, security, and other web surfaces.
 
 ## Webhooks
 
-When `hooks.enabled=true`, the Gateway also exposes a small webhook endpoint on the same HTTP server.
-See [Gateway configuration](/gateway/configuration) → `hooks` for auth + payloads.
+With `hooks.enabled=true`, the Gateway also serves a webhook endpoint. See [Hooks](/gateway/config-hooks#hooks) for auth and payloads.
 
-## Config (default-on)
+## Admin HTTP RPC
 
-The Control UI is **enabled by default** when assets are present (`dist/control-ui`).
-You can control it via config:
-
-```json5
-{
-  gateway: {
-    controlUi: { enabled: true, basePath: "/openclaw" }, // basePath optional
-  },
-}
-```
+`POST /api/v1/admin/rpc` exposes selected Gateway methods over HTTP. It is off by default and needs the `admin-http-rpc` plugin. See [Admin HTTP RPC](/plugins/admin-http-rpc).
 
 ## Tailscale access
 
-### Integrated Serve (recommended)
+<Tabs>
+  <Tab title="Integrated Serve (recommended)">
+    Keep the Gateway on loopback and let Tailscale Serve proxy it:
 
-Keep the Gateway on loopback and let Tailscale Serve proxy it:
+    ```json5
+    {
+      gateway: {
+        bind: "loopback",
+        tailscale: { mode: "serve" },
+      },
+    }
+    ```
 
-```json5
-{
-  gateway: {
-    bind: "loopback",
-    tailscale: { mode: "serve" },
-  },
-}
-```
+    Start the gateway:
 
-Then start the gateway:
+    ```bash
+    openclaw gateway
+    ```
 
-```bash
-openclaw gateway
-```
+    Open `https://<magicdns>/` (or your configured `gateway.controlUi.basePath`).
 
-Open:
+  </Tab>
+  <Tab title="Public internet (Funnel)">
+    ```json5
+    {
+      gateway: {
+        bind: "loopback",
+        tailscale: { mode: "funnel" },
+        auth: { mode: "password" }, // or OPENCLAW_GATEWAY_PASSWORD
+      },
+    }
+    ```
 
-- `https://<magicdns>/` (or your configured `gateway.controlUi.basePath`)
+    `tailscale.mode: "funnel"` requires `gateway.auth.mode: "password"`; Serve and Funnel both require `gateway.bind: "loopback"`.
 
-### Tailnet bind + token
-
-```json5
-{
-  gateway: {
-    bind: "tailnet",
-    controlUi: { enabled: true },
-    auth: { mode: "token", token: "your-token" },
-  },
-}
-```
-
-Then start the gateway (this non-loopback example uses shared-secret token
-auth):
-
-```bash
-openclaw gateway
-```
-
-Open:
-
-- `http://<tailscale-ip>:18789/` (or your configured `gateway.controlUi.basePath`)
-
-### Public internet (Funnel)
-
-```json5
-{
-  gateway: {
-    bind: "loopback",
-    tailscale: { mode: "funnel" },
-    auth: { mode: "password" }, // or OPENCLAW_GATEWAY_PASSWORD
-  },
-}
-```
+  </Tab>
+</Tabs>
 
 ## Security notes
 
-- Gateway auth is required by default (token, password, trusted-proxy, or Tailscale Serve identity headers when enabled).
-- Non-loopback binds still **require** gateway auth. In practice that means token/password auth or an identity-aware reverse proxy with `gateway.auth.mode: "trusted-proxy"`.
-- The wizard creates shared-secret auth by default and usually generates a
-  gateway token (even on loopback).
-- In shared-secret mode, the UI sends `connect.params.auth.token` or
-  `connect.params.auth.password`.
-- In identity-bearing modes such as Tailscale Serve or `trusted-proxy`, the
-  WebSocket auth check is satisfied from request headers instead.
-- For non-loopback Control UI deployments, set `gateway.controlUi.allowedOrigins`
-  explicitly (full origins). Without it, gateway startup is refused by default.
-- `gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback=true` enables
-  Host-header origin fallback mode, but is a dangerous security downgrade.
-- With Serve, Tailscale identity headers can satisfy Control UI/WebSocket auth
-  when `gateway.auth.allowTailscale` is `true` (no token/password required).
-  HTTP API endpoints do not use those Tailscale identity headers; they follow
-  the gateway's normal HTTP auth mode instead. Set
-  `gateway.auth.allowTailscale: false` to require explicit credentials. See
-  [Tailscale](/gateway/tailscale) and [Security](/gateway/security). This
-  tokenless flow assumes the gateway host is trusted.
-- `gateway.tailscale.mode: "funnel"` requires `gateway.auth.mode: "password"` (shared password).
+- Gateway auth is required by default, even on loopback. Onboarding creates a token. Use `--gateway-auth password` or `--gateway-password <value>` for a password instead.
+- Non-loopback binds **require** a token, a password, or an identity-aware reverse proxy with `gateway.auth.mode: "trusted-proxy"`.
+- With Serve and `gateway.auth.allowTailscale: true`, Tailscale identity signs you in to the Control UI without a secret. This assumes that you trust the Gateway host. Set it to `false` to require credentials. HTTP APIs never use Tailscale identity.
+- For public deployments, set `gateway.controlUi.allowedOrigins` to your full origins. Private same-origin loads from loopback, LAN, `.local`, `.ts.net`, and Tailscale addresses need no entry.
+- `gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback: true` is a dangerous security downgrade.
+
+For sign-in methods, see [Dashboard](/web/dashboard#auth-basics-local-vs-remote). See also [Tailscale](/gateway/tailscale) and [Security](/gateway/security).
 
 ## Building the UI
 
-The Gateway serves static files from `dist/control-ui`. Build them with:
+To build the UI from source, see [Build and develop](/web/control-ui/development).
 
-```bash
-pnpm ui:build # auto-installs UI deps on first run
-```
+## Related
+
+- [Control UI](/web/control-ui)
+- [Dashboard](/web/dashboard)
+- [Control UI URLs](/web/urls)

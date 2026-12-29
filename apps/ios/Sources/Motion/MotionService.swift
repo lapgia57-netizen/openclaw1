@@ -9,8 +9,7 @@ final class MotionService: MotionServicing {
                 NSLocalizedDescriptionKey: "MOTION_UNAVAILABLE: activity not supported on this device",
             ])
         }
-        let auth = CMMotionActivityManager.authorizationStatus()
-        guard auth == .authorized else {
+        guard Self.allowsMotionQuery(CMMotionActivityManager.authorizationStatus()) else {
             throw NSError(domain: "Motion", code: 3, userInfo: [
                 NSLocalizedDescriptionKey: "MOTION_PERMISSION_REQUIRED: grant Motion & Fitness permission",
             ])
@@ -26,11 +25,14 @@ final class MotionService: MotionServicing {
                     cont.resume(throwing: error)
                 } else {
                     let formatter = ISO8601DateFormatter()
-                    let sliced = Array((activity ?? []).suffix(limit))
-                    let entries = sliced.map { entry in
+                    let recent = (activity ?? []).sorted { $0.startDate < $1.startDate }.suffix(limit)
+                    let endDates = Self.activityEndDates(
+                        startDates: recent.map(\.startDate),
+                        queryEnd: end)
+                    let entries = zip(recent, endDates).map { entry, entryEnd in
                         OpenClawMotionActivityEntry(
                             startISO: formatter.string(from: entry.startDate),
-                            endISO: formatter.string(from: end),
+                            endISO: formatter.string(from: entryEnd),
                             confidence: Self.confidenceString(entry.confidence),
                             isWalking: entry.walking,
                             isRunning: entry.running,
@@ -53,8 +55,7 @@ final class MotionService: MotionServicing {
                 NSLocalizedDescriptionKey: "PEDOMETER_UNAVAILABLE: step counting not supported",
             ])
         }
-        let auth = CMPedometer.authorizationStatus()
-        guard auth == .authorized else {
+        guard Self.allowsMotionQuery(CMPedometer.authorizationStatus()) else {
             throw NSError(domain: "Motion", code: 4, userInfo: [
                 NSLocalizedDescriptionKey: "MOTION_PERMISSION_REQUIRED: grant Motion & Fitness permission",
             ])
@@ -62,7 +63,7 @@ final class MotionService: MotionServicing {
 
         let (start, end) = Self.resolveRange(startISO: params.startISO, endISO: params.endISO)
         let pedometer = CMPedometer()
-        let payload: OpenClawPedometerPayload = try await withCheckedThrowingContinuation { cont in
+        return try await withCheckedThrowingContinuation { cont in
             pedometer.queryPedometerData(from: start, to: end) { data, error in
                 if let error {
                     cont.resume(throwing: error)
@@ -79,13 +80,33 @@ final class MotionService: MotionServicing {
                 }
             }
         }
-        return payload
+    }
+
+    static func allowsMotionQuery(_ authorizationStatus: CMAuthorizationStatus) -> Bool {
+        switch authorizationStatus {
+        case .notDetermined, .authorized:
+            // Core Motion only presents its first-use permission prompt when a query runs.
+            return true
+        case .restricted, .denied:
+            return false
+        @unknown default:
+            return false
+        }
+    }
+
+    /// CMMotionActivity has only a start date: each activity lasts until the next one starts.
+    /// Only the most recent activity runs to the end of the query range.
+    /// `startDates` must be in ascending order; the caller sorts the activities first.
+    static func activityEndDates(startDates: [Date], queryEnd: Date) -> [Date] {
+        startDates.indices.map { index in
+            let next = startDates.index(after: index)
+            return next < startDates.endIndex ? startDates[next] : max(queryEnd, startDates[index])
+        }
     }
 
     private static func resolveRange(startISO: String?, endISO: String?) -> (Date, Date) {
-        let formatter = ISO8601DateFormatter()
-        let start = startISO.flatMap { formatter.date(from: $0) } ?? Calendar.current.startOfDay(for: Date())
-        let end = endISO.flatMap { formatter.date(from: $0) } ?? Date()
+        let start = startISO.flatMap(OpenClawISO8601.date(from:)) ?? Calendar.current.startOfDay(for: Date())
+        let end = endISO.flatMap(OpenClawISO8601.date(from:)) ?? Date()
         return (start, end)
     }
 

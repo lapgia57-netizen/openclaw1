@@ -1,105 +1,57 @@
 ---
+summary: "Groq setup (auth + model selection + Whisper transcription)"
 title: "Groq"
-summary: "Groq setup (auth + model selection)"
 read_when:
   - You want to use Groq with OpenClaw
   - You need the API key env var or CLI auth choice
+  - You are configuring Whisper audio transcription on Groq
 ---
 
-# Groq
+[Groq](https://groq.com) runs open-weight models on custom LPU hardware. The
+plugin registers an OpenAI-compatible chat provider and an audio transcription
+provider. Follow [OpenAI-compatible providers](/providers/openai-compatible)
+for install, auth, and config; Groq-specific values are below.
 
-[Groq](https://groq.com) provides ultra-fast inference on open-source models
-(Llama, Gemma, Mistral, and more) using custom LPU hardware. OpenClaw connects
-to Groq through its OpenAI-compatible API.
+| Property               | Value                                                       |
+| ---------------------- | ----------------------------------------------------------- |
+| Provider id            | `groq`                                                      |
+| Package                | `@openclaw/groq-provider`                                   |
+| Auth env var           | `GROQ_API_KEY` ([get a key](https://console.groq.com/keys)) |
+| API                    | OpenAI-compatible (`openai-completions`)                    |
+| Base URL               | `https://api.groq.com/openai/v1`                            |
+| Suggested chat default | `groq/openai/gpt-oss-120b`                                  |
+| Audio transcription    | `whisper-large-v3-turbo` (default)                          |
 
-- Provider: `groq`
-- Auth: `GROQ_API_KEY`
-- API: OpenAI-compatible
+## Models
 
-## Quick start
+Built-in catalog (text input, 131,072-token context, all reasoning):
+`groq/openai/gpt-oss-120b`, `groq/openai/gpt-oss-20b`,
+`groq/openai/gpt-oss-safeguard-20b`, `groq/qwen/qwen3.6-27b`. Any other Groq
+model id works with the `groq/` prefix. See
+[Groq models](https://console.groq.com/docs/models) for the current list.
 
-1. Get an API key from [console.groq.com/keys](https://console.groq.com/keys).
+## Reasoning
 
-2. Set the API key:
+- GPT OSS: `/think` levels map to `reasoning_effort` `low`, `medium`, or
+  `high`. `/think off` or `/think none` omits `reasoning_effort`.
+- Qwen 3.6 27B: `/think off` or `/think none` sends `reasoning_effort: "none"`;
+  every enabled level sends `"default"`. With reasoning enabled, OpenClaw
+  requests `reasoning_format: "parsed"` so reasoning stays in thinking blocks.
 
-```bash
-export GROQ_API_KEY="gsk_..."
-```
-
-3. Set a default model:
-
-```json5
-{
-  agents: {
-    defaults: {
-      model: { primary: "groq/llama-3.3-70b-versatile" },
-    },
-  },
-}
-```
-
-## Config file example
-
-```json5
-{
-  env: { GROQ_API_KEY: "gsk_..." },
-  agents: {
-    defaults: {
-      model: { primary: "groq/llama-3.3-70b-versatile" },
-    },
-  },
-}
-```
+See [Thinking modes](/tools/thinking).
 
 ## Audio transcription
 
-Groq also provides fast Whisper-based audio transcription. When configured as a
-media-understanding provider, OpenClaw uses Groq's `whisper-large-v3-turbo`
-model to transcribe voice messages through the shared `tools.media.audio`
-surface.
+Groq transcribes voice messages through the OpenAI-compatible
+`/audio/transcriptions` endpoint on the same base URL, with auto priority 20.
+To make it the default audio backend:
 
 ```json5
 {
   tools: {
     media: {
-      audio: {
-        models: [{ provider: "groq" }],
-      },
+      models: [{ provider: "groq", capabilities: ["audio"] }],
     },
   },
 }
 ```
-
-## Environment note
-
-If the Gateway runs as a daemon (launchd/systemd), make sure `GROQ_API_KEY` is
-available to that process (for example, in `~/.openclaw/.env` or via
-`env.shellEnv`).
-
-## Audio notes
-
-- Shared config path: `tools.media.audio`
-- Default Groq audio base URL: `https://api.groq.com/openai/v1`
-- Default Groq audio model: `whisper-large-v3-turbo`
-- Groq audio transcription uses the OpenAI-compatible `/audio/transcriptions`
-  path
-
-## Available models
-
-Groq's model catalog changes frequently. Run `openclaw models list | grep groq`
-to see currently available models, or check
-[console.groq.com/docs/models](https://console.groq.com/docs/models).
-
-Popular choices include:
-
-- **Llama 3.3 70B Versatile** - general-purpose, large context
-- **Llama 3.1 8B Instant** - fast, lightweight
-- **Gemma 2 9B** - compact, efficient
-- **Mixtral 8x7B** - MoE architecture, strong reasoning
-
-## Links
-
-- [Groq Console](https://console.groq.com)
-- [API Documentation](https://console.groq.com/docs)
-- [Model List](https://console.groq.com/docs/models)
-- [Pricing](https://groq.com/pricing)

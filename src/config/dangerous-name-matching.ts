@@ -1,31 +1,22 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { asBoolean } from "../utils/boolean.js";
 import type { OpenClawConfig } from "./config.js";
 
-export type DangerousNameMatchingConfig = {
+type DangerousNameMatchingConfig = {
   dangerouslyAllowNameMatching?: boolean;
 };
 
-export type ProviderDangerousNameMatchingScope = {
+type ProviderDangerousNameMatchingScope = {
   prefix: string;
   account: Record<string, unknown>;
   dangerousNameMatchingEnabled: boolean;
   dangerousFlagPath: string;
 };
 
-export type DangerousNameMatchingResolverInput = {
+type DangerousNameMatchingResolverInput = {
   providerConfig?: DangerousNameMatchingConfig | null | undefined;
   accountConfig?: DangerousNameMatchingConfig | null | undefined;
 };
-
-function asObjectRecord(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  return value as Record<string, unknown>;
-}
-
-function asOptionalBoolean(value: unknown): boolean | undefined {
-  return typeof value === "boolean" ? value : undefined;
-}
 
 export function isDangerousNameMatchingEnabled(
   config: DangerousNameMatchingConfig | null | undefined,
@@ -36,10 +27,10 @@ export function isDangerousNameMatchingEnabled(
 export function resolveDangerousNameMatchingEnabled(
   input: DangerousNameMatchingResolverInput,
 ): boolean {
-  if (typeof input.accountConfig?.dangerouslyAllowNameMatching === "boolean") {
-    return input.accountConfig.dangerouslyAllowNameMatching;
-  }
-  return isDangerousNameMatchingEnabled(input.providerConfig);
+  return (
+    asBoolean(input.accountConfig?.dangerouslyAllowNameMatching) ??
+    isDangerousNameMatchingEnabled(input.providerConfig)
+  );
 }
 
 export function collectProviderDangerousNameMatchingScopes(
@@ -47,12 +38,7 @@ export function collectProviderDangerousNameMatchingScopes(
   provider: string,
 ): ProviderDangerousNameMatchingScope[] {
   const scopes: ProviderDangerousNameMatchingScope[] = [];
-  const channels = asObjectRecord(cfg.channels);
-  if (!channels) {
-    return scopes;
-  }
-
-  const providerCfg = asObjectRecord(channels[provider]);
+  const providerCfg = asNullableRecord(asNullableRecord(cfg.channels)?.[provider]);
   if (!providerCfg) {
     return scopes;
   }
@@ -68,19 +54,19 @@ export function collectProviderDangerousNameMatchingScopes(
     dangerousFlagPath: providerDangerousFlagPath,
   });
 
-  const accounts = asObjectRecord(providerCfg.accounts);
+  const accounts = asNullableRecord(providerCfg.accounts);
   if (!accounts) {
     return scopes;
   }
 
   for (const key of Object.keys(accounts)) {
-    const account = asObjectRecord(accounts[key]);
+    const account = asNullableRecord(accounts[key]);
     if (!account) {
       continue;
     }
 
     const accountPrefix = `${providerPrefix}.accounts.${key}`;
-    const accountDangerousNameMatching = asOptionalBoolean(account.dangerouslyAllowNameMatching);
+    const accountDangerousNameMatching = asBoolean(account.dangerouslyAllowNameMatching);
 
     scopes.push({
       prefix: accountPrefix,

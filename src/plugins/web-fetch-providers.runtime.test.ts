@@ -1,26 +1,25 @@
+import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createEmptyPluginRegistry } from "./registry.js";
+import "../test-utils/prepare-compiled-subprocesses.js";
+import { createEmptyPluginRegistry } from "./registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 
 type LoaderModule = typeof import("./loader.js");
 type ManifestRegistryModule = typeof import("./manifest-registry.js");
 type RuntimeModule = typeof import("./runtime.js");
 type WebFetchProvidersRuntimeModule = typeof import("./web-fetch-providers.runtime.js");
-type WebFetchProvidersSharedModule = typeof import("./web-fetch-providers.shared.js");
 
+let createPluginManifestRecordFixture: (typeof import("./plugin-metadata.test-support.js"))["createPluginManifestRecordFixture"];
 let loaderModule: LoaderModule;
 let manifestRegistryModule: ManifestRegistryModule;
-let webFetchProvidersSharedModule: WebFetchProvidersSharedModule;
 let loadOpenClawPluginsMock: ReturnType<typeof vi.fn>;
 let setActivePluginRegistry: RuntimeModule["setActivePluginRegistry"];
+let resetPluginRuntimeStateForTest: RuntimeModule["resetPluginRuntimeStateForTest"];
 let resolvePluginWebFetchProviders: WebFetchProvidersRuntimeModule["resolvePluginWebFetchProviders"];
-let resetWebFetchProviderSnapshotCacheForTests: WebFetchProvidersRuntimeModule["__testing"]["resetWebFetchProviderSnapshotCacheForTests"];
 
-const DEFAULT_WORKSPACE = "/tmp/workspace";
-
-function createWebFetchEnv(overrides?: Partial<NodeJS.ProcessEnv>) {
+function createWebFetchEnv() {
   return {
     OPENCLAW_HOME: "/tmp/openclaw-home",
-    ...overrides,
   } as NodeJS.ProcessEnv;
 }
 
@@ -32,33 +31,32 @@ function createFirecrawlAllowConfig() {
   };
 }
 
-function createManifestRegistryFixture() {
+function createManifestRegistryFixture(
+  origin: "bundled" | "global" = "bundled",
+  rootDir = "/tmp/firecrawl",
+  source = path.join(rootDir, "index.js"),
+): ReturnType<ManifestRegistryModule["loadPluginManifestRegistryCore"]> {
   return {
     plugins: [
-      {
+      createPluginManifestRecordFixture({
         id: "firecrawl",
-        origin: "bundled",
-        rootDir: "/tmp/firecrawl",
-        source: "/tmp/firecrawl/index.js",
-        manifestPath: "/tmp/firecrawl/openclaw.plugin.json",
-        channels: [],
-        providers: [],
-        skills: [],
-        hooks: [],
+        origin,
+        rootDir,
+        source,
+        syntheticAuthRefs: [],
+        nonSecretAuthMarkers: [],
+        contracts: { webFetchProviders: ["firecrawl"] },
         configUiHints: { "webFetch.apiKey": { label: "key" } },
-      },
-      {
+      }),
+      createPluginManifestRecordFixture({
         id: "noise",
-        origin: "bundled",
         rootDir: "/tmp/noise",
         source: "/tmp/noise/index.js",
         manifestPath: "/tmp/noise/openclaw.plugin.json",
-        channels: [],
-        providers: [],
-        skills: [],
-        hooks: [],
+        syntheticAuthRefs: [],
+        nonSecretAuthMarkers: [],
         configUiHints: { unrelated: { label: "nope" } },
-      },
+      }),
     ],
     diagnostics: [],
   };
@@ -90,24 +88,29 @@ function createRuntimeWebFetchProvider() {
 
 describe("resolvePluginWebFetchProviders", () => {
   beforeAll(async () => {
+    vi.doMock("./plugin-registry-snapshot.js", async () => {
+      const actual = await vi.importActual<typeof import("./plugin-registry-snapshot.js")>(
+        "./plugin-registry-snapshot.js",
+      );
+      return {
+        ...actual,
+        loadPluginRegistrySnapshotWithMetadata: () => ({
+          snapshot: { plugins: [], diagnostics: [] },
+          source: "derived",
+          diagnostics: [],
+        }),
+      };
+    });
+    ({ createPluginManifestRecordFixture } = await import("./plugin-metadata.test-support.js"));
     loaderModule = await import("./loader.js");
     manifestRegistryModule = await import("./manifest-registry.js");
-    webFetchProvidersSharedModule = await import("./web-fetch-providers.shared.js");
-    ({ setActivePluginRegistry } = await import("./runtime.js"));
-    ({
-      resolvePluginWebFetchProviders,
-      __testing: { resetWebFetchProviderSnapshotCacheForTests },
-    } = await import("./web-fetch-providers.runtime.js"));
+    ({ resetPluginRuntimeStateForTest, setActivePluginRegistry } = await import("./runtime.js"));
+    ({ resolvePluginWebFetchProviders } = await import("./web-fetch-providers.runtime.js"));
   });
 
   beforeEach(() => {
-    resetWebFetchProviderSnapshotCacheForTests();
-    vi.spyOn(manifestRegistryModule, "loadPluginManifestRegistry").mockReturnValue(
-      createManifestRegistryFixture() as ManifestRegistryModule["loadPluginManifestRegistry"] extends (
-        ...args: unknown[]
-      ) => infer R
-        ? R
-        : never,
+    vi.spyOn(manifestRegistryModule, "loadPluginManifestRegistryCore").mockReturnValue(
+      createManifestRegistryFixture(),
     );
     loadOpenClawPluginsMock = vi
       .spyOn(loaderModule, "loadOpenClawPlugins")
@@ -116,15 +119,19 @@ describe("resolvePluginWebFetchProviders", () => {
         registry.webFetchProviders = [createRuntimeWebFetchProvider()];
         return registry;
       });
-    setActivePluginRegistry(createEmptyPluginRegistry());
+    resetPluginRuntimeStateForTest();
   });
 
   afterEach(() => {
-    setActivePluginRegistry(createEmptyPluginRegistry());
+    resetPluginRuntimeStateForTest();
     vi.restoreAllMocks();
   });
 
-  it("falls back to the plugin loader when no compatible active registry exists", () => {
+  it("falls back to the plugin loader for non-bundled provider owners", () => {
+    vi.mocked(manifestRegistryModule.loadPluginManifestRegistryCore).mockReturnValue(
+      createManifestRegistryFixture("global"),
+    );
+
     const providers = resolvePluginWebFetchProviders({});
 
     expect(providers.map((provider) => `${provider.pluginId}:${provider.id}`)).toEqual([
@@ -133,61 +140,20 @@ describe("resolvePluginWebFetchProviders", () => {
     expect(loadOpenClawPluginsMock).toHaveBeenCalledTimes(1);
   });
 
-  it("does not force a fresh snapshot load when the same web-provider load is already in flight", () => {
-    const inFlightSpy = vi
-      .spyOn(loaderModule, "isPluginRegistryLoadInFlight")
-      .mockReturnValue(true);
-    loadOpenClawPluginsMock.mockImplementation(() => {
-      throw new Error("resolvePluginWebFetchProviders should not bypass the in-flight guard");
-    });
-
-    const providers = resolvePluginWebFetchProviders({
-      config: createFirecrawlAllowConfig(),
-      bundledAllowlistCompat: true,
-      workspaceDir: DEFAULT_WORKSPACE,
-      env: createWebFetchEnv(),
-    });
-
-    expect(providers).toEqual([]);
-    expect(inFlightSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        activate: false,
-        cache: false,
-        onlyPluginIds: ["firecrawl"],
-        workspaceDir: DEFAULT_WORKSPACE,
+  it("discovers an undeclared provider missing from the request registry", () => {
+    const providers = withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+      resolvePluginWebFetchProviders({
+        config: {},
+        manifestRecords: [createPluginManifestRecordFixture({ id: "firecrawl", origin: "global" })],
       }),
     );
-    expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
+    expect(providers.map(({ id }) => id)).toEqual(["firecrawl"]);
   });
 
-  it("reuses a compatible active registry for snapshot resolution when config is provided", () => {
-    const env = createWebFetchEnv();
-    const rawConfig = createFirecrawlAllowConfig();
-    const { config, activationSourceConfig, autoEnabledReasons } =
-      webFetchProvidersSharedModule.resolveBundledWebFetchResolutionConfig({
-        config: rawConfig,
-        bundledAllowlistCompat: true,
-        env,
-      });
-    const { cacheKey } = loaderModule.__testing.resolvePluginLoadCacheContext({
-      config,
-      activationSourceConfig,
-      autoEnabledReasons,
-      workspaceDir: DEFAULT_WORKSPACE,
-      env,
-      onlyPluginIds: ["firecrawl"],
-      cache: false,
-      activate: false,
-    });
-    const registry = createEmptyPluginRegistry();
-    registry.webFetchProviders.push(createRuntimeWebFetchProvider());
-    setActivePluginRegistry(registry, cacheKey);
-
+  it("loads manifest-declared web-fetch providers in setup mode without the plugin loader", () => {
     const providers = resolvePluginWebFetchProviders({
-      config: rawConfig,
-      bundledAllowlistCompat: true,
-      workspaceDir: DEFAULT_WORKSPACE,
-      env,
+      config: createFirecrawlAllowConfig(),
+      mode: "setup",
     });
 
     expect(providers.map((provider) => `${provider.pluginId}:${provider.id}`)).toEqual([
@@ -196,43 +162,7 @@ describe("resolvePluginWebFetchProviders", () => {
     expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
   });
 
-  it("inherits workspaceDir from the active registry for compatible web-fetch snapshot reuse", () => {
-    const env = createWebFetchEnv();
-    const rawConfig = createFirecrawlAllowConfig();
-    const { config, activationSourceConfig, autoEnabledReasons } =
-      webFetchProvidersSharedModule.resolveBundledWebFetchResolutionConfig({
-        config: rawConfig,
-        bundledAllowlistCompat: true,
-        workspaceDir: DEFAULT_WORKSPACE,
-        env,
-      });
-    const { cacheKey } = loaderModule.__testing.resolvePluginLoadCacheContext({
-      config,
-      activationSourceConfig,
-      autoEnabledReasons,
-      workspaceDir: DEFAULT_WORKSPACE,
-      env,
-      onlyPluginIds: ["firecrawl"],
-      cache: false,
-      activate: false,
-    });
-    const registry = createEmptyPluginRegistry();
-    registry.webFetchProviders.push(createRuntimeWebFetchProvider());
-    setActivePluginRegistry(registry, cacheKey, "default", DEFAULT_WORKSPACE);
-
-    const providers = resolvePluginWebFetchProviders({
-      config: rawConfig,
-      bundledAllowlistCompat: true,
-      env,
-    });
-
-    expect(providers.map((provider) => `${provider.pluginId}:${provider.id}`)).toEqual([
-      "firecrawl:firecrawl",
-    ]);
-    expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
-  });
-
-  it("uses the active registry workspace for candidate discovery and snapshot loads when workspaceDir is omitted", () => {
+  it("uses the active registry workspace for candidate discovery when workspaceDir is omitted", () => {
     const env = createWebFetchEnv();
     const rawConfig = createFirecrawlAllowConfig();
 
@@ -242,41 +172,56 @@ describe("resolvePluginWebFetchProviders", () => {
       "default",
       "/tmp/runtime-workspace",
     );
+    vi.mocked(manifestRegistryModule.loadPluginManifestRegistryCore).mockReturnValue(
+      createManifestRegistryFixture("global"),
+    );
 
     resolvePluginWebFetchProviders({
       config: rawConfig,
-      bundledAllowlistCompat: true,
       env,
     });
 
-    expect(manifestRegistryModule.loadPluginManifestRegistry).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceDir: "/tmp/runtime-workspace",
-      }),
-    );
-    expect(loadOpenClawPluginsMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceDir: "/tmp/runtime-workspace",
-        onlyPluginIds: ["firecrawl"],
-      }),
-    );
+    expect(manifestRegistryModule.loadPluginManifestRegistryCore).toHaveBeenCalledWith({
+      config: rawConfig,
+      workspaceDir: "/tmp/runtime-workspace",
+      env,
+      candidates: [],
+      diagnostics: [],
+      installRecords: {},
+      registryPath: "/tmp/openclaw-home/.openclaw/state/openclaw.sqlite",
+    });
+    const { logger, ...loadOptions } = (loadOpenClawPluginsMock.mock.calls[0]?.[0] ?? {}) as {
+      logger?: Record<string, unknown>;
+    } & Record<string, unknown>;
+    expect(Object.keys(logger ?? {}).toSorted()).toEqual(["debug", "error", "info", "warn"]);
+    expect(loadOptions).toEqual({
+      config: createFirecrawlAllowConfig(),
+      activationSourceConfig: createFirecrawlAllowConfig(),
+      autoEnabledReasons: {},
+      workspaceDir: "/tmp/runtime-workspace",
+      env,
+      cache: true,
+      activate: false,
+      onlyPluginIds: ["firecrawl"],
+    });
   });
 
-  it("invalidates web-fetch snapshot memoization when the active registry workspace changes", () => {
+  it("resolves web-fetch providers for each active registry workspace", () => {
     const env = createWebFetchEnv();
     const config = createFirecrawlAllowConfig();
+    vi.mocked(manifestRegistryModule.loadPluginManifestRegistryCore).mockReturnValue(
+      createManifestRegistryFixture("global"),
+    );
 
     setActivePluginRegistry(createEmptyPluginRegistry(), undefined, "default", "/tmp/workspace-a");
     resolvePluginWebFetchProviders({
       config,
-      bundledAllowlistCompat: true,
       env,
     });
 
     setActivePluginRegistry(createEmptyPluginRegistry(), undefined, "default", "/tmp/workspace-b");
     resolvePluginWebFetchProviders({
       config,
-      bundledAllowlistCompat: true,
       env,
     });
 

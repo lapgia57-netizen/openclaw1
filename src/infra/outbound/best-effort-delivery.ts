@@ -1,24 +1,23 @@
-import { normalizeOptionalString } from "../../shared/string-coerce.js";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
   isDeliverableMessageChannel,
   normalizeMessageChannel,
 } from "../../utils/message-channel.js";
 
-export type ExternalBestEffortDeliveryTarget = {
-  deliver: boolean;
-  channel?: string;
-  to?: string;
-  accountId?: string;
-  threadId?: string;
-};
-
 export function resolveExternalBestEffortDeliveryTarget(params: {
   channel?: string | null;
   to?: string | null;
   accountId?: string | null;
   threadId?: string | number | null;
-}): ExternalBestEffortDeliveryTarget {
+}): {
+  deliver: boolean;
+  channel?: string;
+  to?: string;
+  accountId?: string;
+  threadId?: string;
+} {
   const normalizedChannel = normalizeMessageChannel(params.channel);
   const channel =
     normalizedChannel && isDeliverableMessageChannel(normalizedChannel)
@@ -33,7 +32,7 @@ export function resolveExternalBestEffortDeliveryTarget(params: {
     accountId: deliver ? normalizeOptionalString(params.accountId) : undefined,
     threadId:
       deliver && params.threadId != null && params.threadId !== ""
-        ? String(params.threadId)
+        ? stringifyRouteThreadId(params.threadId)
         : undefined,
   };
 }

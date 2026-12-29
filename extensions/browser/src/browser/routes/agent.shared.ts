@@ -1,10 +1,24 @@
-import { normalizeOptionalString } from "openclaw/plugin-sdk/text-runtime";
+import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveCdpControlPolicy } from "../cdp-reachability-policy.js";
+import { redactCdpErrorText } from "../cdp.helpers.js";
+import { getCurrentHistoryUrlViaCdp } from "../cdp.js";
 import { toBrowserErrorResponse } from "../errors.js";
+import { assertBrowserNavigationResultAllowed } from "../navigation-guard.js";
+import { resolveBrowserNavigationPolicy } from "../navigation-policy.js";
+import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { PwAiModule } from "../pw-ai-module.js";
-import { getPwAiModule as getPwAiModuleBase } from "../pw-ai-module.js";
+import { getPwAiModule } from "../pw-ai-module.js";
+import type { InteractionTargetOptions } from "../pw-tools-core.interactions.navigation.js";
 import type { BrowserRouteContext, ProfileContext } from "../server-context.js";
+import { isProfileRestartRequiredError } from "../server-context.lifecycle.js";
 import type { BrowserRequest, BrowserResponse } from "./types.js";
-import { getProfileContext, jsonError } from "./utils.js";
+import {
+  getProfileContext,
+  jsonBrowserError,
+  jsonError,
+  operatorPagesOption,
+  runProfileRouteOperation,
+} from "./utils.js";
 
 export const SELECTOR_UNSUPPORTED_MESSAGE = [
   "Error: 'selector' is not supported. Use 'ref' from snapshot instead.",
@@ -17,33 +31,27 @@ export const SELECTOR_UNSUPPORTED_MESSAGE = [
 ].join("\n");
 
 export function readBody(req: BrowserRequest): Record<string, unknown> {
-  const body = req.body as Record<string, unknown> | undefined;
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return {};
+  return asNonArrayRecord(req.body);
+}
+
+export function handleRouteError(
+  res: BrowserResponse,
+  err: unknown,
+  options?: { formatMessage?: (err: unknown) => string; mapBrowserError?: boolean },
+) {
+  if (isProfileRestartRequiredError(err)) {
+    throw err;
   }
-  return body;
-}
-
-export function resolveTargetIdFromBody(body: Record<string, unknown>): string | undefined {
-  const targetId = normalizeOptionalString(body.targetId) ?? "";
-  return targetId || undefined;
-}
-
-export function resolveTargetIdFromQuery(query: Record<string, unknown>): string | undefined {
-  const targetId = normalizeOptionalString(query.targetId) ?? "";
-  return targetId || undefined;
-}
-
-export function handleRouteError(ctx: BrowserRouteContext, res: BrowserResponse, err: unknown) {
-  const mapped = ctx.mapTabError(err);
-  if (mapped) {
-    return jsonError(res, mapped.status, mapped.message);
-  }
-  const browserMapped = toBrowserErrorResponse(err);
+  const browserMapped =
+    options?.mapBrowserError === false ? undefined : toBrowserErrorResponse(err);
   if (browserMapped) {
-    return jsonError(res, browserMapped.status, browserMapped.message);
+    return jsonBrowserError(res, browserMapped);
   }
-  jsonError(res, 500, String(err));
+  jsonError(
+    res,
+    500,
+    options?.formatMessage ? options.formatMessage(err) : redactCdpErrorText(String(err)),
+  );
 }
 
 export function resolveProfileContext(
@@ -59,15 +67,18 @@ export function resolveProfileContext(
   return profileCtx;
 }
 
-export async function getPwAiModule(): Promise<PwAiModule | null> {
-  return await getPwAiModuleBase({ mode: "soft" });
+export function browserNavigationPolicyForProfile(
+  ctx: BrowserRouteContext,
+  profileCtx: ProfileContext,
+) {
+  return resolveBrowserNavigationPolicy(ctx.state(), profileCtx.profile);
 }
 
 export async function requirePwAi(
   res: BrowserResponse,
   feature: string,
 ): Promise<PwAiModule | null> {
-  const mod = await getPwAiModule();
+  const mod = await getPwAiModule({ mode: "soft" });
   if (mod) {
     return mod;
   }
@@ -76,18 +87,61 @@ export async function requirePwAi(
     501,
     [
       `Playwright is not available in this gateway build; '${feature}' is unsupported.`,
-      "Install the full Playwright package (not playwright-core) and restart the gateway, or reinstall with browser support.",
-      "Docs: /tools/browser#playwright-requirement",
+      "Reinstall or update OpenClaw so the core browser runtime dependency is present, then restart the gateway. In Docker, also install Chromium with the bundled playwright-core CLI.",
+      "Docs: /tools/browser-control#playwright-requirement",
     ].join("\n"),
   );
   return null;
 }
 
-type RouteTabContext = {
+export type RouteTabContext = {
   profileCtx: ProfileContext;
   tab: Awaited<ReturnType<ProfileContext["ensureTabAvailable"]>>;
   cdpUrl: string;
+  cdpPolicy: InteractionTargetOptions["cdpPolicy"];
+  signal: AbortSignal;
+  assertCurrent?: InteractionTargetOptions["assertCurrent"];
+  assertCurrentUrlAllowed?: (url: string, signal?: AbortSignal) => Promise<void>;
+  resolveTabUrl: (fallbackUrl?: string) => Promise<string | undefined>;
 };
+
+export async function assertRouteCurrentDocumentAllowed(
+  params: Pick<
+    RouteTabContext,
+    "profileCtx" | "tab" | "cdpPolicy" | "signal" | "assertCurrentUrlAllowed"
+  > & {
+    timeoutMs: number;
+  },
+): Promise<void> {
+  const check = params.assertCurrentUrlAllowed;
+  if (!check || getBrowserProfileCapabilities(params.profileCtx.profile).usesChromeMcp) {
+    return;
+  }
+  let url: string;
+  if (params.tab.wsUrl) {
+    url = await getCurrentHistoryUrlViaCdp({
+      wsUrl: params.tab.wsUrl,
+      lookup: params.tab.wsLookup,
+      timeoutMs: params.timeoutMs,
+      signal: params.signal,
+    });
+  } else {
+    const pw = await getPwAiModule({ mode: "strict" });
+    if (!pw) {
+      throw new Error("Could not identify the current browser document; retry.");
+    }
+    url = await pw.getCurrentHistoryUrlViaPlaywright({
+      cdpUrl: params.profileCtx.profile.cdpUrl,
+      cdpPolicy: params.cdpPolicy,
+      targetId: params.tab.targetId,
+      timeoutMs: params.timeoutMs,
+      signal: params.signal,
+    });
+  }
+  if (url !== params.tab.url) {
+    await check(url, params.signal);
+  }
+}
 
 type RouteTabPwContext = RouteTabContext & {
   pw: PwAiModule;
@@ -97,35 +151,129 @@ type RouteWithTabParams<T> = {
   req: BrowserRequest;
   res: BrowserResponse;
   ctx: BrowserRouteContext;
+  profileCtx?: ProfileContext;
   targetId?: string;
+  preserveWarmup?: boolean;
+  enforceCurrentUrlAllowed?: boolean;
   run: (ctx: RouteTabContext) => Promise<T>;
 };
 
 export async function withRouteTabContext<T>(
   params: RouteWithTabParams<T>,
 ): Promise<T | undefined> {
-  const profileCtx = resolveProfileContext(params.req, params.res, params.ctx);
+  const profileCtx = params.profileCtx ?? resolveProfileContext(params.req, params.res, params.ctx);
   if (!profileCtx) {
     return undefined;
   }
+  const requestAssertCurrent = params.req.assertCurrent;
+  const assertCurrent = requestAssertCurrent
+    ? () => requestAssertCurrent(profileCtx.profile)
+    : undefined;
   try {
-    const tab = await profileCtx.ensureTabAvailable(params.targetId);
-    return await params.run({
+    return await runProfileRouteOperation({
       profileCtx,
-      tab,
-      cdpUrl: profileCtx.profile.cdpUrl,
+      signal: params.req.signal,
+      assertCurrent: params.req.assertCurrent,
+      run: async (signal) => {
+        const operatorPages = operatorPagesOption(params.req);
+        const tab = await profileCtx.ensureTabAvailable(params.targetId, {
+          allowPlaywrightFallback: true,
+          signal,
+          timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
+          ...(params.preserveWarmup ? { preserveWarmup: true } : {}),
+          ...operatorPages,
+        });
+        const navigationPolicy = browserNavigationPolicyForProfile(params.ctx, profileCtx);
+        const cdpPolicy = resolveCdpControlPolicy(
+          profileCtx.profile,
+          params.ctx.state().resolved.ssrfPolicy,
+        );
+        const assertCurrentUrlAllowed = params.enforceCurrentUrlAllowed
+          ? (url: string, operationSignal = signal) =>
+              assertBrowserNavigationResultAllowed({
+                url,
+                signal: operationSignal,
+                ...navigationPolicy,
+              })
+          : undefined;
+        await assertCurrentUrlAllowed?.(tab.url);
+        await assertRouteCurrentDocumentAllowed({
+          profileCtx,
+          tab,
+          cdpPolicy,
+          signal,
+          assertCurrentUrlAllowed,
+          timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
+        });
+        if (assertCurrent) {
+          await assertCurrent();
+        }
+        return await params.run({
+          profileCtx,
+          tab,
+          cdpUrl: profileCtx.profile.cdpUrl,
+          cdpPolicy,
+          signal,
+          ...(assertCurrent ? { assertCurrent } : {}),
+          ...(assertCurrentUrlAllowed ? { assertCurrentUrlAllowed } : {}),
+          resolveTabUrl: (fallbackUrl?: string) =>
+            resolveSafeRouteTabUrl({
+              ctx: params.ctx,
+              profileCtx,
+              targetId: tab.targetId,
+              fallbackUrl,
+              signal,
+              timeoutMs: params.ctx.state().resolved.actionTimeoutMs,
+              ...operatorPages,
+            }),
+        });
+      },
     });
   } catch (err) {
-    handleRouteError(params.ctx, params.res, err);
+    handleRouteError(params.res, err);
     return undefined;
   }
 }
 
-type RouteWithPwParams<T> = {
-  req: BrowserRequest;
-  res: BrowserResponse;
+export async function resolveSafeRouteTabUrl(params: {
   ctx: BrowserRouteContext;
-  targetId?: string;
+  profileCtx: ProfileContext;
+  targetId: string;
+  fallbackUrl?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  includeOperatorPages?: boolean;
+}): Promise<string | undefined> {
+  let tabs: Array<{ targetId: string; url: string }>;
+  try {
+    tabs = await params.profileCtx.listTabs({
+      signal: params.signal,
+      timeoutMs: params.timeoutMs,
+      includeOperatorPages: params.includeOperatorPages,
+    });
+  } catch {
+    params.signal?.throwIfAborted();
+    tabs = [];
+  }
+  const candidateUrl =
+    tabs.find((tab) => tab.targetId === params.targetId)?.url ?? params.fallbackUrl;
+  if (!candidateUrl) {
+    return undefined;
+  }
+  try {
+    await assertBrowserNavigationResultAllowed({
+      url: candidateUrl,
+      signal: params.signal,
+      ...browserNavigationPolicyForProfile(params.ctx, params.profileCtx),
+    });
+    return candidateUrl;
+  } catch {
+    params.signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
+type RouteWithPwParams<T> = Omit<RouteWithTabParams<T>, "run"> & {
   feature: string;
   run: (ctx: RouteTabPwContext) => Promise<T>;
 };
@@ -133,17 +281,15 @@ type RouteWithPwParams<T> = {
 export async function withPlaywrightRouteContext<T>(
   params: RouteWithPwParams<T>,
 ): Promise<T | undefined> {
+  const { run, feature, ...tabParams } = params;
   return await withRouteTabContext({
-    req: params.req,
-    res: params.res,
-    ctx: params.ctx,
-    targetId: params.targetId,
-    run: async ({ profileCtx, tab, cdpUrl }) => {
-      const pw = await requirePwAi(params.res, params.feature);
+    ...tabParams,
+    run: async (routeCtx) => {
+      const pw = await requirePwAi(params.res, feature);
       if (!pw) {
-        return undefined as T | undefined;
+        return undefined;
       }
-      return await params.run({ profileCtx, tab, cdpUrl, pw });
+      return await run({ ...routeCtx, pw });
     },
   });
 }

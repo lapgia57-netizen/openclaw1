@@ -1,5 +1,5 @@
-import { normalizeOptionalString } from "../../../src/shared/string-coerce.js";
-import { isRecord } from "../../../src/utils.js";
+import { isRecord } from "../../normalization-core/src/record-coerce.js";
+import { normalizeOptionalString } from "../../normalization-core/src/string-coerce.js";
 
 export type JsonObject = Record<string, unknown>;
 
@@ -25,6 +25,14 @@ export const EXTERNAL_CODE_PLUGIN_REQUIRED_FIELD_PATHS = [
   "openclaw.build.openclawVersion",
 ] as const;
 
+export {
+  MAX_PLUGIN_RECOMMENDED_PROMPTS,
+  MAX_PLUGIN_RECOMMENDED_PROMPT_LENGTH,
+  validatePluginRecommendedPrompts,
+} from "./recommended-prompts.js";
+export { PLUGIN_CATEGORY_SLUGS, validatePluginCategories } from "./categories.js";
+export type { PluginCategorySlug, PluginCategoriesValidationResult } from "./categories.js";
+
 function readOpenClawBlock(packageJson: unknown) {
   const root = isRecord(packageJson) ? packageJson : undefined;
   const openclaw = isRecord(root?.openclaw) ? root.openclaw : undefined;
@@ -42,24 +50,16 @@ export function normalizeExternalPluginCompatibility(
   const minHostVersion = normalizeOptionalString(install?.minHostVersion);
   const compatibility: ExternalPluginCompatibility = {};
 
-  const pluginApi = normalizeOptionalString(compat?.pluginApi);
-  if (pluginApi) {
-    compatibility.pluginApiRange = pluginApi;
-  }
-
-  const minGatewayVersion = normalizeOptionalString(compat?.minGatewayVersion) ?? minHostVersion;
-  if (minGatewayVersion) {
-    compatibility.minGatewayVersion = minGatewayVersion;
-  }
-
-  const builtWithOpenClawVersion = normalizeOptionalString(build?.openclawVersion) ?? version;
-  if (builtWithOpenClawVersion) {
-    compatibility.builtWithOpenClawVersion = builtWithOpenClawVersion;
-  }
-
-  const pluginSdkVersion = normalizeOptionalString(build?.pluginSdkVersion);
-  if (pluginSdkVersion) {
-    compatibility.pluginSdkVersion = pluginSdkVersion;
+  const fields = [
+    ["pluginApiRange", normalizeOptionalString(compat?.pluginApi)],
+    ["minGatewayVersion", normalizeOptionalString(compat?.minGatewayVersion) ?? minHostVersion],
+    ["builtWithOpenClawVersion", normalizeOptionalString(build?.openclawVersion) ?? version],
+    ["pluginSdkVersion", normalizeOptionalString(build?.pluginSdkVersion)],
+  ] as const;
+  for (const [key, value] of fields) {
+    if (value) {
+      compatibility[key] = value;
+    }
   }
 
   return Object.keys(compatibility).length > 0 ? compatibility : undefined;
@@ -82,7 +82,7 @@ export function validateExternalCodePluginPackageJson(
 ): ExternalCodePluginValidationResult {
   const issues = listMissingExternalCodePluginFieldPaths(packageJson).map((fieldPath) => ({
     fieldPath,
-    message: `${fieldPath} is required for external code plugins published to ClawHub.`,
+    message: `${fieldPath} is required for external code plugin packages.`,
   }));
   return {
     compatibility: normalizeExternalPluginCompatibility(packageJson),

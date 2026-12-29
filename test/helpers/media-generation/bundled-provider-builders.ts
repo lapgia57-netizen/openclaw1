@@ -1,15 +1,18 @@
 import type { OpenClawPluginApi } from "../../../src/plugins/types.js";
-import { loadBundledPluginPublicSurfaceSync } from "../../../src/test-utils/bundled-plugin-public-surface.js";
+import { loadBundledPluginFacade } from "../../../src/test-utils/bundled-plugin-public-surface.js";
 
 type BundledPluginEntryModule = {
   default: {
-    register(api: OpenClawPluginApi): void | Promise<void>;
+    register(api: OpenClawPluginApi): void;
   };
 };
 
-export function loadBundledProviderPlugin(pluginId: string): BundledPluginEntryModule["default"] {
-  return loadBundledPluginPublicSurfaceSync<BundledPluginEntryModule>({
+export async function loadBundledProviderPlugin(
+  pluginId: string,
+): Promise<BundledPluginEntryModule["default"]> {
+  const module = await loadBundledPluginFacade<BundledPluginEntryModule>({
     pluginId,
     artifactBasename: "index.js",
-  }).default;
+  });
+  return module.default;
 }

@@ -6,57 +6,61 @@ read_when:
 title: "SGLang"
 ---
 
-# SGLang
+SGLang serves open-weight models through an OpenAI-compatible HTTP API. OpenClaw can discover the models your server offers.
 
-SGLang can serve open-source models via an **OpenAI-compatible** HTTP API.
-OpenClaw can connect to SGLang using the `openai-completions` API.
+| Property                  | Value                                                        |
+| ------------------------- | ------------------------------------------------------------ |
+| Provider id               | `sglang`                                                     |
+| Auth env var              | `SGLANG_API_KEY` (any non-empty value if server has no auth) |
+| Onboarding flag           | `--auth-choice sglang`                                       |
+| API                       | OpenAI-compatible (`openai-completions`)                     |
+| Default base URL          | `http://127.0.0.1:30000/v1`                                  |
+| Default model placeholder | `sglang/Qwen/Qwen3-8B`                                       |
 
-OpenClaw can also **auto-discover** available models from SGLang when you opt
-in with `SGLANG_API_KEY` (any value works if your server does not enforce auth)
-and you do not define an explicit `models.providers.sglang` entry.
+## Getting started
 
-## Quick start
+<Steps>
+  <Step title="Start SGLang">
+    Launch SGLang with an OpenAI-compatible server that exposes `/v1` endpoints.
+    The usual base URL is `http://127.0.0.1:30000/v1`.
+  </Step>
+  <Step title="Set an API key">
+    Any value works if no auth is configured on your server:
 
-1. Start SGLang with an OpenAI-compatible server.
+    ```bash
+    export SGLANG_API_KEY="sglang-local"
+    ```
 
-Your base URL should expose `/v1` endpoints (for example `/v1/models`,
-`/v1/chat/completions`). SGLang commonly runs on:
+  </Step>
+  <Step title="Run onboarding or set a model directly">
+    ```bash
+    openclaw onboard --auth-choice sglang
+    ```
 
-- `http://127.0.0.1:30000/v1`
+    Or configure the model manually:
 
-2. Opt in (any value works if no auth is configured):
+    ```json5
+    {
+      agents: {
+        defaults: {
+          model: { primary: "sglang/your-model-id" },
+        },
+      },
+    }
+    ```
 
-```bash
-export SGLANG_API_KEY="sglang-local"
-```
-
-3. Run onboarding and choose `SGLang`, or set a model directly:
-
-```bash
-openclaw onboard
-```
-
-```json5
-{
-  agents: {
-    defaults: {
-      model: { primary: "sglang/your-model-id" },
-    },
-  },
-}
-```
+  </Step>
+</Steps>
 
 ## Model discovery (implicit provider)
 
 When `SGLANG_API_KEY` is set (or an auth profile exists) and you **do not**
-define `models.providers.sglang`, OpenClaw will query:
+define `models.providers.sglang`, OpenClaw lists the models from
+`http://127.0.0.1:30000/v1/models`.
 
-- `GET http://127.0.0.1:30000/v1/models`
-
-and convert the returned IDs into model entries.
-
-If you set `models.providers.sglang` explicitly, auto-discovery is skipped and
-you must define models manually.
+If you set `models.providers.sglang` yourself, for example for a custom base
+URL, OpenClaw uses only the models you declare. Add `"sglang/*": {}` to
+`agents.defaults.models` to also include every model the server advertises.
 
 ## Explicit configuration (manual models)
 
@@ -91,25 +95,40 @@ Use explicit config when:
 }
 ```
 
-## Troubleshooting
+## Advanced configuration
 
-- Check the server is reachable:
+<AccordionGroup>
+  <Accordion title="Qwen thinking control">
+    If your Qwen chat template supports `enable_thinking`, set `reasoning: true` and
+    `compat: { thinkingFormat: "qwen-chat-template" }` on its `models.providers.sglang.models[]`
+    entry, so OpenClaw can turn thinking off for short background tasks.
+  </Accordion>
 
-```bash
-curl http://127.0.0.1:30000/v1/models
-```
+  <Accordion title="Troubleshooting">
+    **Server not reachable**
 
-- If requests fail with auth errors, set a real `SGLANG_API_KEY` that matches
-  your server configuration, or configure the provider explicitly under
-  `models.providers.sglang`.
+    Verify the server is running and responding:
 
-## Proxy-style behavior
+    ```bash
+    curl http://127.0.0.1:30000/v1/models
+    ```
 
-SGLang is treated as a proxy-style OpenAI-compatible `/v1` backend, not a
-native OpenAI endpoint.
+    **Auth errors**
 
-- native OpenAI-only request shaping does not apply here
-- no `service_tier`, no Responses `store`, no prompt-cache hints, and no
-  OpenAI reasoning-compat payload shaping
-- hidden OpenClaw attribution headers (`originator`, `version`, `User-Agent`)
-  are not injected on custom SGLang base URLs
+    If requests fail with auth errors, set a real `SGLANG_API_KEY` that matches
+    your server configuration, or configure the provider explicitly under
+    `models.providers.sglang`.
+
+  </Accordion>
+</AccordionGroup>
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Model selection" href="/concepts/model-providers" icon="layers">
+    Choosing providers, model refs, and failover behavior.
+  </Card>
+  <Card title="Configuration reference" href="/gateway/configuration-reference" icon="gear">
+    Full config schema including provider entries.
+  </Card>
+</CardGroup>

@@ -1,4 +1,5 @@
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { resolveDaemonContainerContext } from "./container-context.js";
 import {
   classifySystemdUnavailableDetail,
   type SystemdUnavailableKind,
@@ -7,18 +8,11 @@ import {
 type SystemdUnavailableHintOptions = {
   wsl?: boolean;
   kind?: SystemdUnavailableKind | null;
-  container?: boolean;
+  env?: Record<string, string | undefined>;
 };
 
 export function isSystemdUnavailableDetail(detail?: string): boolean {
   return classifySystemdUnavailableDetail(detail) !== null;
-}
-
-function renderSystemdHeadlessServerHints(): string[] {
-  return [
-    "On a headless server (SSH/no desktop session): run `sudo loginctl enable-linger $(whoami)` to persist your systemd user session across logins.",
-    "Also ensure XDG_RUNTIME_DIR is set: `export XDG_RUNTIME_DIR=/run/user/$(id -u)`, then retry.",
-  ];
 }
 
 export function renderSystemdUnavailableHints(
@@ -26,16 +20,19 @@ export function renderSystemdUnavailableHints(
 ): string[] {
   if (options.wsl) {
     return [
-      "WSL2 needs systemd enabled: edit /etc/wsl.conf with [boot]\\nsystemd=true",
+      "WSL2 needs systemd enabled: edit /etc/wsl.conf and add systemd=true under [boot].",
       "Then run: wsl --shutdown (from PowerShell) and reopen your distro.",
       "Verify: systemctl --user status",
     ];
   }
   return [
     "systemd user services are unavailable; install/enable systemd or run the gateway under your supervisor.",
-    ...(options.container || options.kind !== "user_bus_unavailable"
+    ...(resolveDaemonContainerContext(options.env) || options.kind !== "user_bus_unavailable"
       ? []
-      : renderSystemdHeadlessServerHints()),
-    `If you're in a container, run the gateway in the foreground instead of \`${formatCliCommand("openclaw gateway")}\`.`,
+      : [
+          "On a headless server (SSH/no desktop session): run `sudo loginctl enable-linger $(whoami)` to persist your systemd user session across logins.",
+          "Also check that XDG_RUNTIME_DIR is set: `export XDG_RUNTIME_DIR=/run/user/$(id -u)`, then retry.",
+        ]),
+    `If you're in a container, run the gateway in the foreground instead of as a service: \`${formatRecoveryCommand("openclaw gateway run", options.env)}\`.`,
   ];
 }

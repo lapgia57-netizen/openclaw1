@@ -2,141 +2,90 @@
 summary: "Ephemeral side questions with /btw"
 read_when:
   - You want to ask a quick side question about the current session
-  - You are implementing or debugging BTW behavior across clients
-title: "BTW Side Questions"
+  - You want to know how side questions behave in chat channels, the TUI, and the Control UI
+title: "BTW side questions"
 ---
 
-# BTW Side Questions
-
-`/btw` lets you ask a quick side question about the **current session** without
-turning that question into normal conversation history.
-
-It is modeled after Claude Code's `/btw` behavior, but adapted to OpenClaw's
-Gateway and multi-channel architecture.
-
-## What it does
-
-When you send:
-
-```text
-/btw what changed?
-```
-
-OpenClaw:
-
-1. snapshots the current session context,
-2. runs a separate **tool-less** model call,
-3. answers only the side question,
-4. leaves the main run alone,
-5. does **not** write the BTW question or answer to session history,
-6. emits the answer as a **live side result** rather than a normal assistant message.
-
-The important mental model is:
-
-- same session context
-- separate one-shot side query
-- no tool calls
-- no future context pollution
-- no transcript persistence
-
-## What it does not do
-
-`/btw` does **not**:
-
-- create a new durable session,
-- continue the unfinished main task,
-- run tools or agent tool loops,
-- write BTW question/answer data to transcript history,
-- appear in `chat.history`,
-- survive a reload.
-
-It is intentionally **ephemeral**.
-
-## How context works
-
-BTW uses the current session as **background context only**.
-
-If the main run is currently active, OpenClaw snapshots the current message
-state and includes the in-flight main prompt as background context, while
-explicitly telling the model:
-
-- answer only the side question,
-- do not resume or complete the unfinished main task,
-- do not emit tool calls or pseudo-tool calls.
-
-That keeps BTW isolated from the main run while still making it aware of what
-the session is about.
-
-## Delivery model
-
-BTW is **not** delivered as a normal assistant transcript message.
-
-At the Gateway protocol level:
-
-- normal assistant chat uses the `chat` event
-- BTW uses the `chat.side_result` event
-
-This separation is intentional. If BTW reused the normal `chat` event path,
-clients would treat it like regular conversation history.
-
-Because BTW uses a separate live event and is not replayed from
-`chat.history`, it disappears after reload.
-
-## Surface behavior
-
-### TUI
-
-In TUI, BTW is rendered inline in the current session view, but it remains
-ephemeral:
-
-- visibly distinct from a normal assistant reply
-- dismissible with `Enter` or `Esc`
-- not replayed on reload
-
-### External channels
-
-On channels like Telegram, WhatsApp, and Discord, BTW is delivered as a
-clearly labeled one-off reply because those surfaces do not have a local
-ephemeral overlay concept.
-
-The answer is still treated as a side result, not normal session history.
-
-### Control UI / web
-
-The Gateway emits BTW correctly as `chat.side_result`, and BTW is not included
-in `chat.history`, so the persistence contract is already correct for web.
-
-The current Control UI still needs a dedicated `chat.side_result` consumer to
-render BTW live in the browser. Until that client-side support lands, BTW is a
-Gateway-level feature with full TUI and external-channel behavior, but not yet
-a complete browser UX.
-
-## When to use BTW
-
-Use `/btw` when you want:
-
-- a quick clarification about the current work,
-- a factual side answer while a long run is still in progress,
-- a temporary answer that should not become part of future session context.
-
-Examples:
+`/btw` (alias `/side`) asks a quick side question about the **current session**. The
+question and answer do not enter the conversation history, and a running task continues
+undisturbed.
 
 ```text
 /btw what file are we editing?
-/btw what does this error mean?
 /btw summarize the current task in one sentence
-/btw what is 17 * 19?
+/side what does this error mean?
 ```
 
-## When not to use BTW
+If you want the answer to become part of the session, ask normally instead.
 
-Do not use `/btw` when you want the answer to become part of the session's
-future working context.
+## What it does
 
-In that case, ask normally in the main session instead of using BTW.
+<a id="what-it-does-not-do" />
+
+- The model sees the current chat, uses the same model as the session, and answers only the
+  side question.
+- It can use read-only tools, such as reading files, listing directories, and reading web
+  pages, when the chat's tool policy allows them. Tools that change files or state are
+  refused.
+- It works while a task is running, but it cannot see the task's unsaved steps.
+- Images attached to the message are included.
+- Usage is reported to [diagnostics](/gateway/opentelemetry), not to `/usage cost`.
+
+Exceptions:
+
+- **Codex sessions:** the side question runs in a temporary Codex thread with the main
+  thread's tools, sandbox, and approval policy. Tools that change files are therefore
+  available. If the agent's [tool policy](/gateway/config-tools/tool-policy) limits tools, for
+  example `tools.profile: "coding"`, the side question is answered without tools. `/btw` can
+  still be refused when tools are limited for one sender or channel conversation. Send a
+  normal message first; `/btw` needs an existing Codex thread.
+- **CLI backends:** some do not support side questions. `/btw` then replies with an error
+  that names the backend. Ask in the chat instead.
+
+If the chat is too long for the model, `/btw` shows an error. Run `/compact`, then ask again.
+
+<a id="delivery-model" />
+
+## Surface behavior
+
+| Surface                                      | Behavior                                                                                           |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| TUI                                          | The answer appears in the chat log, marked as a side result. Press `Enter` or `Esc` to dismiss it. |
+| Channels such as WhatsApp, Telegram, Discord | The answer is a labeled one-off reply.                                                             |
+| Control UI                                   | `/btw` and `/side` open Side chat.                                                                 |
+
+**Side chat** is a thread, so each question can build on your earlier side questions. It is
+private to you within the session. It survives a page reload, but it is cleared by
+**Clear side chat**, a session reset, a Gateway restart, or when it is idle for too long. A
+failed question stays available for Retry.
+
+Clients that use the Gateway API receive answers in the `chat.side_result` event. The Control
+UI uses the `sessions.companion.*` methods instead.
+
+## Selection popup (Control UI)
+
+<a id="when-to-use-it" />
+
+Select text in a chat message to open a popup:
+
+- **Add to chat** adds the selection to your message.
+- **Ask in side chat** opens Side chat with the selection quoted. When the Home agent sidebar
+  is open next to another chat, this button is **Add to Home agent** instead.
+- **New session** starts an ordinary session with the selection attached.
 
 ## Related
 
-- [Slash commands](/tools/slash-commands)
-- [Thinking Levels](/tools/thinking)
-- [Session](/concepts/session)
+<CardGroup cols={2}>
+  <Card title="Slash commands" href="/tools/slash-commands" icon="terminal">
+    Native command catalog and chat directives.
+  </Card>
+  <Card title="Thinking levels" href="/tools/thinking" icon="brain">
+    Reasoning effort levels for model calls.
+  </Card>
+  <Card title="Session" href="/concepts/session" icon="comments">
+    Session keys, history, and persistence semantics.
+  </Card>
+  <Card title="Steer command" href="/tools/steer" icon="arrow-right">
+    Inject a steering message into the active run without ending it.
+  </Card>
+</CardGroup>

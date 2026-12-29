@@ -1,238 +1,231 @@
 ---
-summary: "Infer-first CLI for provider-backed model, image, audio, TTS, video, web, and embedding workflows"
+summary: "Run models, images, audio, speech, video, web search, and embeddings from the command line"
 read_when:
-  - Adding or modifying `openclaw infer` commands
-  - Designing stable headless capability automation
+  - Running a model, image, audio, video, web, or embedding request from a terminal or script
+  - Testing whether a provider and its credentials work
 title: "Inference CLI"
 ---
 
-# Inference CLI
-
-`openclaw infer` is the canonical headless surface for provider-backed inference workflows.
-
-It intentionally exposes capability families, not raw gateway RPC names and not raw agent tool ids.
-
-## Turn infer into a skill
-
-Copy and paste this to an agent:
-
-```text
-Read https://docs.openclaw.ai/cli/infer, then create a skill that routes my common workflows to `openclaw infer`.
-Focus on model runs, image generation, video generation, audio transcription, TTS, web search, and embeddings.
-```
-
-A good infer-based skill should:
-
-- map common user intents to the correct infer subcommand
-- include a few canonical infer examples for the workflows it covers
-- prefer `openclaw infer ...` in examples and suggestions
-- avoid re-documenting the entire infer surface inside the skill body
-
-Typical infer-focused skill coverage:
-
-- `openclaw infer model run`
-- `openclaw infer image generate`
-- `openclaw infer audio transcribe`
-- `openclaw infer tts convert`
-- `openclaw infer web search`
-- `openclaw infer embedding create`
-
-## Why use infer
-
-`openclaw infer` provides one consistent CLI for provider-backed inference tasks inside OpenClaw.
-
-Benefits:
-
-- Use the providers and models already configured in OpenClaw instead of wiring up one-off wrappers for each backend.
-- Keep model, image, audio transcription, TTS, video, web, and embedding workflows under one command tree.
-- Use a stable `--json` output shape for scripts, automation, and agent-driven workflows.
-- Prefer a first-party OpenClaw surface when the task is fundamentally "run inference."
-- Use the normal local path without requiring the gateway for most infer commands.
+`openclaw infer` sends one request to a provider you have configured and prints the
+result. Use it in scripts or to test a provider. `openclaw capability` is an alias.
 
 ## Command tree
 
 ```text
- openclaw infer
+openclaw infer
   list
   inspect
-
-  model
-    run
-    list
-    inspect
-    providers
-    auth login
-    auth logout
-    auth status
-
-  image
-    generate
-    edit
-    describe
-    describe-many
-    providers
-
-  audio
-    transcribe
-    providers
-
-  tts
-    convert
-    voices
-    providers
-    status
-    enable
-    disable
-    set-provider
-
-  video
-    generate
-    describe
-    providers
-
-  web
-    search
-    fetch
-    providers
-
-  embedding
-    create
-    providers
+  model      run | list | inspect | providers | auth login | auth logout | auth status
+  image      generate | edit | describe | describe-many | providers
+  audio      transcribe | providers
+  tts        convert | voices | providers | personas | status | enable | disable
+             | set-provider | set-persona
+  video      generate | describe | providers
+  music      providers
+  web        search | fetch | providers
+  embedding  create | providers
 ```
+
+`infer list` and `infer inspect --name <capability>` print this as data.
 
 ## Common tasks
 
-This table maps common inference tasks to the corresponding infer command.
-
-| Task                    | Command                                                                | Notes                                                |
-| ----------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------- |
-| Run a text/model prompt | `openclaw infer model run --prompt "..." --json`                       | Uses the normal local path by default                |
-| Generate an image       | `openclaw infer image generate --prompt "..." --json`                  | Use `image edit` when starting from an existing file |
-| Describe an image file  | `openclaw infer image describe --file ./image.png --json`              | `--model` must be `<provider/model>`                 |
-| Transcribe audio        | `openclaw infer audio transcribe --file ./memo.m4a --json`             | `--model` must be `<provider/model>`                 |
-| Synthesize speech       | `openclaw infer tts convert --text "..." --output ./speech.mp3 --json` | `tts status` is gateway-oriented                     |
-| Generate a video        | `openclaw infer video generate --prompt "..." --json`                  |                                                      |
-| Describe a video file   | `openclaw infer video describe --file ./clip.mp4 --json`               | `--model` must be `<provider/model>`                 |
-| Search the web          | `openclaw infer web search --query "..." --json`                       |                                                      |
-| Fetch a web page        | `openclaw infer web fetch --url https://example.com --json`            |                                                      |
-| Create embeddings       | `openclaw infer embedding create --text "..." --json`                  |                                                      |
+| Task                     | Command                                                                                       |
+| ------------------------ | --------------------------------------------------------------------------------------------- |
+| Run a prompt             | `openclaw infer model run --prompt "..." --json`                                              |
+| Ask about an image       | `openclaw infer model run --prompt "Describe this" --file ./image.png --model provider/model` |
+| Generate an image        | `openclaw infer image generate --prompt "..." --json`                                         |
+| Edit an image            | `openclaw infer image edit --file ./logo.png --prompt "..." --json`                           |
+| Describe an image or URL | `openclaw infer image describe --file ./image.png --prompt "..." --json`                      |
+| Transcribe audio         | `openclaw infer audio transcribe --file ./memo.m4a --json`                                    |
+| Create speech            | `openclaw infer tts convert --text "..." --output ./speech.mp3 --json`                        |
+| Generate a video         | `openclaw infer video generate --prompt "..." --json`                                         |
+| Describe a video         | `openclaw infer video describe --file ./clip.mp4 --json`                                      |
+| Search the web           | `openclaw infer web search --query "..." --json`                                              |
+| Fetch a web page         | `openclaw infer web fetch --url https://example.com --json`                                   |
+| Create embeddings        | `openclaw infer embedding create --text "..." --json`                                         |
 
 ## Behavior
 
-- `openclaw infer ...` is the primary CLI surface for these workflows.
-- Use `--json` when the output will be consumed by another command or script.
-- Use `--provider` or `--model provider/model` when a specific backend is required.
-- For `image describe`, `audio transcribe`, and `video describe`, `--model` must use the form `<provider/model>`.
-- Stateless execution commands default to local.
-- Gateway-managed state commands default to gateway.
-- The normal local path does not require the gateway to be running.
+**Choosing a model.** Use `--model <provider/model>`, always with the provider, or
+`--provider` where the command has it. Without them, the configured default is used.
+
+**Choosing an agent.** With several agents, pass `--agent <id>` to use that agent's
+models and credentials. Without it, commands use
+`agents.defaults.systemAgent.agentId` or the only agent.
+
+**Gateway or local.** Commands run locally and do not need a Gateway, with these
+exceptions:
+
+- `model run` goes through a running local Gateway. `model run --local` is refused
+  while that Gateway runs; stop it first. Run several local `model run` commands one
+  at a time.
+- `tts status` needs a running Gateway.
+- While a Gateway runs, other commands can use a saved sign-in but not renew it. If
+  the sign-in has expired, the command stops and tells you to use the Gateway, retry
+  after its next turn, or stop it.
+- `model auth login` goes through a running Gateway. `model auth logout` needs the
+  Gateway stopped.
+
+**Output files.** An existing `--output` file is replaced only after the new file is
+complete. The extension can change to match the returned format, so read the path
+from `outputs[].path`.
+
+**Interrupting.** Ctrl-C cancels the request. A request that already runs in the
+Gateway may continue there.
 
 ## Model
 
-Use `model` for provider-backed text inference and model/provider inspection.
-
 ```bash
 openclaw infer model run --prompt "Reply with exactly: smoke-ok" --json
-openclaw infer model run --prompt "Summarize this changelog entry" --provider openai --json
-openclaw infer model providers --json
-openclaw infer model inspect --name gpt-5.4 --json
+openclaw infer model run --prompt-file ./prompts/judge.txt --json
+openclaw infer model run --prompt-stdin --json < ./prompts/judge.txt
+openclaw infer model run --prompt "Use more reasoning here" --thinking high --json
+openclaw infer model run --local --model ollama/qwen2.5vl:7b --prompt "Describe this image." --file ./photo.jpg --json
+openclaw infer model inspect --model gpt-6-astra --json
 ```
 
-Notes:
+`model run` sends only your prompt, without chat history, workspace files, or tools.
+For a full agent turn, use [`openclaw agent`](/cli/agent).
 
-- `model run` reuses the agent runtime so provider/model overrides behave like normal agent execution.
-- `model auth login`, `model auth logout`, and `model auth status` manage saved provider auth state.
+| Option                 | Description                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `--prompt <text>`      | The prompt. Use exactly one of the three prompt options.                                                                        |
+| `--prompt-file <path>` | Read the prompt from a UTF-8 file, up to 1 MiB, inside the current directory. Links are rejected.                               |
+| `--prompt-stdin`       | Read the prompt from standard input, up to 1 MiB.                                                                               |
+| `--file <path>`        | Attach an image. Repeat for more. The model must accept images; through the Gateway, images are described for text-only models. |
+| `--model <model>`      | Provider and model. With `--gateway`, this needs a trusted-operator credential.                                                 |
+| `--thinking <level>`   | `off`, `minimal`, `low`, `medium`, `high`, `adaptive`, `xhigh`, or `max`. `adaptive` means `medium` here.                       |
+| `--local`, `--gateway` | Force where the request runs.                                                                                                   |
+
+- The command exits non-zero when the response is empty or fails, even if part of the
+  text arrived.
+- Through the Gateway, the CLI waits two minutes for the first output and two minutes
+  between outputs. A model that does not stream must finish within two minutes. A
+  timeout does not stop the model in the Gateway.
+- A rate-limit error means retry later. A billing or quota error means check your
+  provider account.
+- For Mistral Medium 3.5 with high reasoning, do not set the temperature to `0`.
+- `model list`, `model inspect`, and `model providers` show the selected agent's
+  models. To choose an agent, use `infer model --agent <id> list`.
+
+To test one account, use `--gateway --model provider/model@profile`. If that account
+fails, another can answer. It was the one you asked for only if
+`requestedAuthProfileIdHash` equals `authProfileIdHash` in the JSON. Failed accounts
+are listed in `attempts`.
 
 ## Image
 
-Use `image` for generation, edit, and description.
-
 ```bash
-openclaw infer image generate --prompt "friendly lobster illustration" --json
-openclaw infer image generate --prompt "cinematic product photo of headphones" --json
-openclaw infer image describe --file ./photo.jpg --json
-openclaw infer image describe --file ./ui-screenshot.png --model openai/gpt-4.1-mini --json
+openclaw infer image generate --model openai/gpt-image-1.5 --output-format png --background transparent --prompt "simple red circle sticker on a transparent background" --json
+openclaw infer image generate --model openai/gpt-image-2 --quality low --prompt "low-cost draft poster" --json
+openclaw infer image edit --file ./poster.png --prompt "make this a vertical story ad" --size 2160x3840 --aspect-ratio 9:16 --resolution 4K --json
+openclaw infer image describe --file https://example.com/photo.png --json
+openclaw infer image describe-many --file ./before.png --file ./after.png --prompt "Compare the screenshots and list visible UI changes" --json
 ```
 
-Notes:
+| Option                                     | Commands           | Description                                                                                                                         |
+| ------------------------------------------ | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `--size`, `--aspect-ratio`, `--resolution` | `generate`, `edit` | Shape of the image. Aspect ratios use `W:H`, for example `16:9`.                                                                    |
+| `--output-format`, `--background`          | `generate`, `edit` | File format and background. For a transparent OpenAI image, use the first example above.                                            |
+| `--quality <value>`                        | `generate`, `edit` | `low`, `medium`, `high`, `xhigh`, `max`, or `auto`.                                                                                 |
+| `--openai-moderation low\|auto`            | `generate`, `edit` | OpenAI only. `--openai-background` is an alias for `--background`.                                                                  |
+| `--count <n>`                              | `generate`, `edit` | Number of images.                                                                                                                   |
+| `--output <path>`                          | `generate`, `edit` | Where to save the image.                                                                                                            |
+| `--prompt <text>`                          | all                | What to create, change, or look for. Without it, `describe` uses the media model entry's `prompt`, then `tools.media.image.prompt`. |
+| `--timeout-ms <ms>`                        | all                | Raise this for slow local models.                                                                                                   |
 
-- Use `image edit` when starting from existing input files.
-- For `image describe`, `--model` must be `<provider/model>`.
+Options that a provider does not support are listed in `ignoredOverrides`.
+
+`image providers --json` lists providers in the order they are tried: `selected` is
+the first, and `available` means that it is ready to use. `video providers` and
+`music providers` work the same way.
+
+`image describe --model` tries that model first, then
+`agents.defaults.imageModel.fallbacks`. Remote image URLs follow the normal
+media-fetch rules.
+
+For local vision models, see [Ollama](/providers/ollama#vision-and-image-description)
+and [llmman](/providers/llmman#vision-and-image-description).
+
+If the vision model runs on its own server or needs its own token, set `baseUrl` and
+either `request.auth` (`mode: "authorization-bearer"` and `token`) or
+`request.headers.Authorization` on its media model entry. You can also set `baseUrl`
+and the header under `tools.media.image`. Tokens can be
+[SecretRefs](/gateway/secrets).
 
 ## Audio
 
-Use `audio` for file transcription.
-
 ```bash
-openclaw infer audio transcribe --file ./memo.m4a --json
 openclaw infer audio transcribe --file ./team-sync.m4a --language en --prompt "Focus on names and action items" --json
 openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --json
 ```
 
-Notes:
+With `--model`, only that model gets the file; there is no fallback. The auth
+`profile` and headers of a matching `tools.media.models` entry apply.
 
-- `audio transcribe` is for file transcription, not realtime session management.
-- `--model` must be `<provider/model>`.
+Local WebM and MP4 recordings need `ffprobe`, which comes with FFmpeg. Without it,
+use a WAV copy.
+
+If the transcription ran through a command-line tool, `model` in the result is the
+command, not the speech model it loaded.
 
 ## TTS
 
-Use `tts` for speech synthesis and TTS provider state.
-
 ```bash
-openclaw infer tts convert --text "hello from openclaw" --output ./hello.mp3 --json
 openclaw infer tts convert --text "Your build is complete" --output ./build-complete.mp3 --json
+openclaw infer tts convert --provider xiaomi --text "Provider-only selection" --output ./xiaomi.mp3 --json
+openclaw infer tts convert --channel telegram --text "Voice-note format" --output ./voice.ogg --json
 openclaw infer tts providers --json
-openclaw infer tts status --json
 ```
 
-Notes:
-
-- `tts status` defaults to gateway because it reflects gateway-managed TTS state.
-- Use `tts providers`, `tts voices`, and `tts set-provider` to inspect and configure TTS behavior.
+- `--provider <id>` picks a provider and keeps its default model. `--voice <id>` picks
+  a voice.
+- `--channel <id>` only picks the audio format that suits the channel. It does not
+  send anything.
+- `--output` does not work with a remote Gateway.
+- Use `tts voices`, `tts personas`, `tts set-provider`, and `tts set-persona` to change
+  the voice settings.
 
 ## Video
 
-Use `video` for generation and description.
-
 ```bash
-openclaw infer video generate --prompt "cinematic sunset over the ocean" --json
-openclaw infer video generate --prompt "slow drone shot over a forest lake" --json
-openclaw infer video describe --file ./clip.mp4 --json
-openclaw infer video describe --file ./clip.mp4 --model openai/gpt-4.1-mini --json
+openclaw infer video generate --prompt "slow drone shot over a forest lake" --resolution 768P --duration 6 --json
+openclaw infer video describe --file ./clip.mp4 --model openai/gpt-5.4-mini --json
 ```
 
-Notes:
-
-- `--model` must be `<provider/model>` for `video describe`.
+- `video generate` accepts `--size`, `--aspect-ratio`, `--resolution`, `--duration`
+  (seconds, at least 1), `--audio`, `--watermark`, and `--timeout-ms`.
+- If the file name must change to fit the result and that file already exists, the
+  command stops. Choose another name.
+- `video describe --model` has no fallback, like `audio transcribe`. Files over
+  `tools.media.video.maxBytes` are skipped.
 
 ## Web
 
-Use `web` for search and fetch workflows.
-
 ```bash
 openclaw infer web search --query "OpenClaw docs" --json
-openclaw infer web search --query "OpenClaw infer web providers" --json
 openclaw infer web fetch --url https://docs.openclaw.ai/cli/infer --json
 openclaw infer web providers --json
 ```
 
-Notes:
-
-- Use `web providers` to inspect available, configured, and selected providers.
+Both `search` and `fetch` accept `--provider <id>`. `search` also accepts
+`--limit <n>`, and `fetch` accepts `--format <format>`. `web providers` lists the
+available, configured, and selected providers.
 
 ## Embedding
-
-Use `embedding` for vector creation and embedding provider inspection.
 
 ```bash
 openclaw infer embedding create --text "friendly lobster" --json
 openclaw infer embedding create --text "customer support ticket: delayed shipment" --model openai/text-embedding-3-large --json
-openclaw infer embedding providers --json
 ```
 
-## JSON output
+Repeat `--text` for several inputs. Without a model, the command uses the agent's
+memory embedding model, or the default provider when memory search is off or uses
+keywords only. Text output shows only the first eight values; use `--json` for all of
+them.
 
-Infer commands normalize JSON output under a shared envelope:
+## JSON output
 
 ```json
 {
@@ -240,41 +233,26 @@ Infer commands normalize JSON output under a shared envelope:
   "capability": "image.generate",
   "transport": "local",
   "provider": "openai",
-  "model": "gpt-image-1",
+  "model": "gpt-image-2",
   "attempts": [],
   "outputs": []
 }
 ```
 
-Top-level fields are stable:
+| Field                             | Meaning                                                                        |
+| --------------------------------- | ------------------------------------------------------------------------------ |
+| `ok`, `error`                     | Whether the request worked, and why not.                                       |
+| `capability`, `provider`, `model` | What ran.                                                                      |
+| `transport`                       | `local` or `gateway`.                                                          |
+| `attempts`                        | Providers or accounts tried.                                                   |
+| `inputs`                          | Images sent with the request.                                                  |
+| `outputs`                         | Results. For media: `path`, `mimeType`, `size`, and dimensions.                |
+| `ignoredOverrides`                | Options that the provider does not support.                                    |
+| `usage`                           | Token counts and recorded cost for the whole run. Missing values are left out. |
+| `lastCallUsage`                   | The same for the last model call only.                                         |
+| `usageReport.state`               | `"unavailable"` when the provider reports no usage.                            |
 
-- `ok`
-- `capability`
-- `transport`
-- `provider`
-- `model`
-- `attempts`
-- `outputs`
-- `error`
+## Related
 
-## Common pitfalls
-
-```bash
-# Bad
-openclaw infer media image generate --prompt "friendly lobster"
-
-# Good
-openclaw infer image generate --prompt "friendly lobster"
-```
-
-```bash
-# Bad
-openclaw infer audio transcribe --file ./memo.m4a --model whisper-1 --json
-
-# Good
-openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --json
-```
-
-## Notes
-
-- `openclaw capability ...` is an alias for `openclaw infer ...`.
+- [CLI reference](/cli)
+- [Models](/concepts/models)

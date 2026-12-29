@@ -3,23 +3,32 @@ summary: "Kimi web search via Moonshot web search"
 read_when:
   - You want to use Kimi for web_search
   - You need a KIMI_API_KEY or MOONSHOT_API_KEY
-title: "Kimi Search"
+title: "Kimi search"
 ---
 
-# Kimi Search
+Kimi is a `web_search` provider backed by Moonshot. It returns a list of results with
+titles, URLs, and descriptions, not an AI-written answer.
 
-OpenClaw supports Kimi as a `web_search` provider, using Moonshot web search
-to produce AI-synthesized answers with citations.
+## Setup
 
-## Get an API key
+The `moonshot` plugin does not ship with OpenClaw, so install it first.
 
 <Steps>
+  <Step title="Install the plugin">
+    ```bash
+    openclaw plugins install @openclaw/moonshot-provider
+    ```
+
+    Installation applies to a running Gateway automatically; otherwise it takes effect
+    on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+
+  </Step>
   <Step title="Create a key">
     Get an API key from [Moonshot AI](https://platform.moonshot.cn/).
   </Step>
   <Step title="Store the key">
-    Set `KIMI_API_KEY` or `MOONSHOT_API_KEY` in the Gateway environment, or
-    configure via:
+    Set `KIMI_API_KEY` or `MOONSHOT_API_KEY` in the Gateway environment (for a
+    gateway install, add it to `~/.openclaw/.env`), or configure via:
 
     ```bash
     openclaw configure --section web
@@ -28,13 +37,9 @@ to produce AI-synthesized answers with citations.
   </Step>
 </Steps>
 
-When you choose **Kimi** during `openclaw onboard` or
-`openclaw configure --section web`, OpenClaw can also ask for:
-
-- the Moonshot API region:
-  - `https://api.moonshot.ai/v1`
-  - `https://api.moonshot.cn/v1`
-- the default Kimi web-search model (defaults to `kimi-k2.5`)
+Choosing **Kimi** during `openclaw onboard` or `openclaw configure --section web`
+also prompts for the Moonshot API region: `https://api.moonshot.ai/v1` or
+`https://api.moonshot.cn/v1`.
 
 ## Config
 
@@ -47,7 +52,6 @@ When you choose **Kimi** during `openclaw onboard` or
           webSearch: {
             apiKey: "sk-...", // optional if KIMI_API_KEY or MOONSHOT_API_KEY is set
             baseUrl: "https://api.moonshot.ai/v1",
-            model: "kimi-k2.5",
           },
         },
       },
@@ -63,36 +67,40 @@ When you choose **Kimi** during `openclaw onboard` or
 }
 ```
 
-If you use the China API host for chat (`models.providers.moonshot.baseUrl`:
-`https://api.moonshot.cn/v1`), OpenClaw reuses that same host for Kimi
-`web_search` when `tools.web.search.kimi.baseUrl` is omitted, so keys from
-[platform.moonshot.cn](https://platform.moonshot.cn/) do not hit the
-international endpoint by mistake (which often returns HTTP 401). Override
-with `tools.web.search.kimi.baseUrl` when you need a different search base URL.
+When `tools.web.search.provider` is omitted, OpenClaw picks a provider from the
+available API keys. Set it to `kimi` if you have several search credentials.
 
-**Environment alternative:** set `KIMI_API_KEY` or `MOONSHOT_API_KEY` in the
-Gateway environment. For a gateway install, put it in `~/.openclaw/.env`.
+If Kimi's `baseUrl` is unset, OpenClaw uses the China host when
+`models.providers.moonshot.baseUrl` is `https://api.moonshot.cn/v1`, and
+`https://api.moonshot.ai/v1` otherwise. `.cn` keys fail with HTTP 401 on the
+international host.
 
-If you omit `baseUrl`, OpenClaw defaults to `https://api.moonshot.ai/v1`.
-If you omit `model`, OpenClaw defaults to `kimi-k2.5`.
+`plugins.entries.moonshot.config.webSearch.model` is deprecated and ignored, so you can
+remove it. If your config still has a `tools.web.search.kimi` block, run
+`openclaw doctor --fix` to move it into the plugin config.
 
-## How it works
+<a id="grounding-requirement" />
 
-Kimi uses Moonshot web search to synthesize answers with inline citations,
-similar to Gemini and Grok's grounded response approach.
+## Search results
 
-## Supported parameters
+Each result has `title`, `url`, `description`, `siteName`, and `published` when
+available. Searches are billed at Moonshot's
+[web-search pricing](https://platform.kimi.ai/docs/pricing/websearch), not the price of
+your chat model.
 
-Kimi search supports `query`.
+## Tool parameters
 
-`count` is accepted for shared `web_search` compatibility, but Kimi still
-returns one synthesized answer with citations rather than an N-result list.
+| Parameter                                                       | Supported                            |
+| --------------------------------------------------------------- | ------------------------------------ |
+| `query`                                                         | Yes                                  |
+| `count`                                                         | Number of results (1–10, default: 5) |
+| `country`, `language`, `freshness`, `date_after`, `date_before` | No                                   |
 
-Provider-specific filters are not currently supported.
+When `count` is omitted, `tools.web.search.maxResults` applies.
 
 ## Related
 
-- [Web Search overview](/tools/web) -- all providers and auto-detection
-- [Moonshot AI](/providers/moonshot) -- Moonshot model + Kimi Coding provider docs
-- [Gemini Search](/tools/gemini-search) -- AI-synthesized answers via Google grounding
-- [Grok Search](/tools/grok-search) -- AI-synthesized answers via xAI grounding
+- [Web Search overview](/tools/web) - all providers and auto-detection
+- [Moonshot AI](/providers/moonshot) - Moonshot model + Kimi Coding provider docs
+- [Gemini Search](/tools/gemini-search) - AI-synthesized answers via Google grounding
+- [Grok Search](/tools/grok-search) - AI-synthesized answers via xAI grounding

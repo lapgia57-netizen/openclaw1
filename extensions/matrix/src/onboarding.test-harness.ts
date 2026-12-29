@@ -1,12 +1,7 @@
-import type { OutputRuntimeEnv } from "openclaw/plugin-sdk/runtime";
-import type { ChannelSetupWizardAdapter } from "openclaw/plugin-sdk/setup";
-import { afterEach, vi } from "vitest";
-import type { RuntimeEnv, WizardPrompter } from "../runtime-api.js";
-import type { CoreConfig } from "./types.js";
-
-type MatrixInteractiveOptions = Parameters<
-  NonNullable<ChannelSetupWizardAdapter["configureInteractive"]>
->[0]["options"];
+import { createNonExitingRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { afterEach } from "vitest";
+import type { WizardPrompter } from "../runtime-api.js";
+import type { CoreConfig, MatrixConfig } from "./types.js";
 
 const MATRIX_ENV_KEYS = [
   "MATRIX_HOMESERVER",
@@ -23,19 +18,12 @@ const previousMatrixEnv = Object.fromEntries(
   MATRIX_ENV_KEYS.map((key) => [key, process.env[key]]),
 ) as Record<(typeof MATRIX_ENV_KEYS)[number], string | undefined>;
 
-function createNonExitingTypedRuntimeEnv<TRuntime>(): TRuntime {
-  return {
-    log: vi.fn(),
-    error: vi.fn(),
-    writeStdout: vi.fn(),
-    writeJson: vi.fn(),
-    exit: vi.fn(),
-  } as OutputRuntimeEnv as TRuntime;
-}
+export const matrixConfig = (matrix: MatrixConfig): CoreConfig => ({ channels: { matrix } });
 
 export function installMatrixOnboardingEnvRestoreHooks() {
   afterEach(() => {
-    for (const [key, value] of Object.entries(previousMatrixEnv)) {
+    for (const key of MATRIX_ENV_KEYS) {
+      const value = previousMatrixEnv[key];
       if (value === undefined) {
         delete process.env[key];
       } else {
@@ -45,56 +33,18 @@ export function installMatrixOnboardingEnvRestoreHooks() {
   });
 }
 
-type PromptHandler<T> = (message: string) => T;
-
-export function createMatrixWizardPrompter(params: {
-  notes?: string[];
-  select?: Record<string, string>;
-  text?: Record<string, string>;
-  confirm?: Record<string, boolean>;
-  onNote?: PromptHandler<void | Promise<void>>;
-  onSelect?: PromptHandler<string | Promise<string>>;
-  onText?: PromptHandler<string | Promise<string>>;
-  onConfirm?: PromptHandler<boolean | Promise<boolean>>;
-}): WizardPrompter {
-  const resolvePromptValue = async <T>(
-    kind: string,
-    message: string,
-    values: Record<string, T> | undefined,
-    fallback: PromptHandler<T | Promise<T>> | undefined,
-  ): Promise<T> => {
-    if (values && message in values) {
-      return values[message];
-    }
-    if (fallback) {
-      return await fallback(message);
-    }
-    throw new Error(`unexpected ${kind} prompt: ${message}`);
-  };
-
-  return {
-    note: vi.fn(async (message: unknown) => {
-      const text = String(message);
-      params.notes?.push(text);
-      await params.onNote?.(text);
-    }),
-    select: vi.fn(async ({ message }: { message: string }) => {
-      return await resolvePromptValue("select", message, params.select, params.onSelect);
-    }),
-    text: vi.fn(async ({ message }: { message: string }) => {
-      return await resolvePromptValue("text", message, params.text, params.onText);
-    }),
-    confirm: vi.fn(async ({ message }: { message: string }) => {
-      return await resolvePromptValue("confirm", message, params.confirm, params.onConfirm);
-    }),
-  } as unknown as WizardPrompter;
+export function installMatrixScopedEnvShortcut() {
+  process.env.MATRIX_HOMESERVER = "https://matrix.env.example.org";
+  process.env.MATRIX_USER_ID = "@env:example.org";
+  process.env.MATRIX_PASSWORD = "env-password"; // pragma: allowlist secret
+  process.env.MATRIX_ACCESS_TOKEN = "";
+  process.env.MATRIX_OPS_HOMESERVER = "https://matrix.ops.env.example.org";
+  process.env.MATRIX_OPS_ACCESS_TOKEN = "ops-env-token";
 }
 
 export async function runMatrixInteractiveConfigure(params: {
   cfg: CoreConfig;
   prompter: WizardPrompter;
-  options?: MatrixInteractiveOptions;
-  accountOverrides?: Record<string, string>;
   shouldPromptAccountIds?: boolean;
   forceAllowFrom?: boolean;
   configured?: boolean;
@@ -102,10 +52,10 @@ export async function runMatrixInteractiveConfigure(params: {
   const { matrixOnboardingAdapter } = await import("./onboarding.js");
   return await matrixOnboardingAdapter.configureInteractive!({
     cfg: params.cfg,
-    runtime: createNonExitingTypedRuntimeEnv<RuntimeEnv>(),
+    runtime: createNonExitingRuntimeEnv(),
     prompter: params.prompter,
-    options: params.options,
-    accountOverrides: params.accountOverrides ?? {},
+    options: undefined,
+    accountOverrides: {},
     shouldPromptAccountIds: params.shouldPromptAccountIds ?? false,
     forceAllowFrom: params.forceAllowFrom ?? false,
     configured: params.configured ?? false,
@@ -113,46 +63,15 @@ export async function runMatrixInteractiveConfigure(params: {
   });
 }
 
-export async function runMatrixAddAccountAllowlistConfigure(params: {
-  cfg: CoreConfig;
-  allowFromInput: string;
-  roomsAllowlistInput: string;
-  autoJoinPolicy?: "always" | "allowlist" | "off";
-  autoJoinAllowlistInput?: string;
-  deviceName?: string;
-  notes?: string[];
-}) {
-  const prompter = createMatrixWizardPrompter({
-    notes: params.notes,
-    select: {
-      "Matrix already configured. What do you want to do?": "add-account",
-      "Matrix auth method": "token",
-      "Matrix rooms access": "allowlist",
-      "Matrix invite auto-join": params.autoJoinPolicy ?? "allowlist",
-    },
-    text: {
-      "Matrix account name": "ops",
-      "Matrix homeserver URL": "https://matrix.ops.example.org",
-      "Matrix access token": "ops-token",
-      "Matrix device name (optional)": params.deviceName ?? "",
-      "Matrix allowFrom (full @user:server; display name only if unique)": params.allowFromInput,
-      "Matrix rooms allowlist (comma-separated)": params.roomsAllowlistInput,
-      "Matrix invite auto-join allowlist (comma-separated)":
-        params.autoJoinAllowlistInput ?? "#ops-invites:example.org",
-    },
-    confirm: {
-      "Enable end-to-end encryption (E2EE)?": false,
-      "Configure Matrix rooms access?": true,
-      "Configure Matrix invite auto-join?": true,
-    },
-    onConfirm: async () => false,
-  });
-
-  return await runMatrixInteractiveConfigure({
-    cfg: params.cfg,
-    prompter,
-    shouldPromptAccountIds: true,
-    forceAllowFrom: true,
-    configured: true,
+export function createConfiguredMatrixTopLevelConfig(params?: {
+  accessToken?: string | { source: "env"; provider: "default"; id: string };
+  autoJoin?: "allowlist" | "off";
+  autoJoinAllowlist?: string[];
+}): CoreConfig {
+  return matrixConfig({
+    homeserver: "https://matrix.example.org",
+    accessToken: params?.accessToken ?? "matrix-token",
+    ...(params?.autoJoin ? { autoJoin: params.autoJoin } : {}),
+    ...(params?.autoJoinAllowlist ? { autoJoinAllowlist: params.autoJoinAllowlist } : {}),
   });
 }

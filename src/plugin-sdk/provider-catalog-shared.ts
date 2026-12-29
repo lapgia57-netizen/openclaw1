@@ -1,20 +1,35 @@
-// Shared provider catalog helpers for provider plugins.
-//
-// Keep provider-owned exports out of this subpath so plugin loaders can import it
-// without recursing through provider-specific facades.
-
-import { findNormalizedProviderKey } from "../agents/provider-id.js";
+import { findNormalizedProviderKey } from "@openclaw/model-catalog-core/provider-id";
+import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
+import { resolveProviderRequestCapabilities } from "../agents/provider-attribution.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveProviderRequestCapabilities } from "./provider-http.js";
 import type { ModelProviderConfig } from "./provider-model-shared.js";
 
-export type { ProviderCatalogContext, ProviderCatalogResult } from "../plugins/types.js";
+export { normalizeOpenRouterModelReasoning } from "@openclaw/model-catalog-core/model-catalog-normalize";
+
+export type {
+  ProviderCatalogContext,
+  ProviderConfiguredModelRef,
+  ProviderCatalogOutcome,
+  ProviderCatalogResult,
+} from "../plugins/types.js";
+
+export { resolveMergedModelProviderConfig } from "../config/model-provider-config.js";
 
 export {
-  buildPairedProviderApiKeyCatalog,
+  clearLiveCatalogCacheForTests,
+  getCachedLiveCatalogValue,
+} from "../plugins/provider-live-catalog-cache.js";
+
+export {
+  applyProviderManifestModelDefaults,
+  buildManifestModelProviderConfig,
+  buildManifestProviderCatalogFamily,
   buildSingleProviderApiKeyCatalog,
   findCatalogTemplate,
+  readManifestProviderDefaultModelRef,
+  resolveFirstProviderCatalogAuth,
+  type ManifestProviderCatalogEntry,
 } from "../plugins/provider-catalog.js";
 
 export type ConfiguredProviderCatalogEntry = {
@@ -23,39 +38,22 @@ export type ConfiguredProviderCatalogEntry = {
   provider: string;
   contextWindow?: number;
   reasoning?: boolean;
-  input?: Array<"text" | "image" | "document">;
+  input?: Array<"text" | "image" | "audio" | "video" | "document">;
 };
-
-function normalizeConfiguredCatalogModelInput(
-  input: unknown,
-): ConfiguredProviderCatalogEntry["input"] | undefined {
-  if (!Array.isArray(input)) {
-    return undefined;
-  }
-  const normalized = input.filter(
-    (item): item is "text" | "image" | "document" =>
-      item === "text" || item === "image" || item === "document",
-  );
-  return normalized.length > 0 ? normalized : undefined;
-}
 
 function resolveConfiguredProviderModels(
   config: OpenClawConfig | undefined,
   providerId: string,
 ): ModelDefinitionConfig[] {
   const providers = config?.models?.providers;
-  if (!providers || typeof providers !== "object") {
+  if (!providers) {
     return [];
   }
   const providerKey = findNormalizedProviderKey(providers, providerId);
   if (!providerKey) {
     return [];
   }
-  const providerConfig = providers[providerKey];
-  if (!providerConfig || typeof providerConfig !== "object") {
-    return [];
-  }
-  return Array.isArray(providerConfig.models) ? providerConfig.models : [];
+  return providers[providerKey]?.models ?? [];
 }
 
 export function readConfiguredProviderCatalogEntries(params: {
@@ -67,34 +65,26 @@ export function readConfiguredProviderCatalogEntries(params: {
   const models = resolveConfiguredProviderModels(params.config, params.providerId);
   const entries: ConfiguredProviderCatalogEntry[] = [];
   for (const model of models) {
-    if (!model || typeof model !== "object") {
-      continue;
-    }
-    const id = typeof model.id === "string" ? model.id.trim() : "";
+    const id = model.id.trim();
     if (!id) {
       continue;
     }
-    const name = (typeof model.name === "string" ? model.name : id).trim() || id;
-    const contextWindow =
-      typeof model.contextWindow === "number" && model.contextWindow > 0
-        ? model.contextWindow
-        : undefined;
-    const reasoning = typeof model.reasoning === "boolean" ? model.reasoning : undefined;
-    const input = normalizeConfiguredCatalogModelInput(model.input);
+    const normalizedId = normalizeConfiguredProviderCatalogModelId(provider, id);
+    const name = model.name.trim() || normalizedId;
     entries.push({
       provider,
-      id,
+      id: normalizedId,
       name,
-      ...(contextWindow ? { contextWindow } : {}),
-      ...(reasoning !== undefined ? { reasoning } : {}),
-      ...(input ? { input } : {}),
+      ...((model.contextWindow ?? 0) > 0 ? { contextWindow: model.contextWindow } : {}),
+      ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
+      ...(model.input?.length ? { input: model.input } : {}),
     });
   }
   return entries;
 }
 
 function withStreamingUsageCompat(provider: ModelProviderConfig): ModelProviderConfig {
-  if (!Array.isArray(provider.models) || provider.models.length === 0) {
+  if (!provider.models?.length) {
     return provider;
   }
 

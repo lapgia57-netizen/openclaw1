@@ -1,4 +1,1 @@
-export {
-  getRealtimeVoiceProvider,
-  listRealtimeVoiceProviders,
-} from "openclaw/plugin-sdk/realtime-voice";
+export { resolveConfiguredRealtimeVoiceProviderAsync } from "openclaw/plugin-sdk/realtime-voice";

@@ -1,22 +1,29 @@
-export type SessionArchiveReason = "bak" | "reset" | "deleted";
+import { timestampMsToIsoFileStamp } from "@openclaw/normalization-core/number-coercion";
+import { escapeRegExp } from "../../shared/regexp.js";
+import {
+  hasArchiveSuffix,
+  isTrajectoryRuntimeArtifactName,
+  parseUsageCountedSessionIdFromFileName,
+  readSessionArchiveTimestamp,
+  type SessionArchiveReason,
+} from "./transcript-file-names.js";
+export {
+  isCompactionCheckpointTranscriptFileName,
+  isPrimarySessionTranscriptFileName,
+  parseUsageCountedSessionIdFromFileName,
+  type SessionArchiveReason,
+} from "./transcript-file-names.js";
 
-const ARCHIVE_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}(?:\.\d{3})?Z$/;
 const LEGACY_STORE_BACKUP_RE = /^sessions\.json\.bak\.\d+$/;
-
-function hasArchiveSuffix(fileName: string, reason: SessionArchiveReason): boolean {
-  const marker = `.${reason}.`;
-  const index = fileName.lastIndexOf(marker);
-  if (index < 0) {
-    return false;
-  }
-  const raw = fileName.slice(index + marker.length);
-  return ARCHIVE_TIMESTAMP_RE.test(raw);
-}
+const PRE_DOCTOR_REPAIR_RE =
+  /\.jsonl\.pre-doctor-(?:branch|openai-codex)-repair-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.bak$/u;
+const MIGRATION_ARCHIVE_RE = /\.migrated(?:\.\d+)?$/u;
 
 export function isSessionArchiveArtifactName(fileName: string): boolean {
-  if (LEGACY_STORE_BACKUP_RE.test(fileName)) {
-    return true;
-  }
+  return LEGACY_STORE_BACKUP_RE.test(fileName) || isRetainedSessionTranscriptArchiveName(fileName);
+}
+
+export function isRetainedSessionTranscriptArchiveName(fileName: string): boolean {
   return (
     hasArchiveSuffix(fileName, "deleted") ||
     hasArchiveSuffix(fileName, "reset") ||
@@ -24,65 +31,79 @@ export function isSessionArchiveArtifactName(fileName: string): boolean {
   );
 }
 
-export function isPrimarySessionTranscriptFileName(fileName: string): boolean {
-  if (fileName === "sessions.json") {
+export function isMigrationArchiveArtifactName(fileName: string): boolean {
+  return MIGRATION_ARCHIVE_RE.test(fileName) || PRE_DOCTOR_REPAIR_RE.test(fileName);
+}
+
+const SESSION_STORE_TEMP_RE_CACHE = new Map<string, RegExp>();
+
+export const SESSION_STORE_TEMP_STALE_MS = 5 * 60 * 1000;
+
+function sessionStoreTempPattern(storeBasename: string): RegExp {
+  let pattern = SESSION_STORE_TEMP_RE_CACHE.get(storeBasename);
+  if (!pattern) {
+    pattern = new RegExp(
+      `^${escapeRegExp(storeBasename)}\\.(?:\\d+\\.)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.tmp$`,
+      "i",
+    );
+    SESSION_STORE_TEMP_RE_CACHE.set(storeBasename, pattern);
+  }
+  return pattern;
+}
+
+export function isSessionStoreTempArtifactName(fileName: string, storeBasename: string): boolean {
+  if (!storeBasename) {
     return false;
   }
-  if (!fileName.endsWith(".jsonl")) {
-    return false;
+  return sessionStoreTempPattern(storeBasename).test(fileName);
+}
+
+export function resolveTrajectoryPath(transcriptPath: string): string | undefined {
+  return transcriptPath.endsWith(".jsonl")
+    ? `${transcriptPath.slice(0, -".jsonl".length)}.trajectory.jsonl`
+    : undefined;
+}
+
+export function resolveTrajectoryPointerPath(transcriptPath: string): string | undefined {
+  return transcriptPath.endsWith(".jsonl")
+    ? `${transcriptPath.slice(0, -".jsonl".length)}.trajectory-path.json`
+    : undefined;
+}
+
+export function isTrajectorySessionArtifactName(fileName: string): boolean {
+  return isTrajectoryRuntimeArtifactName(fileName) || fileName.endsWith(".trajectory-path.json");
+}
+
+export function resolveUsageCountedPrimaryFileName(
+  fileName: string,
+  registeredSessionId?: string,
+): string | undefined {
+  const sessionId = parseUsageCountedSessionIdFromFileName(fileName);
+  // A registered ID can normalize to a different session's basename.
+  if (!sessionId || (registeredSessionId !== undefined && registeredSessionId !== sessionId)) {
+    return undefined;
   }
-  return !isSessionArchiveArtifactName(fileName);
+  return `${sessionId}.jsonl`;
 }
 
 export function isUsageCountedSessionTranscriptFileName(fileName: string): boolean {
-  if (isPrimarySessionTranscriptFileName(fileName)) {
-    return true;
-  }
-  return hasArchiveSuffix(fileName, "reset") || hasArchiveSuffix(fileName, "deleted");
-}
-
-export function parseUsageCountedSessionIdFromFileName(fileName: string): string | null {
-  if (isPrimarySessionTranscriptFileName(fileName)) {
-    return fileName.slice(0, -".jsonl".length);
-  }
-  for (const reason of ["reset", "deleted"] as const) {
-    const marker = `.jsonl.${reason}.`;
-    const index = fileName.lastIndexOf(marker);
-    if (index > 0 && hasArchiveSuffix(fileName, reason)) {
-      return fileName.slice(0, index);
-    }
-  }
-  return null;
+  return parseUsageCountedSessionIdFromFileName(fileName) !== null;
 }
 
 export function formatSessionArchiveTimestamp(nowMs = Date.now()): string {
-  return new Date(nowMs).toISOString().replaceAll(":", "-");
-}
-
-function restoreSessionArchiveTimestamp(raw: string): string {
-  const [datePart, timePart] = raw.split("T");
-  if (!datePart || !timePart) {
-    return raw;
-  }
-  return `${datePart}T${timePart.replace(/-/g, ":")}`;
+  return timestampMsToIsoFileStamp(nowMs);
 }
 
 export function parseSessionArchiveTimestamp(
   fileName: string,
   reason: SessionArchiveReason,
 ): number | null {
-  const marker = `.${reason}.`;
-  const index = fileName.lastIndexOf(marker);
-  if (index < 0) {
+  const timestampRaw = readSessionArchiveTimestamp(fileName, reason);
+  if (!timestampRaw) {
     return null;
   }
-  const raw = fileName.slice(index + marker.length);
-  if (!raw) {
-    return null;
-  }
-  if (!ARCHIVE_TIMESTAMP_RE.test(raw)) {
-    return null;
-  }
-  const timestamp = Date.parse(restoreSessionArchiveTimestamp(raw));
+  const timestamp = Date.parse(
+    timestampRaw.slice(0, 11) + timestampRaw.slice(11).replace(/-/g, ":"),
+  );
   return Number.isNaN(timestamp) ? null : timestamp;
 }

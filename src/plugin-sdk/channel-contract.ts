@@ -1,4 +1,3 @@
-// Pure channel contract types used by plugin implementations and tests.
 export type {
   BaseProbeResult,
   BaseTokenResolution,
@@ -7,25 +6,32 @@ export type {
   ChannelApprovalAdapter,
   ChannelApprovalCapability,
   ChannelCommandConversationContext,
+  ChannelCapabilities,
+  ChannelDisplayMention,
+  ChannelMentionAdapter,
   ChannelDirectoryEntry,
   ChannelResolveKind,
   ChannelResolveResult,
   ChannelGroupContext,
+  ChannelLogSink,
   ChannelMessageActionAdapter,
   ChannelMessageActionContext,
   ChannelMessageActionDiscoveryContext,
   ChannelMessageActionName,
   ChannelMessageToolDiscovery,
   ChannelMessageToolSchemaContribution,
+  ChannelMeta,
   ChannelStructuredComponents,
   ChannelStatusIssue,
   ChannelThreadingContext,
   ChannelThreadingToolContext,
   ChannelToolSend,
 } from "../channels/plugins/types.public.js";
-export type { ChannelLegacyStateMigrationPlan } from "../channels/plugins/types.core.js";
+export type { ChannelLegacyStateMigrationPlan } from "../channels/plugins/legacy-state-migration.types.js";
 
 export type {
+  ChannelBotSettingChange,
+  ChannelBotSettingsAdapter,
   ChannelDirectoryAdapter,
   ChannelDoctorAdapter,
   ChannelDoctorConfigMutation,
@@ -33,6 +39,11 @@ export type {
   ChannelDoctorLegacyConfigRule,
   ChannelDoctorSequenceResult,
   ChannelGatewayContext,
+  ChannelGatewayContextV2,
+  ChannelGatewayAdapterV2,
   ChannelOutboundAdapter,
+  ChannelOutboundContext,
+  ChannelOutboundPayloadHint,
+  ChannelStatusAdapter,
 } from "../channels/plugins/types.adapters.js";
 export type { ChannelRuntimeSurface } from "../channels/plugins/channel-runtime-surface.types.js";

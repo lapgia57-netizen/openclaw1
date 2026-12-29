@@ -21,27 +21,16 @@ function resolveOpenClawVersion(): string {
   }
 }
 
-/**
- * Build a combined User-Agent string that preserves the Teams SDK identity
- * and appends the OpenClaw version.
- *
- * Format: "teams.ts[apps]/<sdk-version> OpenClaw/<openclaw-version>"
- * Example: "teams.ts[apps]/2.0.5 OpenClaw/2026.3.22"
- *
- * This lets the Teams backend track SDK usage while also identifying the
- * host application.
- */
-/** Reset the cached User-Agent (for testing). */
-export function resetUserAgentCache(): void {
-  cachedUserAgent = undefined;
-}
-
 export function buildUserAgent(): string {
   if (cachedUserAgent) {
     return cachedUserAgent;
   }
   cachedUserAgent = `teams.ts[apps]/${resolveTeamsSdkVersion()} OpenClaw/${resolveOpenClawVersion()}`;
   return cachedUserAgent;
+}
+
+export function buildOpenClawUserAgentFragment(): string {
+  return `OpenClaw/${resolveOpenClawVersion()}`;
 }
 
 export function ensureUserAgentHeader(headers?: HeadersInit): Headers {

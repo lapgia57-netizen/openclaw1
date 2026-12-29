@@ -1,141 +1,300 @@
-import { listProfilesForProvider } from "../agents/auth-profiles.js";
-import { ensureAuthProfileStore } from "../agents/auth-profiles.js";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { clampTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  buildCapabilityProviderDefaultRefs,
+  resolveCapabilityModelRefForProviders,
+  type CapabilityModelRef as ParsedProviderModelRef,
+  type CapabilityModelProviderCandidate,
+} from "../../packages/media-generation-core/src/capability-model-ref.js";
+import { parseGenerationModelRef } from "../../packages/media-generation-core/src/model-ref.js";
+import {
+  assertOperatorModelAllowed,
+  type AdmittedRunOperatorAuthority,
+} from "../agents/admitted-run-context.js";
+import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
-import { resolveEnvApiKey } from "../agents/model-auth-env.js";
+import { describeFailoverError, FailoverError, isFailoverError } from "../agents/failover-error.js";
+import {
+  describeProviderAuthFailureProvenance,
+  withObservedProviderAuthResolution,
+  type ObservedProviderAuthResolution,
+} from "../agents/model-auth-failure-provenance.js";
 import type { FallbackAttempt } from "../agents/model-fallback.types.js";
+import { resolveConfiguredModelRef } from "../agents/model-selection-shared.js";
+import { ProviderHttpError } from "../agents/provider-http-errors.js";
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "../config/model-input.js";
 import type { AgentModelConfig } from "../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { getProviderEnvVars } from "../secrets/provider-env-vars.js";
-import { normalizeOptionalString } from "../shared/string-coerce.js";
-import type {
-  MediaGenerationNormalizationMetadataInput,
-  MediaNormalizationEntry,
-  MediaNormalizationValue,
-} from "./normalization.types.js";
+import { formatErrorMessage, toErrorObject } from "../infra/errors.js";
+import {
+  isProviderApiKeyConfigured,
+  isProviderApiKeyConfiguredAsync,
+} from "../plugins/provider-auth-availability.js";
+import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
+import { getProviderEnvVarsCore } from "../secrets/provider-env-vars.js";
 
-export type ParsedProviderModelRef = {
+function isProviderHttpAuthError(error: unknown): boolean {
+  if (isFailoverError(error)) {
+    const described = describeFailoverError(error);
+    if (
+      described?.reason === "auth" ||
+      described?.reason === "auth_permanent" ||
+      described?.status === 401 ||
+      described?.status === 403
+    ) {
+      return true;
+    }
+  }
+  if (error instanceof ProviderHttpError) {
+    return error.status === 401 || error.status === 403;
+  }
+  if (typeof error === "object" && error !== null) {
+    const status =
+      "status" in error && typeof error.status === "number"
+        ? error.status
+        : "statusCode" in error && typeof error.statusCode === "number"
+          ? error.statusCode
+          : undefined;
+    if (status === 401 || status === 403) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function enrichAuthFailureError(params: {
+  error: unknown;
   provider: string;
-  model: string;
-};
-export type {
-  MediaGenerationNormalizationMetadataInput,
-  MediaNormalizationEntry,
-  MediaNormalizationValue,
-} from "./normalization.types.js";
+  cfg: OpenClawConfig;
+  agentDir?: string;
+  authStore?: AuthProfileStore;
+  observedAuth?: ObservedProviderAuthResolution;
+}): Promise<unknown> {
+  if (!isProviderHttpAuthError(params.error)) {
+    return params.error;
+  }
+  const provenance = await describeProviderAuthFailureProvenance({
+    provider: params.provider,
+    cfg: params.cfg,
+    agentDir: params.agentDir,
+    authStore: params.authStore,
+    observedAuth: params.observedAuth,
+  }).catch(() => undefined);
+  if (!provenance) {
+    return params.error;
+  }
+  const baseMessage = formatErrorMessage(params.error);
+  if (baseMessage.includes(provenance)) {
+    return params.error;
+  }
+  const enrichedMessage = `${baseMessage} (${provenance})`;
+  if (isFailoverError(params.error)) {
+    return new FailoverError(enrichedMessage, {
+      reason: params.error.reason,
+      provider: params.error.provider,
+      model: params.error.model,
+      profileId: params.error.profileId,
+      status: params.error.status,
+      code: params.error.code,
+      cause: params.error,
+    });
+  }
+  if (params.error instanceof ProviderHttpError) {
+    return new ProviderHttpError(enrichedMessage, {
+      status: params.error.status,
+      code: params.error.code,
+      type: params.error.errorType,
+      body: params.error.errorBody,
+      requestId: params.error.requestId,
+      retryAfterMs: params.error.retryAfterMs,
+    });
+  }
+  return new Error(enrichedMessage, {
+    cause: params.error instanceof Error ? params.error : undefined,
+  });
+}
 
-export function hasMediaNormalizationEntry<TValue extends MediaNormalizationValue>(
-  entry: MediaNormalizationEntry<TValue> | undefined,
-): entry is MediaNormalizationEntry<TValue> {
-  return Boolean(
-    entry &&
-    (entry.requested !== undefined ||
-      entry.applied !== undefined ||
-      entry.derivedFrom !== undefined ||
-      (entry.supportedValues?.length ?? 0) > 0),
+function buildCapabilityCandidateFailure(
+  candidate: ParsedProviderModelRef,
+  error: unknown,
+): FallbackAttempt {
+  const described = isFailoverError(error) ? describeFailoverError(error) : undefined;
+  return {
+    provider: candidate.provider,
+    model: candidate.model,
+    error: described?.message ?? formatErrorMessage(error),
+    reason: described?.reason,
+    status: described?.status,
+    code: described?.code,
+  };
+}
+
+type PreparedMediaGenerationCandidate<TResult> =
+  | string
+  | ((attempts: FallbackAttempt[]) => Promise<TResult>);
+
+export async function runMediaGenerationCandidates<TProvider extends object, TResult>(params: {
+  request: {
+    cfg: OpenClawConfig;
+    agentDir?: string;
+    authStore?: AuthProfileStore;
+    modelOverride?: string;
+    autoProviderFallback?: boolean;
+  };
+  capability: "image" | "music" | "video";
+  listProviders: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
+  getProviderEnvVars?: typeof getProviderEnvVarsCore;
+  getProvider: (providerId: string) => TProvider | undefined;
+  prepareCandidate: (
+    candidate: ParsedProviderModelRef,
+    provider: TProvider,
+  ) =>
+    | PreparedMediaGenerationCandidate<TResult>
+    | Promise<PreparedMediaGenerationCandidate<TResult>>;
+  onFailure?: (attempt: FallbackAttempt) => void;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+}): Promise<TResult> {
+  let candidates = await resolveCapabilityModelCandidatesAsync({
+    ...params.request,
+    modelConfig: params.request.cfg.agents?.defaults?.mediaModels?.[params.capability],
+    parseModelRef: parseGenerationModelRef,
+    capability: params.capability,
+    listProviders: params.listProviders,
+  });
+  if (candidates.length === 0) {
+    throw new Error(
+      buildNoCapabilityModelConfiguredMessage({
+        capabilityLabel: `${params.capability}-generation`,
+        modelConfigKey: `mediaModels.${params.capability}`,
+        providers: params.listProviders(params.request.cfg),
+        fallbackSampleRef:
+          params.capability === "music" ? "google/lyria-3-clip-preview" : undefined,
+        getProviderEnvVars: params.getProviderEnvVars,
+      }),
+    );
+  }
+  const policy = params.operatorAuthority?.modelPolicy;
+  if (policy) {
+    const configuredDefault = !normalizeOptionalString(params.request.modelOverride);
+    candidates = candidates.filter((candidate) =>
+      policy.allows({ ...candidate, configuredDefault }),
+    );
+    assertOperatorModelAllowed(
+      params.operatorAuthority,
+      candidates[0] && { ...candidates[0], configuredDefault },
+    );
+  }
+  const attempts: FallbackAttempt[] = [];
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    const provider = params.getProvider(candidate.provider);
+    const preparation = provider
+      ? params.prepareCandidate(candidate, provider)
+      : `No ${params.capability}-generation provider registered for ${candidate.provider}`;
+    const prepared = preparation instanceof Promise ? await preparation : preparation;
+    if (typeof prepared === "string") {
+      const attempt =
+        provider && params.capability !== "video"
+          ? buildCapabilityCandidateFailure(candidate, prepared)
+          : { provider: candidate.provider, model: candidate.model, error: prepared };
+      attempts.push(attempt);
+      lastError = new Error(prepared);
+      if (!provider && params.capability === "image") {
+        params.onFailure?.(attempt);
+      }
+      continue;
+    }
+    try {
+      return await withObservedProviderAuthResolution(
+        () => prepared(attempts),
+        async (error, observedAuth) =>
+          await enrichAuthFailureError({
+            error,
+            provider: candidate.provider,
+            cfg: params.request.cfg,
+            agentDir: params.request.agentDir,
+            authStore: params.request.authStore,
+            observedAuth,
+          }),
+      );
+    } catch (error) {
+      lastError = error;
+      const attempt = buildCapabilityCandidateFailure(candidate, error);
+      attempts.push(attempt);
+      params.onFailure?.(attempt);
+    }
+  }
+  return throwCapabilityGenerationFailure({
+    capabilityLabel: `${params.capability} generation`,
+    attempts,
+    lastError,
+  });
+}
+
+export function resolveReferenceImageCapabilityError(params: {
+  candidateRef: string;
+  inputImageCount: number;
+  edit?: { enabled: boolean; maxInputImages?: number };
+}): string | undefined {
+  if (params.inputImageCount === 0) {
+    return undefined;
+  }
+  if (!params.edit?.enabled) {
+    return `${params.candidateRef} does not support reference-image edit inputs`;
+  }
+  const maxInputImages = params.edit.maxInputImages ?? 10;
+  return params.inputImageCount > maxInputImages
+    ? `${params.candidateRef} supports at most ${maxInputImages} reference image${maxInputImages === 1 ? "" : "s"}, ${params.inputImageCount} requested`
+    : undefined;
+}
+
+function resolveMediaProviderDefaultTimeoutMs(timeoutMs: number | undefined): number | undefined {
+  return typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? clampTimerTimeoutMs(timeoutMs)
+    : undefined;
+}
+
+export function resolveMediaProviderRequestTimeoutMs(params: {
+  timeoutMs?: number;
+  providerDefaultTimeoutMs?: number;
+}): number | undefined {
+  return (
+    resolveMediaProviderDefaultTimeoutMs(params.timeoutMs) ??
+    resolveMediaProviderDefaultTimeoutMs(params.providerDefaultTimeoutMs)
   );
 }
 
-const IMAGE_RESOLUTION_ORDER = ["1K", "2K", "4K"] as const;
-
-type CapabilityProviderCandidate = {
-  id: string;
-  defaultModel?: string | null;
+type CapabilityProviderCandidate = CapabilityModelProviderCandidate & {
+  /** @deprecated Implement isConfiguredAsync so credential reads use the worker. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   isConfigured?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => boolean;
+  isConfiguredAsync?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => Promise<boolean>;
 };
 
-type ParsedAspectRatio = {
-  width: number;
-  height: number;
-  value: number;
-};
-
-type ParsedSize = {
-  width: number;
-  height: number;
-  aspectRatio: number;
-  area: number;
-};
-
-function resolveCurrentDefaultProviderId(cfg?: OpenClawConfig): string {
-  const configured = resolveAgentModelPrimaryValue(cfg?.agents?.defaults?.model);
-  const trimmed = normalizeOptionalString(configured);
-  if (!trimmed) {
-    return DEFAULT_PROVIDER;
-  }
-  const slash = trimmed.indexOf("/");
-  if (slash <= 0) {
-    return DEFAULT_PROVIDER;
-  }
-  const provider = normalizeOptionalString(trimmed.slice(0, slash));
-  return provider || DEFAULT_PROVIDER;
-}
-
-function isCapabilityProviderConfigured(params: {
-  provider: CapabilityProviderCandidate;
-  cfg?: OpenClawConfig;
-  agentDir?: string;
-}): boolean {
-  if (params.provider.isConfigured) {
-    return params.provider.isConfigured({
-      cfg: params.cfg,
-      agentDir: params.agentDir,
-    });
-  }
-  if (resolveEnvApiKey(params.provider.id)?.apiKey) {
-    return true;
-  }
-  const agentDir = normalizeOptionalString(params.agentDir);
-  if (!agentDir) {
-    return false;
-  }
-  const store = ensureAuthProfileStore(agentDir, {
-    allowKeychainPrompt: false,
-  });
-  return listProfilesForProvider(store, params.provider.id).length > 0;
-}
-
-function resolveAutoCapabilityFallbackRefs(params: {
+type CapabilityFallbackParams = {
   cfg: OpenClawConfig;
   agentDir?: string;
   listProviders: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
-}): string[] {
-  const providerDefaults = new Map<string, string>();
-  for (const provider of params.listProviders(params.cfg)) {
-    const providerId = normalizeOptionalString(provider.id);
-    const modelId = normalizeOptionalString(provider.defaultModel);
-    if (
-      !providerId ||
-      !modelId ||
-      providerDefaults.has(providerId) ||
-      !isCapabilityProviderConfigured({
-        provider,
-        cfg: params.cfg,
-        agentDir: params.agentDir,
-      })
-    ) {
-      continue;
-    }
-    providerDefaults.set(providerId, `${providerId}/${modelId}`);
-  }
+};
 
-  const defaultProvider = resolveCurrentDefaultProviderId(params.cfg);
-  const orderedProviders = [
-    defaultProvider,
-    ...[...providerDefaults.keys()]
-      .filter((providerId) => providerId !== defaultProvider)
-      .toSorted(),
-  ];
-  return orderedProviders.flatMap((providerId) => {
-    const ref = providerDefaults.get(providerId);
-    return ref ? [ref] : [];
+function buildAutoCapabilityFallbackRefs(
+  params: CapabilityFallbackParams,
+  configuredProviders: CapabilityProviderCandidate[],
+): string[] {
+  return buildCapabilityProviderDefaultRefs({
+    providers: configuredProviders,
+    preferredProvider: resolveConfiguredModelRef({
+      cfg: params.cfg,
+      defaultProvider: DEFAULT_PROVIDER,
+    })?.provider,
+    normalizeProviderId,
   });
 }
 
-export function resolveCapabilityModelCandidates(params: {
+type CapabilityModelCandidatesParams = {
   cfg: OpenClawConfig;
   modelConfig: AgentModelConfig | undefined;
   modelOverride?: string;
@@ -143,312 +302,164 @@ export function resolveCapabilityModelCandidates(params: {
   agentDir?: string;
   listProviders?: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
   autoProviderFallback?: boolean;
-}): ParsedProviderModelRef[] {
+  capability?: "image" | "music" | "video";
+};
+
+function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParams): {
+  candidates: ParsedProviderModelRef[];
+  fallbackParams?: CapabilityFallbackParams;
+  add: (raw: string, useProviderMetadata: boolean) => void;
+} {
   const candidates: ParsedProviderModelRef[] = [];
   const seen = new Set<string>();
-  const add = (raw: string | undefined) => {
-    const parsed = params.parseModelRef(raw);
-    if (!parsed) {
+  let providers: CapabilityProviderCandidate[] | undefined;
+  const getProviders = (): CapabilityProviderCandidate[] => {
+    providers ??= params.listProviders?.(params.cfg) ?? [];
+    return providers;
+  };
+  const resolveCandidate = (raw: string | undefined, useProviderMetadata: boolean) => {
+    const trimmed = normalizeOptionalString(raw);
+    if (!trimmed) {
+      return null;
+    }
+    if (!useProviderMetadata) {
+      return params.parseModelRef(raw);
+    }
+    return resolveCapabilityModelRefForProviders({
+      raw: trimmed,
+      requireUniqueProvider: params.capability === "video",
+      providers: getProviders(),
+      parseModelRef: params.parseModelRef,
+    });
+  };
+  const add = (raw: string | undefined, useProviderMetadata: boolean) => {
+    const candidate = resolveCandidate(raw, useProviderMetadata);
+    if (!candidate) {
+      const name = normalizeOptionalString(raw);
+      if (params.capability === "video" && name) {
+        throw new Error(
+          `Unknown configured model: ${name}. Use a provider/model reference or a model listed by a provider.`,
+        );
+      }
       return;
     }
-    const key = `${parsed.provider}/${parsed.model}`;
+    const key = `${candidate.provider}/${candidate.model}`;
     if (seen.has(key)) {
       return;
     }
     seen.add(key);
-    candidates.push(parsed);
+    candidates.push(candidate);
   };
 
-  add(params.modelOverride);
-  add(resolveAgentModelPrimaryValue(params.modelConfig));
-  for (const fallback of resolveAgentModelFallbackValues(params.modelConfig)) {
-    add(fallback);
+  const override = resolveCandidate(params.modelOverride, true);
+  if (override) {
+    return { candidates: [override], add };
   }
-  const autoProviderFallbackEnabled =
-    params.autoProviderFallback ??
-    params.cfg.agents?.defaults?.mediaGenerationAutoProviderFallback !== false;
-  if (autoProviderFallbackEnabled && params.listProviders) {
-    for (const candidate of resolveAutoCapabilityFallbackRefs({
-      cfg: params.cfg,
-      agentDir: params.agentDir,
-      listProviders: params.listProviders,
-    })) {
-      add(candidate);
-    }
+  if (normalizeOptionalString(params.modelOverride)) {
+    throw new Error(
+      `Unknown model override: ${params.modelOverride}. Use a provider/model reference or a model listed by a provider.`,
+    );
   }
-  return candidates;
+
+  const primary = resolveAgentModelPrimaryValue(params.modelConfig);
+  const fallbacks = resolveAgentModelFallbackValues(params.modelConfig);
+  const video = params.capability === "video";
+  const resolveNames = video || params.autoProviderFallback !== false;
+  add(primary, resolveNames);
+  for (const fallback of fallbacks) {
+    add(fallback, resolveNames);
+  }
+  const allowAuto = params.autoProviderFallback ?? (!video || candidates.length === 0);
+  return {
+    candidates,
+    add,
+    fallbackParams:
+      allowAuto && params.listProviders
+        ? { cfg: params.cfg, agentDir: params.agentDir, listProviders: () => getProviders() }
+        : undefined,
+  };
 }
 
-function normalizeSupportedValues<TValue extends string>(values?: readonly TValue[]): TValue[] {
-  return (values ?? []).flatMap((entry) => {
-    const normalized = normalizeOptionalString(entry);
-    return normalized ? [entry] : [];
+/** @deprecated Use resolveCapabilityModelCandidatesAsync for worker-backed credential reads. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+export function resolveCapabilityModelCandidates(
+  params: CapabilityModelCandidatesParams,
+): ParsedProviderModelRef[] {
+  warnPluginSdkDeprecation({
+    family: "provider-selection",
+    method: "resolveCapabilityModelCandidates",
+    replacement: "await resolveCapabilityModelCandidatesAsync()",
   });
+  const prepared = prepareCapabilityModelCandidates(params);
+  const fallbackParams = prepared.fallbackParams;
+  if (fallbackParams) {
+    const configuredProviders: CapabilityProviderCandidate[] = [];
+    for (const provider of fallbackParams.listProviders(params.cfg)) {
+      if (!isAutoCapabilityFallbackCandidate(provider, configuredProviders)) {
+        continue;
+      }
+      const configured = provider.isConfigured
+        ? provider.isConfigured({ cfg: params.cfg, agentDir: params.agentDir })
+        : isProviderApiKeyConfigured({
+            provider: provider.id,
+            cfg: params.cfg,
+            agentDir: params.agentDir,
+          });
+      if (configured) {
+        configuredProviders.push(provider);
+      }
+    }
+    for (const ref of buildAutoCapabilityFallbackRefs(fallbackParams, configuredProviders)) {
+      prepared.add(ref, false);
+    }
+  }
+  return prepared.candidates;
 }
 
-function compareScores(
-  next: { primary: number; secondary: number; tertiary: string },
-  best: { primary: number; secondary: number; tertiary: string } | null,
+function isAutoCapabilityFallbackCandidate(
+  provider: CapabilityProviderCandidate,
+  configuredProviders: CapabilityProviderCandidate[],
 ): boolean {
-  if (!best) {
-    return true;
-  }
-  if (next.primary !== best.primary) {
-    return next.primary < best.primary;
-  }
-  if (next.secondary !== best.secondary) {
-    return next.secondary < best.secondary;
-  }
-  return next.tertiary.localeCompare(best.tertiary) < 0;
+  const id = normalizeOptionalString(provider.id);
+  return Boolean(
+    id &&
+    normalizeOptionalString(provider.defaultModel) &&
+    !configuredProviders.some((configured) => normalizeOptionalString(configured.id) === id),
+  );
 }
 
-function parseAspectRatioValue(raw?: string | null): ParsedAspectRatio | null {
-  const trimmed = normalizeOptionalString(raw);
-  if (!trimmed) {
-    return null;
-  }
-  const match = /^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/.exec(trimmed);
-  if (!match) {
-    return null;
-  }
-  const width = Number(match[1]);
-  const height = Number(match[2]);
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-    return null;
-  }
-  return {
-    width,
-    height,
-    value: width / height,
-  };
-}
-
-function parseSizeValue(raw?: string | null): ParsedSize | null {
-  const trimmed = normalizeOptionalString(raw);
-  if (!trimmed) {
-    return null;
-  }
-  const match = /^(\d+)\s*x\s*(\d+)$/i.exec(trimmed);
-  if (!match) {
-    return null;
-  }
-  const width = Number(match[1]);
-  const height = Number(match[2]);
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-    return null;
-  }
-  return {
-    width,
-    height,
-    aspectRatio: width / height,
-    area: width * height,
-  };
-}
-
-function greatestCommonDivisor(a: number, b: number): number {
-  let left = Math.abs(a);
-  let right = Math.abs(b);
-  while (right !== 0) {
-    const next = left % right;
-    left = right;
-    right = next;
-  }
-  return left || 1;
-}
-
-export function deriveAspectRatioFromSize(size?: string): string | undefined {
-  const parsed = parseSizeValue(size);
-  if (!parsed) {
-    return undefined;
-  }
-  const divisor = greatestCommonDivisor(parsed.width, parsed.height);
-  return `${parsed.width / divisor}:${parsed.height / divisor}`;
-}
-
-export function resolveClosestAspectRatio(params: {
-  requestedAspectRatio?: string;
-  requestedSize?: string;
-  supportedAspectRatios?: readonly string[];
-}): string | undefined {
-  const supported = normalizeSupportedValues(params.supportedAspectRatios);
-  if (supported.length === 0) {
-    return params.requestedAspectRatio ?? deriveAspectRatioFromSize(params.requestedSize);
-  }
-  if (params.requestedAspectRatio && supported.includes(params.requestedAspectRatio)) {
-    return params.requestedAspectRatio;
-  }
-  const requested =
-    parseAspectRatioValue(params.requestedAspectRatio) ??
-    parseAspectRatioValue(deriveAspectRatioFromSize(params.requestedSize));
-  if (!requested) {
-    return undefined;
-  }
-
-  let bestValue: string | undefined;
-  let bestScore: { primary: number; secondary: number; tertiary: string } | null = null;
-  for (const candidate of supported) {
-    const parsed = parseAspectRatioValue(candidate);
-    if (!parsed) {
-      continue;
+export async function resolveCapabilityModelCandidatesAsync(
+  params: CapabilityModelCandidatesParams,
+): Promise<ParsedProviderModelRef[]> {
+  const prepared = prepareCapabilityModelCandidates(params);
+  const fallbackParams = prepared.fallbackParams;
+  if (fallbackParams) {
+    const configuredProviders: CapabilityProviderCandidate[] = [];
+    for (const provider of fallbackParams.listProviders(params.cfg)) {
+      if (!isAutoCapabilityFallbackCandidate(provider, configuredProviders)) {
+        continue;
+      }
+      const ctx = { cfg: params.cfg, agentDir: params.agentDir };
+      if (!provider.isConfiguredAsync && provider.isConfigured) {
+        warnPluginSdkDeprecation({
+          family: "provider-sync-configuration",
+          method: "media provider isConfigured",
+          replacement: "isConfiguredAsync",
+        });
+      }
+      const configured = provider.isConfiguredAsync
+        ? await provider.isConfiguredAsync(ctx)
+        : provider.isConfigured
+          ? provider.isConfigured(ctx)
+          : await isProviderApiKeyConfiguredAsync({ provider: provider.id, ...ctx });
+      if (configured) {
+        configuredProviders.push(provider);
+      }
     }
-    const score = {
-      primary: Math.abs(Math.log(parsed.value / requested.value)),
-      secondary: Math.abs(parsed.width * requested.height - requested.width * parsed.height),
-      tertiary: candidate,
-    };
-    if (compareScores(score, bestScore)) {
-      bestValue = candidate;
-      bestScore = score;
+    for (const ref of buildAutoCapabilityFallbackRefs(fallbackParams, configuredProviders)) {
+      prepared.add(ref, false);
     }
   }
-  return bestValue;
-}
-
-export function resolveClosestSize(params: {
-  requestedSize?: string;
-  requestedAspectRatio?: string;
-  supportedSizes?: readonly string[];
-}): string | undefined {
-  const supported = normalizeSupportedValues(params.supportedSizes);
-  if (supported.length === 0) {
-    return params.requestedSize;
-  }
-  if (params.requestedSize && supported.includes(params.requestedSize)) {
-    return params.requestedSize;
-  }
-  const requested = parseSizeValue(params.requestedSize);
-  const requestedAspectRatio = parseAspectRatioValue(params.requestedAspectRatio);
-  if (!requested && !requestedAspectRatio) {
-    return undefined;
-  }
-
-  let bestValue: string | undefined;
-  let bestScore: { primary: number; secondary: number; tertiary: string } | null = null;
-  for (const candidate of supported) {
-    const parsed = parseSizeValue(candidate);
-    if (!parsed) {
-      continue;
-    }
-    const score = {
-      primary: Math.abs(
-        Math.log(parsed.aspectRatio / (requested?.aspectRatio ?? requestedAspectRatio!.value)),
-      ),
-      secondary: requested ? Math.abs(Math.log(parsed.area / requested.area)) : parsed.area,
-      tertiary: candidate,
-    };
-    if (compareScores(score, bestScore)) {
-      bestValue = candidate;
-      bestScore = score;
-    }
-  }
-  return bestValue;
-}
-
-export function resolveClosestResolution<TResolution extends string>(params: {
-  requestedResolution?: TResolution;
-  supportedResolutions?: readonly TResolution[];
-  order?: readonly TResolution[];
-}): TResolution | undefined {
-  const supported = normalizeSupportedValues(params.supportedResolutions);
-  if (supported.length === 0) {
-    return params.requestedResolution;
-  }
-  if (params.requestedResolution && supported.includes(params.requestedResolution)) {
-    return params.requestedResolution;
-  }
-  const order: readonly string[] = params.order ?? IMAGE_RESOLUTION_ORDER;
-  const requestedIndex = params.requestedResolution
-    ? order.indexOf(params.requestedResolution)
-    : -1;
-  if (requestedIndex < 0) {
-    return undefined;
-  }
-
-  let bestValue: TResolution | undefined;
-  let bestScore: { primary: number; secondary: number; tertiary: string } | null = null;
-  for (const candidate of supported) {
-    const candidateIndex = order.indexOf(candidate);
-    if (candidateIndex < 0) {
-      continue;
-    }
-    const score = {
-      primary: Math.abs(candidateIndex - requestedIndex),
-      secondary: candidateIndex,
-      tertiary: candidate,
-    };
-    if (compareScores(score, bestScore)) {
-      bestValue = candidate;
-      bestScore = score;
-    }
-  }
-  return bestValue;
-}
-
-export function normalizeDurationToClosestMax(
-  durationSeconds?: number,
-  maxDurationSeconds?: number,
-) {
-  if (typeof durationSeconds !== "number" || !Number.isFinite(durationSeconds)) {
-    return undefined;
-  }
-  const rounded = Math.max(1, Math.round(durationSeconds));
-  if (
-    typeof maxDurationSeconds !== "number" ||
-    !Number.isFinite(maxDurationSeconds) ||
-    maxDurationSeconds <= 0
-  ) {
-    return rounded;
-  }
-  return Math.min(rounded, Math.max(1, Math.round(maxDurationSeconds)));
-}
-
-export function buildMediaGenerationNormalizationMetadata(params: {
-  normalization?: MediaGenerationNormalizationMetadataInput;
-  requestedSizeForDerivedAspectRatio?: string;
-  includeSupportedDurationSeconds?: boolean;
-}): Record<string, unknown> {
-  const metadata: Record<string, unknown> = {};
-  const { normalization } = params;
-  if (normalization?.size?.requested !== undefined && normalization.size.applied !== undefined) {
-    metadata.requestedSize = normalization.size.requested;
-    metadata.normalizedSize = normalization.size.applied;
-  }
-  if (normalization?.aspectRatio?.applied !== undefined) {
-    if (normalization.aspectRatio.requested !== undefined) {
-      metadata.requestedAspectRatio = normalization.aspectRatio.requested;
-    }
-    metadata.normalizedAspectRatio = normalization.aspectRatio.applied;
-    if (
-      normalization.aspectRatio.derivedFrom === "size" &&
-      params.requestedSizeForDerivedAspectRatio
-    ) {
-      metadata.requestedSize = params.requestedSizeForDerivedAspectRatio;
-      metadata.aspectRatioDerivedFromSize = deriveAspectRatioFromSize(
-        params.requestedSizeForDerivedAspectRatio,
-      );
-    }
-  }
-  if (
-    normalization?.resolution?.requested !== undefined &&
-    normalization.resolution.applied !== undefined
-  ) {
-    metadata.requestedResolution = normalization.resolution.requested;
-    metadata.normalizedResolution = normalization.resolution.applied;
-  }
-  if (
-    normalization?.durationSeconds?.requested !== undefined &&
-    normalization.durationSeconds.applied !== undefined
-  ) {
-    metadata.requestedDurationSeconds = normalization.durationSeconds.requested;
-    metadata.normalizedDurationSeconds = normalization.durationSeconds.applied;
-    if (
-      params.includeSupportedDurationSeconds &&
-      normalization.durationSeconds.supportedValues?.length
-    ) {
-      metadata.supportedDurationSeconds = normalization.durationSeconds.supportedValues;
-    }
-  }
-  return metadata;
+  return prepared.candidates;
 }
 
 export function throwCapabilityGenerationFailure(params: {
@@ -457,14 +468,9 @@ export function throwCapabilityGenerationFailure(params: {
   lastError: unknown;
 }): never {
   if (params.attempts.length <= 1 && params.lastError) {
-    throw params.lastError;
+    throw toErrorObject(params.lastError, "Non-Error thrown");
   }
-  const summary =
-    params.attempts.length > 0
-      ? params.attempts
-          .map((attempt) => `${attempt.provider}/${attempt.model}: ${attempt.error}`)
-          .join(" | ")
-      : "unknown";
+  const summary = formatCapabilityFailureAttempts(params.attempts);
   throw new Error(
     `All ${params.capabilityLabel} models failed (${params.attempts.length}): ${summary}`,
     {
@@ -473,12 +479,37 @@ export function throwCapabilityGenerationFailure(params: {
   );
 }
 
+function formatCapabilityFailureAttempts(attempts: FallbackAttempt[]): string {
+  if (attempts.length === 0) {
+    return "unknown";
+  }
+  const failures: string[] = [];
+  const aborted: string[] = [];
+  for (const attempt of attempts) {
+    const ref = `${attempt.provider}/${attempt.model}`;
+    const message = attempt.error.trim().toLowerCase();
+    if (message.includes("operation was aborted") || message.includes("request was aborted")) {
+      aborted.push(ref);
+    } else {
+      failures.push(`${ref}: ${attempt.error}`);
+    }
+  }
+  if (aborted.length) {
+    failures.push(
+      `${aborted.length} fallback(s) aborted after the request was cancelled or timed out: ${aborted.join(", ")}`,
+    );
+  }
+  return failures.join(" | ");
+}
+
 export function buildNoCapabilityModelConfiguredMessage(params: {
   capabilityLabel: string;
   modelConfigKey: string;
   providers: Array<{ id: string; defaultModel?: string | null }>;
   fallbackSampleRef?: string;
+  getProviderEnvVars?: typeof getProviderEnvVarsCore;
 }): string {
+  const getProviderEnvVars = params.getProviderEnvVars ?? getProviderEnvVarsCore;
   const sampleModel = params.providers.find(
     (provider) =>
       normalizeOptionalString(provider.id) && normalizeOptionalString(provider.defaultModel),

@@ -1,18 +1,18 @@
-import type { RequestClient } from "@buape/carbon";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-runtime";
+import type { APIAllowedMentions } from "discord-api-types/v10";
+import type { MessageReceipt } from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { OutboundMediaAccess, OutboundMediaReadFile } from "openclaw/plugin-sdk/media-runtime";
 import type { RetryConfig } from "openclaw/plugin-sdk/retry-runtime";
+import type { RequestClient } from "./internal/rest.js";
 
 export class DiscordSendError extends Error {
-  kind?: "missing-permissions" | "dm-blocked";
-  channelId?: string;
-  missingPermissions?: string[];
+  status?: number;
+  discordCode?: number;
 
   constructor(message: string, opts?: Partial<DiscordSendError>) {
     super(message);
     this.name = "DiscordSendError";
-    if (opts) {
-      Object.assign(this, opts);
-    }
+    Object.assign(this, opts);
   }
 
   override toString() {
@@ -27,6 +27,7 @@ export const DISCORD_MAX_EVENT_COVER_BYTES = 8 * 1024 * 1024;
 export type DiscordSendResult = {
   messageId: string;
   channelId: string;
+  receipt: MessageReceipt;
 };
 
 export type DiscordRuntimeAccountContext = {
@@ -34,14 +35,25 @@ export type DiscordRuntimeAccountContext = {
   accountId: string;
 };
 
+export type DiscordOutboundMediaOpts = {
+  mediaAccess?: OutboundMediaAccess;
+  mediaLocalRoots?: readonly string[];
+  mediaReadFile?: OutboundMediaReadFile;
+};
+
 export type DiscordReactOpts = {
-  cfg?: OpenClawConfig;
+  cfg: OpenClawConfig;
   accountId?: string;
   token?: string;
   rest?: RequestClient;
   verbose?: boolean;
   retry?: RetryConfig;
+  signal?: AbortSignal;
+  callerSignal?: AbortSignal;
+  timeoutMs?: number;
 };
+
+export type DiscordAssetUploadOpts = DiscordReactOpts & DiscordOutboundMediaOpts;
 
 export type DiscordReactionRuntimeContext = DiscordRuntimeAccountContext & {
   rest: RequestClient;
@@ -62,6 +74,12 @@ export type DiscordReactionSummary = {
 export type DiscordPermissionsSummary = {
   channelId: string;
   guildId?: string;
+  channelName?: string;
+  guildName?: string;
+  parentId?: string;
+  parentName?: string;
+  threadOwnerId?: string;
+  botId?: string;
   permissions: string[];
   raw: string;
   isDm: boolean;
@@ -77,6 +95,8 @@ export type DiscordMessageQuery = {
 
 export type DiscordMessageEdit = {
   content?: string;
+  flags?: number;
+  allowedMentions?: APIAllowedMentions;
 };
 
 export type DiscordThreadCreate = {
@@ -84,9 +104,7 @@ export type DiscordThreadCreate = {
   name: string;
   autoArchiveMinutes?: number;
   content?: string;
-  /** Discord thread type (default: PublicThread for standalone threads). */
   type?: number;
-  /** Tag IDs to apply when creating a forum/media thread (Discord `applied_tags`). */
   appliedTags?: string[];
 };
 
@@ -148,7 +166,7 @@ export type DiscordChannelCreate = {
   nsfw?: boolean;
 };
 
-export type DiscordForumTag = {
+type DiscordForumTag = {
   id?: string;
   name: string;
   moderated?: boolean;
@@ -168,6 +186,7 @@ export type DiscordChannelEdit = {
   locked?: boolean;
   autoArchiveDuration?: number;
   availableTags?: DiscordForumTag[];
+  appliedTags?: string[];
 };
 
 export type DiscordChannelMove = {

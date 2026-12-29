@@ -1,37 +1,51 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { normalizeProviderId } from "../agents/provider-id.js";
-import { resolveRequiredHomeDir } from "./home-dir.js";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import bundledProviderNames from "../shared/provider-names.generated.js";
 import type { UsageProviderId } from "./provider-usage.types.js";
 
-export const DEFAULT_TIMEOUT_MS = 5000;
+export const PROVIDER_USAGE_TIMEOUT_MS = 5000;
 
-export const PROVIDER_LABELS: Record<UsageProviderId, string> = {
-  anthropic: "Claude",
-  "github-copilot": "Copilot",
-  "google-gemini-cli": "Gemini",
-  minimax: "MiniMax",
-  "openai-codex": "Codex",
-  xiaomi: "Xiaomi",
-  zai: "z.ai",
-};
+export const PROVIDER_LABELS = {
+  anthropic: bundledProviderNames.anthropic,
+  clawrouter: bundledProviderNames.clawrouter,
+  deepseek: bundledProviderNames.deepseek,
+  "github-copilot": bundledProviderNames["github-copilot"],
+  "google-gemini-cli": bundledProviderNames["google-gemini-cli"],
+  minimax: bundledProviderNames.minimax,
+  openai: bundledProviderNames.openai,
+  openrouter: bundledProviderNames.openrouter,
+  venice: bundledProviderNames.venice,
+  xai: bundledProviderNames.xai,
+  xiaomi: bundledProviderNames.xiaomi,
+  "xiaomi-token-plan": bundledProviderNames["xiaomi-token-plan"],
+  zai: bundledProviderNames.zai,
+} as const satisfies Readonly<Record<string, string>>;
 
-export const usageProviders: UsageProviderId[] = [
-  "anthropic",
-  "github-copilot",
-  "google-gemini-cli",
-  "minimax",
-  "openai-codex",
-  "xiaomi",
-  "zai",
-];
+export function providerUsageLabel(provider: string): string | undefined {
+  const labels: Readonly<Record<string, string | undefined>> = PROVIDER_LABELS;
+  return labels[provider];
+}
 
-export function resolveUsageProviderId(provider?: string | null): UsageProviderId | undefined {
+export function isOAuthOnlyUsageProvider(provider: UsageProviderId): boolean {
+  return provider === "openai";
+}
+
+export function resolveUsageProviderId(
+  provider?: string | null,
+  options?: { credentialType?: string | null },
+): UsageProviderId | undefined {
   if (!provider) {
     return undefined;
   }
   const normalized = normalizeProviderId(provider);
+  if (normalized === "openai") {
+    return options?.credentialType === "oauth" || options?.credentialType === "token"
+      ? normalized
+      : undefined;
+  }
+  if (normalized === "claude-cli") {
+    return "anthropic";
+  }
   if (
     normalized === "minimax-portal" ||
     normalized === "minimax-cn" ||
@@ -39,9 +53,7 @@ export function resolveUsageProviderId(provider?: string | null): UsageProviderI
   ) {
     return "minimax";
   }
-  return usageProviders.includes(normalized as UsageProviderId)
-    ? (normalized as UsageProviderId)
-    : undefined;
+  return normalized || undefined;
 }
 
 export const ignoredErrors = new Set([
@@ -55,48 +67,25 @@ export const ignoredErrors = new Set([
 export const clampPercent = (value: number) =>
   Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
 
-export const withTimeout = async <T>(work: Promise<T>, ms: number, fallback: T): Promise<T> => {
+export const raceUsageTimeout = async <T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  fallback: T,
+): Promise<T> => {
   let timeout: NodeJS.Timeout | undefined;
+  const controller = new AbortController();
+  const timeoutMs = resolveTimerTimeoutMs(ms, 1);
   try {
     return await Promise.race([
-      work,
       new Promise<T>((resolve) => {
-        timeout = setTimeout(() => resolve(fallback), ms);
+        timeout = setTimeout(() => {
+          resolve(fallback);
+          controller.abort(new DOMException("Usage collection timed out", "TimeoutError"));
+        }, timeoutMs);
       }),
+      work(controller.signal),
     ]);
   } finally {
-    if (timeout) {
-      clearTimeout(timeout);
-    }
+    clearTimeout(timeout);
   }
 };
-
-export function resolveLegacyPiAgentAccessToken(
-  env: NodeJS.ProcessEnv,
-  providerIds: string[],
-): string | undefined {
-  try {
-    const authPath = path.join(
-      resolveRequiredHomeDir(env, os.homedir),
-      ".pi",
-      "agent",
-      "auth.json",
-    );
-    if (!fs.existsSync(authPath)) {
-      return undefined;
-    }
-    const parsed = JSON.parse(fs.readFileSync(authPath, "utf8")) as Record<
-      string,
-      { access?: string }
-    >;
-    for (const providerId of providerIds) {
-      const token = parsed[providerId]?.access;
-      if (typeof token === "string" && token.trim()) {
-        return token;
-      }
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}

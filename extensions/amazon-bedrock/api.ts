@@ -1,7 +1,1 @@
-export {
-  discoverBedrockModels,
-  mergeImplicitBedrockProvider,
-  resetBedrockDiscoveryCacheForTest,
-  resolveBedrockConfigApiKey,
-  resolveImplicitBedrockProvider,
-} from "./discovery.js";
+export { discoverBedrockModels, resolveImplicitBedrockProvider } from "./discovery.js";

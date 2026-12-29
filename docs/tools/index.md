@@ -1,184 +1,181 @@
 ---
-summary: "OpenClaw tools and plugins overview: what the agent can do and how to extend it"
+doc-schema-version: 1
+summary: "OpenClaw tools, skills, and plugins: what agents can do and where to configure it"
 read_when:
   - You want to understand what tools OpenClaw provides
-  - You need to configure, allow, or deny tools
   - You are deciding between built-in tools, skills, and plugins
-title: "Tools and Plugins"
+  - You need the right docs entry point for tool policy, automation, or agent coordination
+title: "Overview"
 ---
 
-# Tools and Plugins
+**Tools** are actions an agent can call, **skills** teach it how to work, and **plugins**
+add new tools, providers, and channels. Use this page to find the right one.
 
-Everything the agent does beyond generating text happens through **tools**.
-Tools are how the agent reads files, runs commands, browses the web, sends
-messages, and interacts with devices.
+For every tool setting, see [Tools and custom providers](/gateway/config-tools).
 
-## Tools, skills, and plugins
+## Start here
 
-OpenClaw has three layers that work together:
+| If you need to...                   | Read                                                                                                                    |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| See what an agent can do            | [Built-in tools](#built-in-tool-categories)                                                                             |
+| Control what an agent can call      | [Access and approvals](#configure-access-and-approvals)                                                                 |
+| Teach an agent a workflow           | [Skills](/tools/skills), [Skill Workshop](/tools/skill-workshop), [Self-learning](/tools/self-learning)                 |
+| Add an integration                  | [Plugins](/tools/plugin), [Build plugins](/plugins/building-plugins)                                                    |
+| Run work later or in the background | [Automation](/automation)                                                                                               |
+| Coordinate several agents           | [Sub-agents](/tools/subagents), [ACP agents](/tools/acp-agents), [Agent send](/tools/agent-send), [Swarm](/tools/swarm) |
+| Work with a large tool catalog      | [Tool Search](/tools/tool-search), [Code Mode](/tools/code-mode)                                                        |
 
-<Steps>
-  <Step title="Tools are what the agent calls">
-    A tool is a typed function the agent can invoke (e.g. `exec`, `browser`,
-    `web_search`, `message`). OpenClaw ships a set of **built-in tools** and
-    plugins can register additional ones.
+## Choose tools, skills, or plugins
 
-    The agent sees tools as structured function definitions sent to the model API.
+- **Tool:** a function the agent calls to act, such as `exec`, `browser`, `web_search`,
+  `message`, or `image_generate`. The agent sees only the tools that your policy, sandbox,
+  provider, and channel allow.
+- **Skill:** a `SKILL.md` file with instructions. Use one when the agent has the tools it
+  needs but should follow a repeatable workflow.
+- **Plugin:** code that adds tools, skills, channels, model providers, speech, media
+  generation, web search, or hooks. Install one from ClawHub, npm, git, or a local path.
 
-  </Step>
+## Built-in tool categories
 
-  <Step title="Skills teach the agent when and how">
-    A skill is a markdown file (`SKILL.md`) injected into the system prompt.
-    Skills give the agent context, constraints, and step-by-step guidance for
-    using tools effectively. Skills live in your workspace, in shared folders,
-    or ship inside plugins.
+This table lists common tools, not all of them.
 
-    [Skills reference](/tools/skills) | [Creating skills](/tools/creating-skills)
+| Category                | Use when the agent needs to...                                                               | Representative tools                                                                                                | Read next                                                                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Runtime                 | Run commands, manage processes, use shared operator terminals, or use provider-backed Python | `exec`, `process`, `terminal`, `code_execution`                                                                     | [Exec](/tools/exec), [Control UI terminal](/web/control-ui/panels#operator-terminal), [Code execution](/tools/code-execution) |
+| Files                   | Read and change workspace files                                                              | `read`, `write`, `edit`, `apply_patch`                                                                              | [Apply patch](/tools/apply-patch)                                                                                             |
+| Human input             | Pause for a structured decision owned by the user, or obtain a credential without seeing it  | `ask_user`, `secrets`                                                                                               | [Ask user](/tools/ask-user), [Secrets](/tools/secrets)                                                                        |
+| Web                     | Search the web, search X posts, or fetch readable page content                               | `web_search`, `x_search`, `web_fetch`                                                                               | [Web tools](/tools/web), [Web fetch](/tools/web-fetch)                                                                        |
+| Browser                 | Operate a browser session                                                                    | `browser`                                                                                                           | [Browser](/tools/browser)                                                                                                     |
+| Operator UI             | Arrange Control UI panes and panels, or select and create appearance themes                  | `screen`, `theme`                                                                                                   | [Screen](/tools/screen), [Theme](/tools/theme)                                                                                |
+| Session progress        | Update the session's progress card; not available to sub-agents                              | `progress_card`                                                                                                     | [Progress card](/tools/progress-card)                                                                                         |
+| Messaging and channels  | Send replies or channel actions                                                              | `message`                                                                                                           | [Agent send](/tools/agent-send)                                                                                               |
+| Sessions and agents     | Inspect sessions, delegate work, orchestrate collectors, steer another run, or report status | `sessions_*`, `agents_wait`, `subagents`, `agents_list`, `session_status`, `get_goal`, `create_goal`, `update_goal` | [Goal](/tools/goal), [Swarm](/tools/swarm), [Sub-agents](/tools/subagents), [Session tool](/concepts/session-tool)            |
+| Automation              | Schedule work or respond to background events                                                | `automations` (`cron` alias)                                                                                        | [Automation](/automation)                                                                                                     |
+| Gateway and nodes       | Inspect Gateway state or paired target devices                                               | `gateway`, `nodes`                                                                                                  | [Gateway configuration](/gateway/configuration), [Nodes](/nodes)                                                              |
+| Plugin lifecycle        | Inspect, enable, disable, remove, or reload plugins                                          | `plugins`                                                                                                           | [Agent plugin management](/plugins/manage-plugins#manage-plugins-from-an-agent-conversation)                                  |
+| Media                   | Analyze, generate, or speak media                                                            | `view_image`, `image_generate`, `music_generate`, `video_generate`, `tts`                                           | [Media overview](/tools/media-overview)                                                                                       |
+| Large OpenClaw catalogs | Search, call, and combine many eligible tools without sending every schema to the model      | `exec`, `wait`, `tool_search`, `tool_describe`, `dispatch_action`                                                   | [Code Mode](/tools/code-mode), [Tool Search](/tools/tool-search)                                                              |
 
-  </Step>
+On Gateways with several users:
 
-  <Step title="Plugins package everything together">
-    A plugin is a package that can register any combination of capabilities:
-    channels, model providers, tools, skills, speech, realtime transcription,
-    realtime voice, media understanding, image generation, video generation,
-    web fetch, web search, and more. Some plugins are **core** (shipped with
-    OpenClaw), others are **external** (published on npm by the community).
+- Session tools and `sessions_spawn` accept `user`, a participant's verified
+  `requester_profile.id`, to act with that person's authority. If it is omitted, the original
+  requester is used. See [Session tools](/concepts/session-tool) and
+  [Sub-agent tool reference](/tools/subagents/tool-reference).
+- `personal_instructions` reads and updates the requester's own `USER.md`. See
+  [User model](/concepts/user-model#personal-user-files-on-a-shared-gateway).
 
-    [Install and configure plugins](/tools/plugin) | [Build your own](/plugins/building-plugins)
+<Note>
+Code Mode and Tool Search are experimental. Codex sessions use Codex's own versions instead of
+`tools.codeMode` and `tools.toolSearch`.
+</Note>
 
-  </Step>
-</Steps>
+## Plugin-provided tools
 
-## Built-in tools
+Plugins can add more tools, for example:
 
-These tools ship with OpenClaw and are available without installing any plugins:
+- [Diffs](/tools/diffs) for file and markdown diffs
+- [Show widget](/tools/show-widget) for inline HTML and SVG in chat
+- [LLM Task](/tools/llm-task) for JSON-only workflow steps
+- [Lobster](/tools/lobster) for workflows with approvals
+- [Tokenjuice](/tools/tokenjuice) for shorter `exec` and `bash` output
+- [Canvas](/plugins/reference/canvas) for the macOS widget panel
 
-| Tool                                       | What it does                                                          | Page                                        |
-| ------------------------------------------ | --------------------------------------------------------------------- | ------------------------------------------- |
-| `exec` / `process`                         | Run shell commands, manage background processes                       | [Exec](/tools/exec)                         |
-| `code_execution`                           | Run sandboxed remote Python analysis                                  | [Code Execution](/tools/code-execution)     |
-| `browser`                                  | Control a Chromium browser (navigate, click, screenshot)              | [Browser](/tools/browser)                   |
-| `web_search` / `x_search` / `web_fetch`    | Search the web, search X posts, fetch page content                    | [Web](/tools/web)                           |
-| `read` / `write` / `edit`                  | File I/O in the workspace                                             |                                             |
-| `apply_patch`                              | Multi-hunk file patches                                               | [Apply Patch](/tools/apply-patch)           |
-| `message`                                  | Send messages across all channels                                     | [Agent Send](/tools/agent-send)             |
-| `canvas`                                   | Drive node Canvas (present, eval, snapshot)                           |                                             |
-| `nodes`                                    | Discover and target paired devices                                    |                                             |
-| `cron` / `gateway`                         | Manage scheduled jobs; inspect, patch, restart, or update the gateway |                                             |
-| `image` / `image_generate`                 | Analyze or generate images                                            | [Image Generation](/tools/image-generation) |
-| `music_generate`                           | Generate music tracks                                                 | [Music Generation](/tools/music-generation) |
-| `video_generate`                           | Generate videos                                                       | [Video Generation](/tools/video-generation) |
-| `tts`                                      | One-shot text-to-speech conversion                                    | [TTS](/tools/tts)                           |
-| `sessions_*` / `subagents` / `agents_list` | Session management, status, and sub-agent orchestration               | [Sub-agents](/tools/subagents)              |
-| `session_status`                           | Lightweight `/status`-style readback and session model override       | [Session Tools](/concepts/session-tool)     |
+To write your own, see [Plugin SDK](/plugins/sdk-overview) and
+[Plugin manifest](/plugins/manifest).
 
-For image work, use `image` for analysis and `image_generate` for generation or editing. If you target `openai/*`, `google/*`, `fal/*`, or another non-default image provider, configure that provider's auth/API key first.
+## Configure access and approvals
 
-For music work, use `music_generate`. If you target `google/*`, `minimax/*`, or another non-default music provider, configure that provider's auth/API key first.
+If policy removes a tool, the agent does not see it. Global config, per-agent config, channel
+policy, provider restrictions, sandbox rules, and plugin availability can all remove tools.
 
-For video work, use `video_generate`. If you target `qwen/*` or another non-default video provider, configure that provider's auth/API key first.
+- [Tools and custom providers](/gateway/config-tools): tool profiles, allow and deny lists, and
+  provider restrictions
+- [Exec approvals](/tools/exec-approvals): approval of host commands
+- [Elevated exec](/tools/elevated): controlled execution outside the sandbox
+- [Sandbox vs tool policy vs elevated](/gateway/sandbox-vs-tool-policy-vs-elevated): which layer
+  blocks a tool
+- [Per-agent sandbox and tool restrictions](/tools/multi-agent-sandbox-tools): limits for one
+  agent
 
-For workflow-driven audio generation, use `music_generate` when a plugin such as
-ComfyUI registers it. This is separate from `tts`, which is text-to-speech.
+If your config still names the tool `image`, run `openclaw doctor --fix` to rename it to
+`view_image` in tool policies and automations.
 
-`session_status` is the lightweight status/readback tool in the sessions group.
-It answers `/status`-style questions about the current session and can
-optionally set a per-session model override; `model=default` clears that
-override. Like `/status`, it can backfill sparse token/cache counters and the
-active runtime model label from the latest transcript usage entry.
+### Send files with `message`
 
-`gateway` is the owner-only runtime tool for gateway operations:
+The agent can send files with `media`, `attachments`, a `MEDIA:` line, or a line that holds only a
+file link such as `[Download](file:///workspace/report.zip)`. A file link inside a sentence stays
+text and nothing is uploaded. Local files must be inside the allowed `mediaAccess.localRoots`.
 
-- `config.schema.lookup` for one path-scoped config subtree before edits
-- `config.get` for the current config snapshot + hash
-- `config.patch` for partial config updates with restart
-- `config.apply` only for full-config replacement
-- `update.run` for explicit self-update + restart
+In the Control UI and WebChat, `message(action=send, media=<path>)` replies in the current
+conversation. It cannot send to another WebChat session. An HTML report sent this way must be
+self-contained, because linked files are not included.
 
-For partial changes, prefer `config.schema.lookup` then `config.patch`. Use
-`config.apply` only when you intentionally replace the entire config.
-The tool also refuses to change `tools.exec.ask` or `tools.exec.security`;
-legacy `tools.bash.*` aliases normalize to the same protected exec paths.
+### Save channel messages to a file
 
-### Plugin-provided tools
+For the `message` actions `read` and `channel-list`, `output: "file"` saves the JSON result to a
+file and returns `{ path, bytes }`. Each file holds one page of results, so repeat the call for
+more pages. The file is temporary. Treat channel content in it as untrusted.
 
-Plugins can register additional tools. Some examples:
+### Inspect images
 
-- [Lobster](/tools/lobster) — typed workflow runtime with resumable approvals
-- [LLM Task](/tools/llm-task) — JSON-only LLM step for structured output
-- [Music Generation](/tools/music-generation) — shared `music_generate` tool with workflow-backed providers
-- [Diffs](/tools/diffs) — diff viewer and renderer
-- [OpenProse](/prose) — markdown-first workflow orchestration
+`view_image` accepts `path` for one local image or permitted URL, or `paths` for several.
+`maxImages` limits the list (default 20). Codex sessions use Codex's own version, which accepts one
+local `path`.
 
-## Tool configuration
+### Listen to a local recording
 
-### Allow and deny lists
+Turn on **Settings → Labs → Audio recordings** and choose a model with **Audio input**.
+Ask the agent to read a local WAV or MP3 by path. The existing `read` tool uses the same
+file permissions as a text read. It sends the sound to the selected model, not a transcript.
 
-Control which tools the agent can call via `tools.allow` / `tools.deny` in
-config. Deny always wins over allow.
+Keep recordings under 16 MiB in total per turn. Providers can have lower limits. OpenClaw
+saves a notice instead of the sound. Ask the agent to read the file again in a later turn.
+Codex can retain the recording in its own thread.
 
-```json5
-{
-  tools: {
-    allow: ["group:fs", "browser", "web_search"],
-    deny: ["exec"],
-  },
-}
-```
+## Large tool results
 
-### Tool profiles
+Every tool result has a size limit before the model sees it. The limit depends on the model's
+context window, and is never more than 30% of it:
 
-`tools.profile` sets a base allowlist before `allow`/`deny` is applied.
-Per-agent override: `agents.list[].tools.profile`.
+| Context window       | Limit             |
+| -------------------- | ----------------- |
+| Below 100,000 tokens | 16,000 characters |
+| From 100,000 tokens  | 32,000 characters |
+| From 200,000 tokens  | 64,000 characters |
 
-| Profile     | What it includes                                                                                                                                  |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `full`      | No restriction (same as unset)                                                                                                                    |
-| `coding`    | `group:fs`, `group:runtime`, `group:web`, `group:sessions`, `group:memory`, `cron`, `image`, `image_generate`, `music_generate`, `video_generate` |
-| `messaging` | `group:messaging`, `sessions_list`, `sessions_history`, `sessions_send`, `session_status`                                                         |
-| `minimal`   | `session_status` only                                                                                                                             |
+For a longer result, the model sees the beginning and the end, plus a notice with the number of
+characters left out. OpenClaw saves the full result to a file that the notice names as
+`Full output: <path>`, and the agent can `read` it in parts. The file is in
+`openclaw-tool-output-<uid>/` in the OS temp directory, or in the workspace for sandboxed sessions.
+Only that conversation can read it. Deleting the conversation with its transcript removes it, but
+`/reset` does not. Outside sandboxes, OpenClaw also removes a conversation's files after 30 days
+without activity there, except those of running commands. If the agent then opens one, it is told
+that the saved output expired. Loose `openclaw-exec-*.log` files in the temp directory expire 30 days
+after their last write.
 
-### Tool groups
+<a id="extend-capabilities" />
 
-Use `group:*` shorthands in allow/deny lists:
+## Troubleshoot missing tools
 
-| Group              | Tools                                                                                                     |
-| ------------------ | --------------------------------------------------------------------------------------------------------- |
-| `group:runtime`    | exec, process, code_execution (`bash` is accepted as an alias for `exec`)                                 |
-| `group:fs`         | read, write, edit, apply_patch                                                                            |
-| `group:sessions`   | sessions_list, sessions_history, sessions_send, sessions_spawn, sessions_yield, subagents, session_status |
-| `group:memory`     | memory_search, memory_get                                                                                 |
-| `group:web`        | web_search, x_search, web_fetch                                                                           |
-| `group:ui`         | browser, canvas                                                                                           |
-| `group:automation` | cron, gateway                                                                                             |
-| `group:messaging`  | message                                                                                                   |
-| `group:nodes`      | nodes                                                                                                     |
-| `group:agents`     | agents_list                                                                                               |
-| `group:media`      | image, image_generate, music_generate, video_generate, tts                                                |
-| `group:openclaw`   | All built-in OpenClaw tools (excludes plugin tools)                                                       |
+Settings under `tools.exec` and `tools.fs` do not give an agent those tools. If the agent cannot see
+or call a tool, check these in order:
 
-`sessions_history` returns a bounded, safety-filtered recall view. It strips
-thinking tags, `<relevant-memories>` scaffolding, plain-text tool-call XML
-payloads (including `<tool_call>...</tool_call>`,
-`<function_call>...</function_call>`, `<tool_calls>...</tool_calls>`,
-`<function_calls>...</function_calls>`, and truncated tool-call blocks),
-downgraded tool-call scaffolding, leaked ASCII/full-width model control
-tokens, and malformed MiniMax tool-call XML from assistant text, then applies
-redaction/truncation and possible oversized-row placeholders instead of acting
-as a raw transcript dump.
+1. The tool profile, `tools.allow`, `tools.deny`, and provider restrictions in
+   [Tools and custom providers](/gateway/config-tools).
+2. Whether the [model provider](/concepts/model-providers) supports the tool.
+3. Channel permissions, sandbox state, and elevated access. See
+   [Sandbox vs tool policy vs elevated](/gateway/sandbox-vs-tool-policy-vs-elevated).
+4. Whether the tool's [plugin](/tools/plugin) is installed and enabled.
+5. [Per-agent restrictions](/tools/multi-agent-sandbox-tools).
+6. Whether [Code Mode](/tools/code-mode) or [Tool Search](/tools/tool-search) hides the tool from
+   the direct list.
 
-### Provider-specific restrictions
+## Related
 
-Use `tools.byProvider` to restrict tools for specific providers without
-changing global defaults:
-
-```json5
-{
-  tools: {
-    profile: "coding",
-    byProvider: {
-      "google-antigravity": { profile: "minimal" },
-    },
-  },
-}
-```
+- [Automation](/automation)
+- [Agents](/concepts/agent)
+- [Tools and custom providers](/gateway/config-tools)
+- [Plugins](/tools/plugin)
+- [Skills](/tools/skills)
+- [Tools invoke API](/gateway/tools-invoke-http-api) — call these tools over HTTP

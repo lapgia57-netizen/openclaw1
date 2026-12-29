@@ -1,78 +1,111 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
-import { normalizeLowercaseStringOrEmpty } from "../shared/string-coerce.js";
-import { matchesExecAllowlistPattern } from "./exec-allowlist-pattern.js";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { hasErrnoCode } from "./errno.js";
+import { compileExecAllowlistPattern } from "./exec-allowlist-pattern.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
+import { isTrustedSafeBinPath } from "./exec-safe-bin-trust.js";
+import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import {
-  resolveExecutablePath as resolveExecutableCandidatePath,
+  resolveExecutablePathAsync as resolveExecutableCandidatePath,
   resolveExecutablePathCandidate,
 } from "./executable-path.js";
+import {
+  extractBindableShellWrapperInlineCommand,
+  POSIX_PARSEABLE_SHELL_WRAPPERS,
+  unwrapKnownShellMultiplexerInvocation,
+} from "./shell-wrapper-resolution.js";
+import { getWindowsProgramFilesRoots } from "./windows-install-roots.js";
 
 export type ExecutableResolution = {
+  kind: "executable";
   rawExecutable: string;
   resolvedPath?: string;
   resolvedRealPath?: string;
   executableName: string;
 };
 
+type ShellLauncher = ExecutableResolution & { argv: string[] };
+
 export type CommandResolution = {
+  kind: "command";
   execution: ExecutableResolution;
   policy: ExecutableResolution;
   effectiveArgv?: string[];
   wrapperChain?: string[];
+  shellLaunch?: Awaited<ReturnType<typeof resolveExternalLaunchers>>;
   policyBlocked?: boolean;
   blockedWrapper?: string;
 };
 
-function isCommandResolution(
-  resolution: CommandResolution | ExecutableResolution | null,
-): resolution is CommandResolution {
-  return Boolean(resolution && "execution" in resolution && "policy" in resolution);
-}
-
-function parseFirstToken(command: string): string | null {
-  const trimmed = command.trim();
-  if (!trimmed) {
-    return null;
+export async function realpathForExec(filePath: string): Promise<string> {
+  if (process.platform === "win32") {
+    return new Promise((resolve, reject) => {
+      fs.realpath(filePath, (error, result) => (error ? reject(error) : resolve(result)));
+    });
   }
-  const first = trimmed[0];
-  if (first === '"' || first === "'") {
-    const end = trimmed.indexOf(first, 1);
-    if (end > 1) {
-      return trimmed.slice(1, end);
+  if (!process.versions.bun) {
+    return fsp.realpath(filePath);
+  }
+  const mode = getFsSafeNativeConfig().mode;
+  if (mode !== "require") {
+    try {
+      return await fsp.realpath(filePath);
+    } catch (error) {
+      if (mode === "off" || !hasErrnoCode(error, "EACCES")) {
+        throw error;
+      }
     }
-    return trimmed.slice(1);
   }
-  const match = /^[^\s]+/.exec(trimmed);
-  return match ? match[0] : null;
+  const { resolveExecRealpathInWorker } = await import("./exec-realpath-worker.js");
+  return resolveExecRealpathInWorker(filePath, mode);
 }
 
-function tryResolveRealpath(filePath: string | undefined): string | undefined {
-  if (!filePath) {
-    return undefined;
+export async function resolveExecutableRealPath(
+  filePath: string | undefined,
+): Promise<string | undefined> {
+  return filePath ? realpathForExec(filePath).catch(() => undefined) : undefined;
+}
+
+export async function isSystemLauncherTarget(invoked: string, target: string): Promise<boolean> {
+  if (path.basename(invoked) !== path.basename(target)) {
+    return false;
   }
-  try {
-    return fs.realpathSync(filePath);
-  } catch {
-    return undefined;
+  for (let current = target; ; current = path.dirname(current)) {
+    const stat = await fsp.lstat(current).catch(() => undefined);
+    if (
+      !stat ||
+      stat.uid !== 0 ||
+      (stat.mode & 0o022) !== 0 ||
+      !(current === target ? stat.isFile() : stat.isDirectory())
+    ) {
+      return false;
+    }
+    if (path.dirname(current) === current) {
+      return (await resolveExecutableRealPath(invoked)) === target;
+    }
   }
 }
 
-function buildExecutableResolution(
-  rawExecutable: string,
+async function buildExecutableResolution(
+  token: string,
   params: {
     cwd?: string;
     env?: NodeJS.ProcessEnv;
+    useCache?: boolean;
+    literalArgv?: boolean;
   },
-): ExecutableResolution {
-  const resolvedPath = resolveExecutableCandidatePath(rawExecutable, {
-    cwd: params.cwd,
-    env: params.env,
-  });
-  const resolvedRealPath = tryResolveRealpath(resolvedPath);
+): Promise<ExecutableResolution> {
+  const rawExecutable = params.literalArgv && /^~[\\/]/u.test(token) ? `./${token}` : token;
+  const resolvedPath = await resolveExecutableCandidatePath(rawExecutable, params);
+  const resolvedRealPath = await resolveExecutableRealPath(resolvedPath);
   const executableName = resolvedPath ? path.basename(resolvedPath) : rawExecutable;
   return {
+    kind: "executable",
     rawExecutable,
     resolvedPath,
     resolvedRealPath,
@@ -80,88 +113,183 @@ function buildExecutableResolution(
   };
 }
 
-function buildCommandResolution(params: {
-  rawExecutable: string;
-  policyRawExecutable?: string;
-  cwd?: string;
-  env?: NodeJS.ProcessEnv;
-  effectiveArgv: string[];
-  wrapperChain: string[];
-  policyBlocked: boolean;
-  blockedWrapper?: string;
-}): CommandResolution {
-  const execution = buildExecutableResolution(params.rawExecutable, params);
-  const policy = params.policyRawExecutable
-    ? buildExecutableResolution(params.policyRawExecutable, params)
-    : execution;
-  const resolution: CommandResolution = {
-    execution,
-    policy,
-    effectiveArgv: params.effectiveArgv,
-    wrapperChain: params.wrapperChain,
-    policyBlocked: params.policyBlocked,
-    blockedWrapper: params.blockedWrapper,
-  };
-  // Compatibility getters for JS/tests while TS callers migrate to explicit targets.
-  return Object.defineProperties(resolution, {
-    rawExecutable: {
-      get: () => execution.rawExecutable,
-    },
-    resolvedPath: {
-      get: () => execution.resolvedPath,
-    },
-    resolvedRealPath: {
-      get: () => execution.resolvedRealPath,
-    },
-    executableName: {
-      get: () => execution.executableName,
-    },
-    policyResolution: {
-      get: () => (policy === execution ? undefined : policy),
-    },
-  });
+export function isPosixScriptShell(executable: string): boolean {
+  return POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizeExecutableToken(executable));
 }
 
-export function resolveCommandResolution(
-  command: string,
-  cwd?: string,
-  env?: NodeJS.ProcessEnv,
-): CommandResolution | null {
-  const rawExecutable = parseFirstToken(command);
-  if (!rawExecutable) {
-    return null;
+export function isShellApplet(execution: ExecutableResolution): boolean {
+  const { resolvedPath, resolvedRealPath } = execution;
+  return Boolean(
+    resolvedPath &&
+    resolvedRealPath &&
+    resolvedPath !== resolvedRealPath &&
+    unwrapKnownShellMultiplexerInvocation([resolvedRealPath, resolvedPath]).kind === "unwrapped",
+  );
+}
+
+export async function isVerifiedShellApplet(execution: ExecutableResolution): Promise<boolean> {
+  return Boolean(
+    isShellApplet(execution) &&
+    execution.resolvedPath &&
+    execution.resolvedRealPath &&
+    (await isTrustedSafeBinPath({ resolvedPath: execution.resolvedPath })) &&
+    (await isTrustedSafeBinPath({ resolvedPath: execution.resolvedRealPath })),
+  );
+}
+
+export async function isInstalledGitShell(
+  execution: ExecutableResolution | undefined,
+): Promise<boolean> {
+  if (process.platform !== "win32" || !execution?.resolvedPath || !execution.resolvedRealPath) {
+    return false;
   }
-  return buildCommandResolution({
-    rawExecutable,
-    effectiveArgv: [rawExecutable],
-    wrapperChain: [],
-    policyBlocked: false,
-    cwd,
-    env,
-  });
+  const invoked = execution.resolvedPath.toLowerCase();
+  const shell = path.basename(invoked);
+  if (
+    (shell !== "bash.exe" && shell !== "sh.exe") ||
+    invoked !== execution.resolvedRealPath.toLowerCase()
+  ) {
+    return false;
+  }
+  for (const root of getWindowsProgramFilesRoots()) {
+    const git = path.join(root, "Git");
+    const runtime = path.join(git, "usr", "bin", shell);
+    if (
+      invoked === path.join(git, "bin", shell).toLowerCase() ||
+      invoked === runtime.toLowerCase()
+    ) {
+      for (const file of [
+        runtime,
+        path.join(git, "usr", "bin", "bash.exe"),
+        path.join(git, "cmd", "git.exe"),
+      ]) {
+        if ((await resolveExecutableRealPath(file))?.toLowerCase() !== file.toLowerCase()) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
-export function resolveCommandResolutionFromArgv(
+function unresolvedLauncher(
+  token: string,
+  shellCommand: boolean,
+): ExecutableResolution | undefined {
+  return token !== token.trim() || (shellCommand && /^~[\\/]/u.test(token))
+    ? { kind: "executable", rawExecutable: token, executableName: path.basename(token) }
+    : undefined;
+}
+
+export async function resolveCommandResolutionFromArgv(
   argv: string[],
   cwd?: string,
   env?: NodeJS.ProcessEnv,
-): CommandResolution | null {
-  const plan = resolveExecWrapperTrustPlan(argv);
+  platform: NodeJS.Platform = process.platform,
+  options?: { useCache?: boolean; literalArgv?: boolean },
+): Promise<CommandResolution | null> {
+  const plan = resolveExecWrapperTrustPlan(argv, undefined, platform);
   const effectiveArgv = plan.argv;
-  const rawExecutable = effectiveArgv[0]?.trim();
+  const token = effectiveArgv[0] ?? "";
+  const rawExecutable = token.trim();
   if (!rawExecutable) {
     return null;
   }
-  return buildCommandResolution({
-    rawExecutable,
-    policyRawExecutable: plan.policyArgv[0]?.trim(),
-    effectiveArgv,
-    wrapperChain: plan.wrapperChain,
-    policyBlocked: plan.policyBlocked,
-    blockedWrapper: plan.blockedWrapper,
+  const posixShell = isPosixScriptShell(rawExecutable);
+  const ambiguous = posixShell ? unresolvedLauncher(token, !options?.literalArgv) : undefined;
+  const resolutionOptions = {
     cwd,
     env,
-  });
+    literalArgv: options?.literalArgv,
+    useCache: plan.shellInlineCommand === null && posixShell ? false : options?.useCache,
+  };
+  const execution =
+    ambiguous ?? (await buildExecutableResolution(rawExecutable, resolutionOptions));
+  const policyRawExecutable = plan.policyArgv[0]?.trim();
+  return {
+    kind: "command",
+    execution,
+    policy:
+      policyRawExecutable && policyRawExecutable !== rawExecutable
+        ? await buildExecutableResolution(policyRawExecutable, resolutionOptions)
+        : execution,
+    effectiveArgv,
+    wrapperChain: plan.wrapperChain,
+    policyBlocked: plan.policyBlocked || Boolean(ambiguous),
+    blockedWrapper: plan.blockedWrapper,
+  };
+}
+
+export async function resolveExternalLauncher(
+  argv: string[],
+  params: { cwd?: string; env?: NodeJS.ProcessEnv; shellCommand: boolean },
+): Promise<ShellLauncher> {
+  const rawExecutable = argv[0] ?? "";
+  const execution =
+    unresolvedLauncher(rawExecutable, params.shellCommand) ??
+    (await buildExecutableResolution(rawExecutable, {
+      ...params,
+      useCache: false,
+      literalArgv: true,
+    }));
+  return { ...execution, argv };
+}
+
+export async function resolveExternalLaunchers(params: {
+  argv: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  shellCommand: boolean;
+  transport?: { argv: string[]; command: string };
+  wrapperArgv?: string[];
+}) {
+  const launchers: ShellLauncher[] = [];
+  let blocksScript = params.wrapperArgv !== undefined;
+  let loginTransport = false;
+  const collect = async (argv: string[], position: "outer" | "wrapper" | "command") => {
+    const plan = resolveExecWrapperTrustPlan(argv);
+    blocksScript ||= plan.policyBlocked;
+    if (position === "outer" && plan.shellInlineCommand === null) {
+      loginTransport = true;
+      blocksScript ||=
+        argv.length !== 3 ||
+        argv[0] !== "/bin/sh" ||
+        extractBindableShellWrapperInlineCommand(argv, params.transport?.command) === null;
+    }
+    const lookup = {
+      cwd: params.cwd,
+      env: params.env,
+      shellCommand: params.shellCommand && position !== "outer",
+    };
+    let shellPosition = lookup.shellCommand;
+    for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
+      if (
+        shellPosition &&
+        sourceArgv[0] === wrapper &&
+        (wrapper === "command" || wrapper === "exec")
+      ) {
+        blocksScript ||=
+          wrapper === "exec" && (sourceArgv[1] ?? "").startsWith("-") && sourceArgv[1] !== "--";
+        shellPosition = wrapper !== "exec";
+        continue;
+      }
+      blocksScript ||= shellPosition && wrapper === "builtin";
+      shellPosition = false;
+      launchers.push(await resolveExternalLauncher(sourceArgv, lookup));
+    }
+    if (position !== "command") {
+      launchers.push(await resolveExternalLauncher(plan.argv, lookup));
+    }
+  };
+  if (params.transport) {
+    await collect(params.transport.argv, "outer");
+  }
+  if (params.wrapperArgv) {
+    await collect(params.wrapperArgv, "wrapper");
+  }
+  await collect(params.argv, "command");
+  return { launchers, blocksScript, loginTransport };
 }
 
 function resolveExecutableCandidatePathFromResolution(
@@ -184,22 +312,28 @@ function resolveExecutableCandidatePathFromResolution(
   });
 }
 
+export async function resolveExecutableTrustPath(
+  resolution: ExecutableResolution | null | undefined,
+  cwd?: string,
+): Promise<string | undefined> {
+  const realPath = resolution?.resolvedRealPath?.trim();
+  if (realPath) {
+    return realPath;
+  }
+  const candidatePath = resolveExecutableCandidatePathFromResolution(resolution, cwd);
+  return (await resolveExecutableRealPath(candidatePath)) ?? candidatePath;
+}
+
 export function resolveExecutionTargetResolution(
   resolution: CommandResolution | ExecutableResolution | null,
 ): ExecutableResolution | null {
-  if (!resolution) {
-    return null;
-  }
-  return isCommandResolution(resolution) ? resolution.execution : resolution;
+  return resolution?.kind === "command" ? resolution.execution : (resolution ?? null);
 }
 
 export function resolvePolicyTargetResolution(
   resolution: CommandResolution | ExecutableResolution | null,
 ): ExecutableResolution | null {
-  if (!resolution) {
-    return null;
-  }
-  return isCommandResolution(resolution) ? resolution.policy : resolution;
+  return resolution?.kind === "command" ? resolution.policy : (resolution ?? null);
 }
 
 export function resolveExecutionTargetCandidatePath(
@@ -207,9 +341,16 @@ export function resolveExecutionTargetCandidatePath(
   cwd?: string,
 ): string | undefined {
   return resolveExecutableCandidatePathFromResolution(
-    isCommandResolution(resolution) ? resolution.execution : resolution,
+    resolveExecutionTargetResolution(resolution),
     cwd,
   );
+}
+
+export async function resolveExecutionTargetTrustPath(
+  resolution: CommandResolution | ExecutableResolution | null,
+  cwd?: string,
+): Promise<string | undefined> {
+  return resolveExecutableTrustPath(resolveExecutionTargetResolution(resolution), cwd);
 }
 
 export function resolvePolicyTargetCandidatePath(
@@ -217,79 +358,107 @@ export function resolvePolicyTargetCandidatePath(
   cwd?: string,
 ): string | undefined {
   return resolveExecutableCandidatePathFromResolution(
-    isCommandResolution(resolution) ? resolution.policy : resolution,
+    resolvePolicyTargetResolution(resolution),
     cwd,
   );
 }
 
-export function resolveApprovalAuditCandidatePath(
+export async function resolvePolicyTargetTrustPath(
+  resolution: CommandResolution | ExecutableResolution | null,
+  cwd?: string,
+): Promise<string | undefined> {
+  return resolveExecutableTrustPath(resolvePolicyTargetResolution(resolution), cwd);
+}
+
+export async function resolveApprovalAuditTrustPath(
   resolution: CommandResolution | null,
   cwd?: string,
-): string | undefined {
-  return resolvePolicyTargetCandidatePath(resolution, cwd);
+): Promise<string | undefined> {
+  return resolvePolicyTargetTrustPath(resolution, cwd);
 }
 
-// Legacy alias kept while callers migrate to explicit target naming.
-export function resolveAllowlistCandidatePath(
-  resolution: CommandResolution | ExecutableResolution | null,
-  cwd?: string,
-): string | undefined {
-  return resolveExecutionTargetCandidatePath(resolution, cwd);
+const LEGACY_HASHED_ARG_PATTERN_PREFIX = "sha256:argv:";
+const CWD_BOUND_HASHED_ARG_PATTERN_PREFIX = "sha256:cwd-argv:v1:";
+
+export function isGeneratedHashedArgPattern(value: string | null | undefined): boolean {
+  return (
+    typeof value === "string" &&
+    (value.startsWith(CWD_BOUND_HASHED_ARG_PATTERN_PREFIX) ||
+      value.startsWith(LEGACY_HASHED_ARG_PATTERN_PREFIX))
+  );
 }
 
-export function resolvePolicyAllowlistCandidatePath(
-  resolution: CommandResolution | ExecutableResolution | null,
-  cwd?: string,
-): string | undefined {
-  return resolvePolicyTargetCandidatePath(resolution, cwd);
+export function isCwdBoundHashedArgPattern(value: string | null | undefined): boolean {
+  return typeof value === "string" && value.startsWith(CWD_BOUND_HASHED_ARG_PATTERN_PREFIX);
 }
 
-// Strip trailing shell redirections (e.g. `2>&1`, `2>/dev/null`) so that
-// allow-always argPatterns built without them still match commands that include
-// them.  LLMs commonly add or omit these between runs of the same cron job.
-const TRAILING_SHELL_REDIRECTIONS_RE = /\s+(?:[12]>&[12]|[12]>\/dev\/null)\s*$/;
-
-function stripTrailingRedirections(value: string): string {
-  let prev = value;
-  while (true) {
-    const next = prev.replace(TRAILING_SHELL_REDIRECTIONS_RE, "");
-    if (next === prev) {
-      return next;
-    }
-    prev = next;
+export function classifyExecAllowlistScope(
+  entry: Pick<ExecAllowlistEntry, "pattern" | "source" | "argPattern">,
+): "command text" | "argv+cwd" | "argv" | "any args" | "inactive" {
+  const pattern = entry.pattern.trim();
+  const generated = entry.source === "allow-always";
+  if (generated && (pattern.startsWith("=command:") || pattern.startsWith("=node-command:"))) {
+    return "command text";
   }
+  const legacyHashed = entry.argPattern?.startsWith(LEGACY_HASHED_ARG_PATTERN_PREFIX) === true;
+  if (legacyHashed || (generated && !isCwdBoundHashedArgPattern(entry.argPattern))) {
+    return "inactive";
+  }
+  if (isCwdBoundHashedArgPattern(entry.argPattern)) {
+    return "argv+cwd";
+  }
+  return entry.argPattern ? "argv" : "any args";
 }
 
-function matchArgPattern(argPattern: string, argv: string[], platform?: string | null): boolean {
-  // Patterns built by buildArgPatternFromArgv use \x00 as the argument separator and
-  // always include a trailing \x00 sentinel so that every auto-generated pattern
-  // (including zero-arg "^\x00\x00$" and single-arg "^hello world\x00$") contains at
-  // least one \x00.  This lets matchArgPattern detect the join style unambiguously
-  // via .includes("\x00") without misidentifying anchored hand-authored patterns.
-  // Legacy hand-authored patterns use a plain space and contain no \x00.
-  // When \x00 style is active, a trailing \x00 is appended to the joined args string
-  // to match the sentinel embedded in the pattern.
-  //
-  // Zero args use a double sentinel "\x00\x00" to distinguish [] from [""] — both
-  // join to "" but must match different patterns ("^\x00\x00$" vs "^\x00$").
-  const sep = argPattern.includes("\x00") ? "\x00" : " ";
+function renderGeneratedArgPatternSubject(argv: string[]): string {
   const argsSlice = argv.slice(1);
+  return argsSlice.length === 0 ? "\x00\x00" : argsSlice.join("\x00") + "\x00";
+}
+
+function renderGeneratedHashedArgPatternSubject(argv: string[]): string {
+  const argsSlice = argv.slice(1);
+  return `${argsSlice.length}\x00${argsSlice
+    .map((arg) => `${Buffer.byteLength(arg, "utf8")}\x00${arg}\x00`)
+    .join("")}`;
+}
+
+function normalizeGrantCwd(cwd: string, platform?: string | null): string {
+  const effectivePlatform = normalizeLowercaseStringOrEmpty(platform ?? process.platform);
+  if (effectivePlatform.startsWith("win")) {
+    return path.win32.normalize(cwd).replaceAll("\\", "/");
+  }
+  // POSIX backslashes are literal. Older grants folded them to slashes, so the
+  // literal path may need reapproval and the slash spelling can still match.
+  return path.posix.normalize(cwd);
+}
+
+export function buildCwdBoundHashedArgPattern(
+  argv: string[],
+  cwd: string,
+  platform?: string | null,
+): string {
+  const normalizedCwd = normalizeGrantCwd(cwd, platform);
+  const subject = `${Buffer.byteLength(normalizedCwd, "utf8")}\x00${normalizedCwd}\x00${renderGeneratedHashedArgPatternSubject(argv)}`;
+  const digest = crypto.createHash("sha256").update(subject, "utf8").digest("hex");
+  return `${CWD_BOUND_HASHED_ARG_PATTERN_PREFIX}${digest}`;
+}
+
+function matchArgPattern(
+  argPattern: string,
+  regex: RegExp | null,
+  argv: string[],
+  platform?: string | null,
+): boolean {
+  if (!regex) {
+    return false;
+  }
+  const sep = argPattern.includes("\x00") ? "\x00" : " ";
   const argsString =
-    sep === "\x00"
-      ? argsSlice.length === 0
-        ? "\x00\x00" // zero args: double sentinel matches "^\x00\x00$" pattern
-        : argsSlice.join(sep) + sep // trailing sentinel to match pattern format
-      : argsSlice.join(sep);
+    sep === "\x00" ? renderGeneratedArgPatternSubject(argv) : argv.slice(1).join(sep);
   try {
-    const regex = new RegExp(argPattern);
     if (regex.test(argsString)) {
       return true;
     }
-    // On Windows, LLMs may use forward slashes (`C:/path`) or backslashes
-    // (`C:\path`) interchangeably.  Normalize to backslashes and retry so
-    // that an argPattern built from one style still matches the other.
-    // Use the caller-supplied target platform so Linux gateways evaluating
-    // Windows node commands also perform the normalization.
     const effectivePlatform = normalizeLowercaseStringOrEmpty(platform ?? process.platform);
     if (effectivePlatform.startsWith("win")) {
       const normalized = argsString.replace(/\//g, "\\");
@@ -297,22 +466,54 @@ function matchArgPattern(argPattern: string, argv: string[], platform?: string |
         return true;
       }
     }
-    // Retry after stripping trailing shell redirections (2>&1, etc.) so that
-    // patterns saved without them still match commands that include them.
-    // Only applies for space-joined (legacy hand-authored) patterns.  For
-    // \x00-joined auto-generated patterns, redirections are already blocked
-    // upstream by findWindowsUnsupportedToken, so any surviving 2>&1 token
-    // is a literal data argument and must not be stripped.
-    if (sep === " ") {
-      const stripped = stripTrailingRedirections(argsString);
-      if (stripped !== argsString && regex.test(stripped)) {
-        return true;
-      }
-    }
-    return false;
   } catch {
     return false;
   }
+  return false;
+}
+
+export function hasPathSelector(value: string): boolean {
+  return value.includes("/") || value.includes("\\") || value.includes("~");
+}
+
+const compiledAllowlistEntries = new WeakMap<
+  ExecAllowlistEntry,
+  {
+    pattern: string;
+    literal: boolean;
+    argPattern: string | undefined;
+    platform: NodeJS.Platform;
+    matches: (target: string) => boolean;
+    argRegex: RegExp | null;
+  }
+>();
+
+function prepareAllowlistEntry(entry: ExecAllowlistEntry, pattern: string) {
+  let prepared = compiledAllowlistEntries.get(entry);
+  const literal = entry.source === "allow-always" && path.isAbsolute(pattern);
+  if (
+    prepared?.pattern !== pattern ||
+    prepared.literal !== literal ||
+    prepared.argPattern !== entry.argPattern ||
+    prepared.platform !== process.platform
+  ) {
+    let argRegex: RegExp | null = null;
+    if (entry.argPattern && !isGeneratedHashedArgPattern(entry.argPattern)) {
+      try {
+        argRegex = new RegExp(entry.argPattern);
+      } catch {}
+    }
+    prepared = {
+      pattern,
+      literal,
+      argPattern: entry.argPattern,
+      platform: process.platform,
+      matches: compileExecAllowlistPattern(pattern, { literal }),
+      argRegex,
+    };
+    compiledAllowlistEntries.set(entry, prepared);
+  }
+  return prepared;
 }
 
 export function matchAllowlist(
@@ -320,126 +521,105 @@ export function matchAllowlist(
   resolution: ExecutableResolution | null,
   argv?: string[],
   platform?: string | null,
+  cwd?: string,
 ): ExecAllowlistEntry | null {
   if (!entries.length) {
     return null;
   }
-  // A bare "*" wildcard allows any parsed executable command.
-  // Check it before the resolvedPath guard so unresolved PATH lookups still
-  // match (for example platform-specific executables without known extensions).
-  const bareWild = entries.find((e) => e.pattern?.trim() === "*" && !e.argPattern);
-  if (bareWild && resolution) {
-    return bareWild;
+  for (const entry of entries) {
+    if (entry.pattern?.trim() === "*" && !entry.argPattern && entry.source !== "allow-always") {
+      if (resolution) {
+        return entry;
+      }
+      break;
+    }
   }
   if (!resolution?.resolvedPath) {
     return null;
   }
-  const resolvedPath = resolution.resolvedPath;
-  // argPattern matching is currently Windows-only.  On other platforms every
-  // path-matched entry is treated as a match regardless of argPattern, which
-  // preserves the pre-existing behaviour.
-  // Use the caller-supplied target platform rather than process.platform so that
-  // a Linux gateway evaluating a Windows node command applies argPattern correctly.
-  const effectivePlatform = platform ?? process.platform;
-  const useArgPattern = normalizeLowercaseStringOrEmpty(effectivePlatform).startsWith("win");
+  const trustPath = resolution.resolvedRealPath?.trim() || resolution.resolvedPath;
+  const allowBasename = !hasPathSelector(resolution.rawExecutable);
+  let resolvedBasename: string | undefined;
   let pathOnlyMatch: ExecAllowlistEntry | null = null;
+  let cwdBoundHash: string | undefined;
   for (const entry of entries) {
     const pattern = entry.pattern?.trim();
     if (!pattern) {
       continue;
     }
-    const hasPath = pattern.includes("/") || pattern.includes("\\") || pattern.includes("~");
-    if (!hasPath) {
+    const pathSelector = hasPathSelector(pattern);
+    if (!pathSelector && (pattern === "*" || !allowBasename)) {
       continue;
     }
-    if (!matchesExecAllowlistPattern(pattern, resolvedPath)) {
+    const { matches, argRegex } = prepareAllowlistEntry(entry, pattern);
+    const patternMatches = pathSelector
+      ? matches(trustPath)
+      : (resolution.executableName && matches(resolution.executableName)) ||
+        matches((resolvedBasename ??= path.basename(resolution.resolvedPath)));
+    if (!patternMatches) {
       continue;
-    }
-    if (!useArgPattern) {
-      // Non-Windows: first path match wins (legacy behaviour).
-      return entry;
     }
     if (!entry.argPattern) {
+      if (entry.source === "allow-always") {
+        continue;
+      }
       if (!pathOnlyMatch) {
         pathOnlyMatch = entry;
       }
       continue;
     }
-    // Entry has argPattern — check argv match.
-    if (argv && matchArgPattern(entry.argPattern, argv, platform)) {
+    if (!argv) {
+      continue;
+    }
+    if (isCwdBoundHashedArgPattern(entry.argPattern)) {
+      if (cwd === undefined) {
+        continue;
+      }
+      cwdBoundHash ??= buildCwdBoundHashedArgPattern(argv, cwd, platform);
+      if (entry.argPattern === cwdBoundHash) {
+        return entry;
+      }
+    } else if (
+      entry.source !== "allow-always" &&
+      matchArgPattern(entry.argPattern, argRegex, argv, platform)
+    ) {
       return entry;
     }
   }
   return pathOnlyMatch;
 }
 
-export type ExecArgvToken =
-  | {
-      kind: "empty";
-      raw: string;
-    }
-  | {
-      kind: "terminator";
-      raw: string;
-    }
-  | {
-      kind: "stdin";
-      raw: string;
-    }
-  | {
-      kind: "positional";
-      raw: string;
-    }
-  | {
-      kind: "option";
-      raw: string;
-      style: "long";
-      flag: string;
-      inlineValue?: string;
-    }
-  | {
-      kind: "option";
-      raw: string;
-      style: "short-cluster";
-      cluster: string;
-      flags: string[];
-    };
-
-/**
- * Tokenizes a single argv entry into a normalized option/positional model.
- * Consumers can share this model to keep argv parsing behavior consistent.
- */
-export function parseExecArgvToken(raw: string): ExecArgvToken {
+export function parseExecArgvToken(raw: string) {
   if (!raw) {
-    return { kind: "empty", raw };
+    return { kind: "empty" as const, raw };
   }
   if (raw === "--") {
-    return { kind: "terminator", raw };
+    return { kind: "terminator" as const, raw };
   }
   if (raw === "-") {
-    return { kind: "stdin", raw };
+    return { kind: "stdin" as const, raw };
   }
   if (!raw.startsWith("-")) {
-    return { kind: "positional", raw };
+    return { kind: "positional" as const, raw };
   }
   if (raw.startsWith("--")) {
     const eqIndex = raw.indexOf("=");
     if (eqIndex > 0) {
       return {
-        kind: "option",
+        kind: "option" as const,
         raw,
-        style: "long",
+        style: "long" as const,
         flag: raw.slice(0, eqIndex),
         inlineValue: raw.slice(eqIndex + 1),
       };
     }
-    return { kind: "option", raw, style: "long", flag: raw };
+    return { kind: "option" as const, raw, style: "long" as const, flag: raw };
   }
   const cluster = raw.slice(1);
   return {
-    kind: "option",
+    kind: "option" as const,
     raw,
-    style: "short-cluster",
+    style: "short-cluster" as const,
     cluster,
     flags: cluster.split("").map((entry) => `-${entry}`),
   };

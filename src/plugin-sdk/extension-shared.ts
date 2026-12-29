@@ -1,8 +1,11 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import type { z } from "zod";
-import { hasEnvHttpProxyConfigured } from "../infra/net/proxy-env.js";
-import { runPassiveAccountLifecycle } from "./channel-lifecycle.core.js";
-import { createLoggerBackedRuntime } from "./runtime-logger.js";
+import { resolveActiveManagedProxyTlsOptions } from "../infra/net/proxy/managed-proxy-undici.js";
+import { loadProxyline } from "../infra/net/proxyline-runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { createLoggerBackedRuntime } from "./runtime-logger.internal.js";
 export { safeParseJsonWithSchema, safeParseWithSchema } from "../utils/zod-parse.js";
+export { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
 
 type PassiveChannelStatusSnapshot = {
   configured?: boolean;
@@ -17,10 +20,6 @@ type PassiveChannelStatusSnapshot = {
 type TrafficStatusSnapshot = {
   lastInboundAt?: number | null;
   lastOutboundAt?: number | null;
-};
-
-type StoppableMonitor = {
-  stop: () => void;
 };
 
 type RequireOpenAllowFromFn = (params: {
@@ -56,26 +55,11 @@ export function buildPassiveProbedChannelStatusSummary<TExtra extends object>(
   };
 }
 
-export function buildTrafficStatusSummary<TSnapshot extends TrafficStatusSnapshot>(
-  snapshot?: TSnapshot | null,
-) {
+export function buildTrafficStatusSummary(snapshot?: TrafficStatusSnapshot | null) {
   return {
     lastInboundAt: snapshot?.lastInboundAt ?? null,
     lastOutboundAt: snapshot?.lastOutboundAt ?? null,
   };
-}
-
-export async function runStoppablePassiveMonitor<TMonitor extends StoppableMonitor>(params: {
-  abortSignal: AbortSignal;
-  start: () => Promise<TMonitor>;
-}): Promise<void> {
-  await runPassiveAccountLifecycle({
-    abortSignal: params.abortSignal,
-    start: params.start,
-    stop: async (monitor) => {
-      monitor.stop();
-    },
-  });
 }
 
 export function resolveLoggerBackedRuntime<TRuntime>(
@@ -127,13 +111,82 @@ export function coerceStatusIssueAccountId(value: unknown): string | undefined {
 }
 
 export function createDeferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
+  return createDeferredCore<T>();
+}
+
+const DEFAULT_PACKAGE_JSON_VERSION_CANDIDATES = [
+  "../package.json",
+  "./package.json",
+  "../../package.json",
+] as const;
+
+type PackageJsonRequire = (id: string) => unknown;
+
+type PluginConfigIssuePathSegment = string | number;
+
+type PluginConfigIssue = {
+  path: PluginConfigIssuePathSegment[];
+  message: string;
+};
+
+type PluginConfigIssueMessageOptions = {
+  invalidConfigMessage?: string;
+  unknownKeyMessage?: (key: string) => string;
+  rootInvalidTypeMessage?: string;
+};
+
+export function formatPluginConfigIssue(
+  issue: z.ZodIssue | undefined,
+  options?: PluginConfigIssueMessageOptions,
+): string {
+  if (!issue) {
+    return options?.invalidConfigMessage ?? "invalid config";
+  }
+  if (issue.code === "unrecognized_keys" && issue.keys.length > 0) {
+    return (
+      options?.unknownKeyMessage?.(expectDefined(issue.keys[0], "keys entry at 0")) ??
+      `unknown config key: ${issue.keys[0]}`
+    );
+  }
+  if (issue.code === "invalid_type" && issue.path.length === 0) {
+    return options?.rootInvalidTypeMessage ?? "expected config object";
+  }
+  return issue.message;
+}
+
+export function normalizePluginConfigIssuePath(
+  path: readonly unknown[],
+): PluginConfigIssuePathSegment[] {
+  return path.filter((segment): segment is PluginConfigIssuePathSegment => {
+    const kind = typeof segment;
+    return kind === "string" || kind === "number";
   });
-  return { promise, resolve, reject };
+}
+
+export function mapPluginConfigIssues(
+  issues: readonly z.ZodIssue[],
+  options?: PluginConfigIssueMessageOptions,
+): PluginConfigIssue[] {
+  return issues.map((issue) => ({
+    path: normalizePluginConfigIssuePath(issue.path),
+    message: formatPluginConfigIssue(issue, options),
+  }));
+}
+
+export function readPluginPackageVersion(params: {
+  require: PackageJsonRequire;
+  candidates?: readonly string[];
+  fallback?: string;
+}): string {
+  for (const candidate of params.candidates ?? DEFAULT_PACKAGE_JSON_VERSION_CANDIDATES) {
+    try {
+      const version = (params.require(candidate) as { version?: unknown }).version;
+      if (typeof version === "string" && version.trim().length > 0) {
+        return version;
+      }
+    } catch {}
+  }
+  return params.fallback ?? "unknown";
 }
 
 export async function resolveAmbientNodeProxyAgent<TAgent>(params?: {
@@ -141,13 +194,22 @@ export async function resolveAmbientNodeProxyAgent<TAgent>(params?: {
   onUsingProxy?: () => void;
   protocol?: "http" | "https";
 }): Promise<TAgent | undefined> {
-  if (!hasEnvHttpProxyConfigured(params?.protocol ?? "https")) {
+  const protocol = params?.protocol ?? "https";
+  const { createAmbientNodeProxyAgent, hasAmbientNodeProxyConfigured } = loadProxyline();
+  if (!hasAmbientNodeProxyConfigured({ protocol })) {
     return undefined;
   }
   try {
-    const { ProxyAgent } = await import("proxy-agent");
+    const proxyTls = resolveActiveManagedProxyTlsOptions();
+    const agent = createAmbientNodeProxyAgent({
+      protocol,
+      ...(proxyTls ? { proxyTls } : {}),
+    });
+    if (agent === undefined) {
+      return undefined;
+    }
     params?.onUsingProxy?.();
-    return new ProxyAgent() as TAgent;
+    return agent as TAgent;
   } catch (error) {
     params?.onError?.(error);
     return undefined;

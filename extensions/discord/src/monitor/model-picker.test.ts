@@ -1,35 +1,47 @@
-import { serializePayload } from "@buape/carbon";
 import { ComponentType } from "discord-api-types/v10";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-runtime";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { parseCustomId } from "../internal/components.base.js";
+import { serializePayload } from "../internal/discord.js";
 import {
-  DISCORD_CUSTOM_ID_MAX_CHARS,
-  DISCORD_MODEL_PICKER_MODEL_PAGE_SIZE,
-  DISCORD_MODEL_PICKER_PROVIDER_PAGE_SIZE,
-  DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX,
+  DISCORD_MODEL_PICKER_CUSTOM_ID_KEY,
   buildDiscordModelPickerCustomId,
+  createDiscordModelPickerModelToken,
+  createDiscordModelPickerRuntimeToken,
   getDiscordModelPickerModelPage,
   getDiscordModelPickerProviderPage,
-  loadDiscordModelPickerData,
-  parseDiscordModelPickerCustomId,
+  findProviderBucketLocation,
   parseDiscordModelPickerData,
+} from "./model-picker.state.js";
+import {
+  createFixtureRuntimeChoices,
+  createModelsProviderData,
+  setFixtureRuntimeChoices,
+} from "./model-picker.test-utils.js";
+import {
   renderDiscordModelPickerModelsView,
   renderDiscordModelPickerProvidersView,
   renderDiscordModelPickerRecentsView,
-  toDiscordModelPickerMessagePayload,
-} from "./model-picker.js";
-import { createModelsProviderData } from "./model-picker.test-utils.js";
+} from "./model-picker.view.js";
 
-const buildModelsProviderDataMock = vi.hoisted(() => vi.fn());
+const DISCORD_CUSTOM_ID_MAX_CHARS = 100;
+const DISCORD_MODEL_PICKER_MODEL_PAGE_SIZE = 25;
+const DISCORD_MODEL_PICKER_PROVIDER_PAGE_SIZE = 25;
+const DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX = 25;
 
-vi.mock("openclaw/plugin-sdk/models-provider-runtime", () => ({
-  buildModelsProviderData: buildModelsProviderDataMock,
-}));
+function parseDiscordModelPickerCustomId(customId: string) {
+  const parsed = parseCustomId(customId);
+  return parsed.key === DISCORD_MODEL_PICKER_CUSTOM_ID_KEY
+    ? parseDiscordModelPickerData(parsed.data)
+    : null;
+}
 
 type SerializedComponent = {
   type: number;
+  label?: string;
+  content?: string;
+  disabled?: boolean;
   custom_id?: string;
-  options?: Array<{ value: string; default?: boolean }>;
+  options?: Array<{ label?: string; value: string; default?: boolean }>;
   components?: SerializedComponent[];
 };
 
@@ -50,24 +62,99 @@ function extractContainerRows(components?: SerializedComponent[]): SerializedCom
   );
 }
 
-function renderModelsViewRows(
-  params: Parameters<typeof renderDiscordModelPickerModelsView>[0],
-): SerializedComponent[] {
-  const rendered = renderDiscordModelPickerModelsView(params);
-  const payload = serializePayload(toDiscordModelPickerMessagePayload(rendered)) as {
-    components?: SerializedComponent[];
-  };
-  return extractContainerRows(payload.components);
+type ModelsViewParams = Parameters<typeof renderDiscordModelPickerModelsView>[0];
+
+function pickerPayload(rendered: ReturnType<typeof renderDiscordModelPickerProvidersView>) {
+  return serializePayload(rendered) as { content?: string; components?: SerializedComponent[] };
 }
 
-function renderRecentsViewRows(
-  params: Parameters<typeof renderDiscordModelPickerRecentsView>[0],
-): SerializedComponent[] {
-  const rendered = renderDiscordModelPickerRecentsView(params);
-  const payload = serializePayload(toDiscordModelPickerMessagePayload(rendered)) as {
-    components?: SerializedComponent[];
+function renderProviderPayload(
+  params: Parameters<typeof renderDiscordModelPickerProvidersView>[0],
+) {
+  return pickerPayload(renderDiscordModelPickerProvidersView(params));
+}
+
+function renderModelsViewRows(params: ModelsViewParams) {
+  return extractContainerRows(pickerPayload(renderDiscordModelPickerModelsView(params)).components);
+}
+
+function renderRecentsViewRows(params: Parameters<typeof renderDiscordModelPickerRecentsView>[0]) {
+  return extractContainerRows(
+    pickerPayload(renderDiscordModelPickerRecentsView(params)).components,
+  );
+}
+
+function firstPageForLongUser(data: ModelsViewParams["data"], provider: string): ModelsViewParams {
+  return {
+    command: "models",
+    userId: "12345678901234567890",
+    data,
+    provider,
+    page: 1,
+    providerPage: 1,
   };
-  return extractContainerRows(payload.components);
+}
+
+function bucketedRecentsParams() {
+  return {
+    command: "model" as const,
+    userId: "12345678901234567890",
+    data: createModelsProviderData({ openai: numberedModels("model", 30) }),
+    provider: "openai",
+    page: 1,
+    providerPage: 1,
+    modelBucket: "21-30",
+    currentModel: "openai/model-21",
+    quickModels: ["openai/model-21"],
+  };
+}
+
+function stringSelect(row: SerializedComponent | undefined) {
+  return row?.components?.find(
+    (component) => component.type === DISCORD_STRING_SELECT_COMPONENT_TYPE,
+  );
+}
+
+function pendingModelData() {
+  return createModelsProviderData({
+    openai: ["gpt-4.1", "gpt-4o", "o3"],
+    anthropic: ["claude-sonnet-4-5"],
+  });
+}
+
+function renderPendingModelRows(data: ModelsViewParams["data"]) {
+  return renderModelsViewRows({
+    command: "models",
+    userId: "42",
+    data,
+    provider: "openai",
+    page: 1,
+    providerPage: 2,
+    currentModel: "openai/gpt-4o",
+    pendingModel: "openai/o3",
+    pendingModelIndex: 3,
+  });
+}
+
+function numberedModels(prefix: string, count: number) {
+  return Array.from({ length: count }, (_, i) => `${prefix}-${String(i + 1).padStart(2, "0")}`);
+}
+
+function numberedProviders(
+  count: number,
+  prefix = "provider",
+  entries: Record<string, string[]> = {},
+) {
+  for (let i = 1; i <= count; i += 1) {
+    entries[`${prefix}-${String(i).padStart(2, "0")}`] = [`model-${i}`];
+  }
+  return entries;
+}
+
+function bucketedProviderData() {
+  const entries = numberedProviders(30, "p");
+  entries["z-01"] = ["model-z"];
+  return createModelsProviderData(entries);
 }
 
 function requireValue<T>(value: T | null | undefined, message: string): T {
@@ -76,20 +163,6 @@ function requireValue<T>(value: T | null | undefined, message: string): T {
   }
   return value;
 }
-
-describe("loadDiscordModelPickerData", () => {
-  it("reuses buildModelsProviderData as source of truth with agent scope", async () => {
-    const expected = createModelsProviderData({ openai: ["gpt-4o"] });
-    const cfg = {} as OpenClawConfig;
-    buildModelsProviderDataMock.mockResolvedValue(expected);
-
-    const result = await loadDiscordModelPickerData(cfg, "support");
-
-    expect(buildModelsProviderDataMock).toHaveBeenCalledTimes(1);
-    expect(buildModelsProviderDataMock).toHaveBeenCalledWith(cfg, "support");
-    expect(result).toBe(expected);
-  });
-});
 
 describe("Discord model picker custom_id", () => {
   it("encodes and decodes command/provider/page/user context", () => {
@@ -114,45 +187,31 @@ describe("Discord model picker custom_id", () => {
     });
   });
 
-  it("parses component data payloads", () => {
-    const parsed = parseDiscordModelPickerData({
-      cmd: "model",
-      act: "back",
-      view: "providers",
-      u: "42",
-      p: "anthropic",
-      pg: "2",
-    });
-
-    expect(parsed).toEqual({
-      command: "model",
-      action: "back",
-      view: "providers",
-      userId: "42",
-      provider: "anthropic",
-      page: 2,
-    });
-  });
-
-  it("parses compact custom_id aliases", () => {
+  it("parses plus-signed compact numeric fields", () => {
     const parsed = parseDiscordModelPickerData({
       c: "models",
       a: "submit",
-      v: "models",
+      v: "recents",
       u: "42",
       p: "openai",
-      g: "3",
-      mi: "2",
+      g: "+03",
+      pp: "+02",
+      mi: "+07",
+      ri: "+04",
+      rs: "+01",
     });
 
     expect(parsed).toEqual({
       command: "models",
       action: "submit",
-      view: "models",
+      view: "recents",
       userId: "42",
       provider: "openai",
       page: 3,
-      modelIndex: 2,
+      providerPage: 2,
+      modelIndex: 7,
+      runtimeIndex: 4,
+      recentSlot: 1,
     });
   });
 
@@ -163,6 +222,7 @@ describe("Discord model picker custom_id", () => {
       view: "models",
       u: "42",
       p: "openai",
+      r: "codex",
       pg: "1",
       mi: "7",
     });
@@ -173,8 +233,30 @@ describe("Discord model picker custom_id", () => {
       view: "models",
       userId: "42",
       provider: "openai",
+      runtime: "codex",
       page: 1,
       modelIndex: 7,
+    });
+  });
+
+  it("does not coerce partial numeric custom_id fields", () => {
+    expect(
+      parseDiscordModelPickerData({
+        cmd: "models",
+        act: "submit",
+        view: "models",
+        u: "42",
+        p: "openai",
+        pg: "3next",
+        mi: "7model",
+      }),
+    ).toEqual({
+      command: "models",
+      action: "submit",
+      view: "models",
+      userId: "42",
+      provider: "openai",
+      page: 1,
     });
   });
 
@@ -220,6 +302,7 @@ describe("Discord model picker custom_id", () => {
   });
 
   it("keeps typical submit ids under Discord max length", () => {
+    const modelToken = createDiscordModelPickerModelToken("azure-openai-responses", "gpt-5.5");
     const customId = buildDiscordModelPickerCustomId({
       command: "models",
       action: "submit",
@@ -228,51 +311,19 @@ describe("Discord model picker custom_id", () => {
       page: 1,
       providerPage: 1,
       modelIndex: 10,
+      modelToken,
       userId: "12345678901234567890",
     });
 
     expect(customId.length).toBeLessThanOrEqual(DISCORD_CUSTOM_ID_MAX_CHARS);
+    const parsed = parseDiscordModelPickerCustomId(customId);
+    expect(parsed?.modelToken).toBe(modelToken);
+    expect(parsed?.modelIndex).toBeUndefined();
   });
 });
 
 describe("provider paging", () => {
-  it("keeps providers on a single page when count fits Discord button rows", () => {
-    const entries: Record<string, string[]> = {};
-    for (let i = 1; i <= DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX - 2; i += 1) {
-      entries[`provider-${String(i).padStart(2, "0")}`] = [`model-${i}`];
-    }
-    const data = createModelsProviderData(entries);
-
-    const page = getDiscordModelPickerProviderPage({ data, page: 1 });
-
-    expect(page.items).toHaveLength(DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX - 2);
-    expect(page.totalPages).toBe(1);
-    expect(page.pageSize).toBe(DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX);
-    expect(page.hasPrev).toBe(false);
-    expect(page.hasNext).toBe(false);
-  });
-
-  it("paginates providers when count exceeds one-page Discord button limits", () => {
-    const entries: Record<string, string[]> = {};
-    for (let i = 1; i <= DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX + 3; i += 1) {
-      entries[`provider-${String(i).padStart(2, "0")}`] = [`model-${i}`];
-    }
-    const data = createModelsProviderData(entries);
-
-    const page1 = getDiscordModelPickerProviderPage({ data, page: 1 });
-    const lastPage = getDiscordModelPickerProviderPage({ data, page: 99 });
-
-    expect(page1.items).toHaveLength(DISCORD_MODEL_PICKER_PROVIDER_PAGE_SIZE);
-    expect(page1.totalPages).toBe(2);
-    expect(page1.hasNext).toBe(true);
-
-    expect(lastPage.page).toBe(2);
-    expect(lastPage.items).toHaveLength(8);
-    expect(lastPage.hasPrev).toBe(true);
-    expect(lastPage.hasNext).toBe(false);
-  });
-
-  it("caps custom provider page size at Discord-safe max", () => {
+  it("uses Discord-safe provider pages with and without buckets", () => {
     const compactData = createModelsProviderData({
       anthropic: ["claude-sonnet-4-5"],
       openai: ["gpt-4o"],
@@ -281,62 +332,30 @@ describe("provider paging", () => {
     const compactPage = getDiscordModelPickerProviderPage({
       data: compactData,
       page: 1,
-      pageSize: 999,
     });
     expect(compactPage.pageSize).toBe(DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX);
+    expect(compactPage.buckets).toHaveLength(1);
+    expect(compactPage.bucket?.id).toBe("all");
 
-    const pagedEntries: Record<string, string[]> = {};
-    for (let i = 1; i <= DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX + 1; i += 1) {
-      pagedEntries[`provider-${String(i).padStart(2, "0")}`] = [`model-${i}`];
-    }
-    const pagedData = createModelsProviderData(pagedEntries);
+    const pagedData = createModelsProviderData(
+      numberedProviders(DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX + 1),
+    );
     const pagedPage = getDiscordModelPickerProviderPage({
       data: pagedData,
       page: 1,
-      pageSize: 999,
     });
-    expect(pagedPage.pageSize).toBe(DISCORD_MODEL_PICKER_PROVIDER_PAGE_SIZE);
+    expect(pagedPage.buckets.length).toBeGreaterThan(1);
+    expect(pagedPage.items.length).toBeLessThanOrEqual(
+      DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX,
+    );
   });
 });
 
 describe("model paging", () => {
-  it("sorts models and paginates with Discord select-option constraints", () => {
-    const models = Array.from(
-      { length: DISCORD_MODEL_PICKER_MODEL_PAGE_SIZE + 4 },
-      (_, idx) =>
-        `model-${String(DISCORD_MODEL_PICKER_MODEL_PAGE_SIZE + 4 - idx).padStart(2, "0")}`,
-    );
-    const data = createModelsProviderData({ openai: models });
-
-    const page1 = requireValue(
-      getDiscordModelPickerModelPage({ data, provider: "openai", page: 1 }),
-      "expected first model page for openai",
-    );
-    const page2 = requireValue(
-      getDiscordModelPickerModelPage({ data, provider: "openai", page: 2 }),
-      "expected second model page for openai",
-    );
-
-    expect(page1.items).toHaveLength(DISCORD_MODEL_PICKER_MODEL_PAGE_SIZE);
-    expect(page1.items[0]).toBe("model-01");
-    expect(page1.hasNext).toBe(true);
-
-    expect(page2.items).toHaveLength(4);
-    expect(page2.page).toBe(2);
-    expect(page2.hasPrev).toBe(true);
-    expect(page2.hasNext).toBe(false);
-  });
-
-  it("returns null for unknown provider", () => {
-    const data = createModelsProviderData({ anthropic: ["claude-sonnet-4-5"] });
-    const page = getDiscordModelPickerModelPage({ data, provider: "openai", page: 1 });
-    expect(page).toBeNull();
-  });
-
-  it("caps custom model page size at Discord select-option max", () => {
+  it("uses Discord select-option max for model pages", () => {
     const data = createModelsProviderData({ openai: ["gpt-4o", "gpt-4.1"] });
     const page = requireValue(
-      getDiscordModelPickerModelPage({ data, provider: "openai", pageSize: 999 }),
+      getDiscordModelPickerModelPage({ data, provider: "openai" }),
       "expected model page when provider exists",
     );
     expect(page.pageSize).toBe(DISCORD_MODEL_PICKER_MODEL_PAGE_SIZE);
@@ -345,25 +364,17 @@ describe("model paging", () => {
 
 describe("Discord model picker rendering", () => {
   it("renders provider view on one page when provider count is <= 25", () => {
-    const entries: Record<string, string[]> = {};
-    for (let i = 1; i <= 22; i += 1) {
-      entries[`provider-${String(i).padStart(2, "0")}`] = [`model-${i}`];
-    }
+    const entries = numberedProviders(22);
     entries["azure-openai-responses"] = ["gpt-4.1"];
     entries["vercel-ai-gateway"] = ["gpt-4o-mini"];
     const data = createModelsProviderData(entries);
 
-    const rendered = renderDiscordModelPickerProvidersView({
+    const payload = renderProviderPayload({
       command: "models",
       userId: "42",
       data,
       currentModel: "provider-01/model-1",
     });
-
-    const payload = serializePayload(toDiscordModelPickerMessagePayload(rendered)) as {
-      content?: string;
-      components?: SerializedComponent[];
-    };
 
     expect(payload.content).toBeUndefined();
     const firstComponent = requireValue(
@@ -373,177 +384,494 @@ describe("Discord model picker rendering", () => {
     expect(firstComponent.type).toBe(ComponentType.Container);
 
     const rows = extractContainerRows(payload.components);
-    expect(rows.length).toBeGreaterThan(0);
+    expect(rows).toHaveLength(1);
 
-    const rowProviderCounts = rows.map(
-      (row) =>
-        (row.components ?? []).filter((component) => {
-          const parsed = parseDiscordModelPickerCustomId(component.custom_id ?? "");
-          return parsed?.action === "provider";
-        }).length,
+    const providerSelect = requireValue(
+      stringSelect(rows[0]),
+      "provider view should render a provider select",
     );
-    expect(rowProviderCounts).toEqual([4, 5, 5, 5, 5]);
+    expect(providerSelect.options).toHaveLength(Object.keys(entries).length);
+    expect(providerSelect.options?.find((option) => option.value === "provider-01")?.default).toBe(
+      true,
+    );
 
-    const allButtons = rows.flatMap((row) => row.components ?? []);
-    const providerButtons = allButtons.filter((component) => {
-      const parsed = parseDiscordModelPickerCustomId(component.custom_id ?? "");
-      return parsed?.action === "provider";
-    });
-    expect(providerButtons).toHaveLength(Object.keys(entries).length);
-    expect(allButtons.some((component) => (component.custom_id ?? "").includes(";a=nav;"))).toBe(
-      false,
-    );
+    const providerState = parseDiscordModelPickerCustomId(providerSelect.custom_id ?? "");
+    expect(providerState?.action).toBe("provider");
+    expect(providerState?.view).toBe("models");
+
+    const customIds = rows
+      .flatMap((row) => row.components ?? [])
+      .map((component) => component.custom_id ?? "");
+    expect(customIds.filter((customId) => customId.includes(";a=nav;"))).toEqual([]);
   });
 
-  it("does not render navigation buttons even when provider count exceeds one page", () => {
-    const entries: Record<string, string[]> = {};
-    for (let i = 1; i <= DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX + 4; i += 1) {
-      entries[`provider-${String(i).padStart(2, "0")}`] = [`model-${i}`];
-    }
-    const data = createModelsProviderData(entries);
+  it("renders a bucket select when provider count exceeds the bucket threshold", () => {
+    const data = createModelsProviderData(
+      numberedProviders(DISCORD_MODEL_PICKER_PROVIDER_SINGLE_PAGE_MAX + 4),
+    );
 
-    const rendered = renderDiscordModelPickerProvidersView({
+    const payload = renderProviderPayload({
       command: "models",
       userId: "42",
       data,
       currentModel: "provider-01/model-1",
     });
 
-    const payload = serializePayload(toDiscordModelPickerMessagePayload(rendered)) as {
-      components?: SerializedComponent[];
-    };
-
     const rows = extractContainerRows(payload.components);
     expect(rows.length).toBeGreaterThan(0);
 
-    const allButtons = rows.flatMap((row) => row.components ?? []);
-    expect(allButtons.some((component) => (component.custom_id ?? "").includes(";a=nav;"))).toBe(
-      false,
+    const allComponents = rows.flatMap((row) => row.components ?? []);
+    const customIds = allComponents.map((component) => component.custom_id ?? "");
+    const bucketIds = customIds.filter((customId) => customId.includes(";a=bucket;"));
+    expect(bucketIds).toHaveLength(1);
+    expect(bucketIds[0]).toMatch(/a=bucket;v=providers;u=42/);
+  });
+
+  it("keeps astral provider bucket prefixes intact in rendered custom ids", () => {
+    const data = createModelsProviderData(
+      numberedProviders(30, "🧭-provider", { "a-provider": ["model-a"] }),
+    );
+    const page = getDiscordModelPickerProviderPage({ data, page: 1 });
+
+    expect(page.bucket?.id).toBe("a-🧭");
+    const payload = renderProviderPayload({
+      command: "models",
+      userId: "42",
+      data,
+    });
+    const providerSelect = requireValue(
+      extractContainerRows(payload.components)
+        .flatMap((row) => row.components ?? [])
+        .find((component) => component.custom_id?.includes(";a=provider;")),
+      "provider view should render a provider select",
+    );
+
+    expect(parseDiscordModelPickerCustomId(providerSelect.custom_id ?? "")?.providerBucket).toBe(
+      "a-🧭",
     );
   });
 
-  it("supports classic fallback rendering with content + action rows", () => {
-    const data = createModelsProviderData({ openai: ["gpt-4o"], anthropic: ["claude-sonnet-4-5"] });
-
-    const rendered = renderDiscordModelPickerProvidersView({
-      command: "model",
-      userId: "99",
-      data,
-      layout: "classic",
-    });
-
-    const payload = serializePayload(toDiscordModelPickerMessagePayload(rendered)) as {
-      content?: string;
-      components?: SerializedComponent[];
-    };
-
-    expect(payload.content).toContain("Model Picker");
-    const firstComponent = requireValue(
-      payload.components?.[0],
-      "classic provider view should render an action row",
+  it("keeps astral model bucket prefixes intact in rendered custom ids", () => {
+    const models = ["a-model", ...numberedModels("🧭-model", 30)];
+    const data = createModelsProviderData({ openai: models });
+    const page = requireValue(
+      getDiscordModelPickerModelPage({ data, provider: "openai", page: 1 }),
+      "model page should exist",
     );
-    expect(firstComponent.type).toBe(ComponentType.ActionRow);
-  });
 
-  it("preserves the stored model suffix spacing in Discord current-model text", () => {
-    const data = createModelsProviderData({ openai: [" gpt-5", "gpt-4o"] });
-
-    const rendered = renderDiscordModelPickerProvidersView({
-      command: "model",
-      userId: "99",
-      data,
-      currentModel: " OpenAI/ gpt-5 ",
-      layout: "classic",
-    });
-
-    const payload = serializePayload(toDiscordModelPickerMessagePayload(rendered)) as {
-      content?: string;
-    };
-
-    expect(payload.content).toContain("Current model: openai/ gpt-5");
-  });
-
-  it("renders model view with select menu and explicit submit button", () => {
-    const data = createModelsProviderData({
-      openai: ["gpt-4.1", "gpt-4o", "o3"],
-      anthropic: ["claude-sonnet-4-5"],
-    });
-
-    const rendered = renderDiscordModelPickerModelsView({
+    expect(page.bucket?.id).toBe("🧭");
+    const navStates = renderModelsViewRows({
       command: "models",
       userId: "42",
       data,
       provider: "openai",
       page: 1,
-      providerPage: 2,
-      currentModel: "openai/gpt-4o",
-      pendingModel: "openai/o3",
-      pendingModelIndex: 3,
+    })
+      .flatMap((row) => row.components ?? [])
+      .filter((component) => component.custom_id?.includes(";a=nav;"))
+      .map((component) => parseDiscordModelPickerCustomId(component.custom_id ?? ""));
+
+    expect(navStates.length).toBeGreaterThan(0);
+    expect(navStates.every((state) => state?.modelBucket === "🧭")).toBe(true);
+  });
+
+  it("model select customId stays under Discord's 100-char limit for long providers + 20-digit user ids", () => {
+    const models = numberedModels("qwen3", 30);
+    const data = createModelsProviderData({ "azure-openai-responses": models });
+
+    const rows = renderModelsViewRows({
+      ...firstPageForLongUser(data, "azure-openai-responses"),
+      providerBucket: "a-z",
+      modelBucket: "21-30",
+      pendingRuntime: "codex",
+    });
+    const allComponents = rows.flatMap((row) => row.components ?? []);
+    for (const component of allComponents) {
+      const id = component.custom_id ?? "";
+      expect(id.length).toBeLessThanOrEqual(DISCORD_CUSTOM_ID_MAX_CHARS);
+    }
+  });
+
+  it("runtime select preserves bucket state without exceeding Discord's customId limit", () => {
+    const models = numberedModels("qwen3", 30);
+    const data = createModelsProviderData({ google: models });
+    setFixtureRuntimeChoices(
+      data,
+      new Map([["google", createFixtureRuntimeChoices("google-gemini-cli")]]),
+    );
+
+    const rows = renderModelsViewRows({
+      ...firstPageForLongUser(data, "google"),
+      modelBucket: "21-30",
+      currentRuntime: "google-gemini-cli",
     });
 
-    const payload = serializePayload(toDiscordModelPickerMessagePayload(rendered)) as {
-      components?: SerializedComponent[];
-    };
+    const runtimeSelect = rows
+      .flatMap((row) => row.components ?? [])
+      .find((component) => {
+        const parsed = parseDiscordModelPickerCustomId(component.custom_id ?? "");
+        return parsed?.action === "runtime";
+      });
+    const runtimeCustomId = requireValue(
+      runtimeSelect?.custom_id,
+      "models view should render a runtime select",
+    );
+    const parsed = requireValue(
+      parseDiscordModelPickerCustomId(runtimeCustomId),
+      "runtime select custom id should parse",
+    );
 
+    expect(runtimeCustomId.length).toBeLessThanOrEqual(DISCORD_CUSTOM_ID_MAX_CHARS);
+    expect(parsed.modelBucket).toBe("21-30");
+    expect(parsed.runtime).toBeUndefined();
+  });
+
+  it("model bucket select keeps long runtime state compact", () => {
+    const models = numberedModels("qwen3", 30);
+    const data = createModelsProviderData({ "google-gemini-cli": models });
+    setFixtureRuntimeChoices(
+      data,
+      new Map([["google-gemini-cli", createFixtureRuntimeChoices("google-gemini-cli")]]),
+    );
+
+    const rows = renderModelsViewRows({
+      ...firstPageForLongUser(data, "google-gemini-cli"),
+      currentRuntime: "google-gemini-cli",
+      pendingRuntime: "google-gemini-cli",
+    });
+
+    const bucketSelect = rows
+      .flatMap((row) => row.components ?? [])
+      .find((component) => {
+        const parsed = parseDiscordModelPickerCustomId(component.custom_id ?? "");
+        return parsed?.action === "bucket" && parsed.view === "models";
+      });
+    const bucketCustomId = requireValue(
+      bucketSelect?.custom_id,
+      "models view should render a bucket select",
+    );
+    const parsed = requireValue(
+      parseDiscordModelPickerCustomId(bucketCustomId),
+      "bucket select custom id should parse",
+    );
+
+    expect(bucketCustomId.length).toBeLessThanOrEqual(DISCORD_CUSTOM_ID_MAX_CHARS);
+    expect(parsed.runtime).toBeUndefined();
+    expect(parsed.runtimeIndex).toBeUndefined();
+    expect(parsed.runtimeToken).toBe(createDiscordModelPickerRuntimeToken("google-gemini-cli"));
+  });
+
+  it("model pagination derives provider buckets to stay under Discord's customId limit", () => {
+    const models = [...numberedModels("a-model", 30), "b-model-01"];
+    const data = createModelsProviderData({ "azure-openai-responses": models });
+
+    const rows = renderModelsViewRows({
+      ...firstPageForLongUser(data, "azure-openai-responses"),
+      providerBucket: "a-z",
+      modelBucket: "a",
+    });
+
+    const navIds = rows
+      .flatMap((row) => row.components ?? [])
+      .map((component) => component.custom_id ?? "")
+      .filter((customId) => customId.includes(";a=nav;v=models;"));
+    expect(navIds.length).toBeGreaterThan(0);
+    for (const customId of navIds) {
+      expect(customId.length).toBeLessThanOrEqual(DISCORD_CUSTOM_ID_MAX_CHARS);
+      expect(customId).not.toContain(";pb=");
+      expect(customId).toContain(";mb=a");
+    }
+  });
+
+  it("provider pages use Discord's select-option cap when buckets are active", () => {
+    const data = bucketedProviderData();
+
+    const firstBucket = getDiscordModelPickerProviderPage({ data, page: 1, bucket: "p" });
+    expect(firstBucket.bucket?.id).toBe("p");
+    expect(firstBucket.pageSize).toBe(DISCORD_MODEL_PICKER_PROVIDER_PAGE_SIZE);
+    expect(firstBucket.items).toHaveLength(DISCORD_MODEL_PICKER_PROVIDER_PAGE_SIZE);
+    expect(firstBucket.totalPages).toBe(2);
+    expect(findProviderBucketLocation(data, "p-30")).toEqual({ bucket: "p", page: 2 });
+  });
+
+  it("sorts mixed-case model ids by the same key used for bucket labels", () => {
+    const models = [
+      "zulu-lower",
+      "MiniMaxAI/model",
+      "openai/model",
+      "Qwen/model",
+      "NousResearch/model",
+      ...numberedModels("camel", 25),
+    ];
+    const data = createModelsProviderData({ chutes: models });
+
+    const page = requireValue(
+      getDiscordModelPickerModelPage({ data, provider: "chutes", bucket: "m-z" }),
+      "model page should exist",
+    );
+    const rangeLabels = page.buckets
+      .map((bucket) => bucket.label)
+      .filter((label) => label.includes("–"));
+
+    expect(rangeLabels.every((label) => !/M–C|Q–N|O–C/u.test(label))).toBe(true);
+    expect(page.items.some((item) => item.startsWith("MiniMaxAI/"))).toBe(true);
+  });
+
+  it("provider select and pagination preserve the active provider bucket", () => {
+    const data = bucketedProviderData();
+
+    const payload = renderProviderPayload({
+      command: "models",
+      userId: "42",
+      data,
+      providerBucket: "p",
+    });
     const rows = extractContainerRows(payload.components);
+    const allComponents = rows.flatMap((row) => row.components ?? []);
+    const customIds = allComponents.map((component) => component.custom_id ?? "");
+
+    const providerActionIds = customIds.filter((customId) => customId.includes(";a=provider;"));
+    expect(providerActionIds).toHaveLength(1);
+    expect(providerActionIds[0]).toContain("pb=p");
+
+    const providerSelect = requireValue(
+      allComponents.find(
+        (component) =>
+          component.type === DISCORD_STRING_SELECT_COMPONENT_TYPE &&
+          component.custom_id?.includes(";a=provider;"),
+      ),
+      "provider view should render a provider select",
+    );
+    expect(providerSelect.options).toHaveLength(DISCORD_MODEL_PICKER_PROVIDER_PAGE_SIZE);
+
+    const navIds = customIds.filter((customId) => customId.includes(";a=nav;"));
+    expect(navIds.length).toBeGreaterThan(0);
+    for (const customId of navIds) {
+      expect(customId).toContain("pb=p");
+    }
+  });
+
+  it("preserves the stored model suffix spacing in Discord current-model text", () => {
+    const data = createModelsProviderData({ openai: [" gpt-5", "gpt-4o"] });
+
+    const payload = renderProviderPayload({
+      command: "model",
+      userId: "99",
+      data,
+      currentModel: " OpenAI/ gpt-5 ",
+    });
+    const text = payload.components
+      ?.flatMap((component) => component.components ?? [])
+      .map((component) => component.content ?? "")
+      .join("\n");
+
+    expect(text).toContain("Current model: openai/ gpt-5");
+  });
+
+  it("keeps provider navigation available when model bucketing drops the provider select", () => {
+    const models = numberedModels("qwen3", 30);
+    const providerEntries = Object.fromEntries(
+      Array.from({ length: 30 }, (_, i) => [
+        `provider-${String(i + 1).padStart(2, "0")}`,
+        ["model"],
+      ]),
+    );
+    const data = createModelsProviderData({ ...providerEntries, vllm: models });
+    const providerBucket = requireValue(
+      findProviderBucketLocation(data, "vllm")?.bucket,
+      "test data should bucket the selected provider",
+    );
+
+    const rows = renderModelsViewRows({
+      ...firstPageForLongUser(data, "vllm"),
+      providerBucket,
+      modelBucket: "21-30",
+    });
+
+    const providerSelect = rows
+      .flatMap((row) => row.components ?? [])
+      .find(
+        (component) =>
+          component.type === DISCORD_STRING_SELECT_COMPONENT_TYPE &&
+          component.options?.some((option) => option.value === "vllm"),
+      );
+    expect(providerSelect).toBeUndefined();
+
+    const buttons = rows.at(-1)?.components ?? [];
+    const providersButton = requireValue(
+      buttons.find((button) => button.custom_id?.includes(";a=back;v=providers;")),
+      "bucketed model view should render a providers button",
+    );
+    const state = requireValue(
+      parseDiscordModelPickerCustomId(providersButton.custom_id ?? ""),
+      "providers button custom id should parse",
+    );
+    expect(state.action).toBe("back");
+    expect(state.view).toBe("providers");
+    expect(state.providerBucket).toBe(providerBucket);
+    expect((providersButton.custom_id ?? "").length).toBeLessThanOrEqual(
+      DISCORD_CUSTOM_ID_MAX_CHARS,
+    );
+  });
+
+  it.each(["llama3.2:latest", "a".repeat(100), "a".repeat(101), "😀".repeat(80), "😀".repeat(101)])(
+    "bounds select labels by code point and tokenizes model %s",
+    (model) => {
+      const data = createModelsProviderData({ ollama: [model] });
+      const select = requireValue(
+        renderModelsViewRows({
+          command: "model",
+          userId: "owner",
+          data,
+          provider: "ollama",
+          currentModel: `ollama/${model}`,
+        })
+          .flatMap((row) => row.components ?? [])
+          .find((component) =>
+            component.options?.some(
+              (option) => option.label === Array.from(model).slice(0, 100).join(""),
+            ),
+          ),
+        "model select should be rendered",
+      );
+      expect(select.options).toEqual([
+        {
+          label: Array.from(model).slice(0, 100).join(""),
+          value: createDiscordModelPickerModelToken("ollama", model),
+          default: true,
+        },
+      ]);
+      expect(parseDiscordModelPickerCustomId(select.custom_id ?? "")?.action).toBe("pick");
+    },
+  );
+
+  it("renders model view with select menu and explicit submit button", () => {
+    const data = pendingModelData();
+
+    const rows = renderPendingModelRows(data);
     expect(rows).toHaveLength(3);
 
-    const providerSelect = rows[0]?.components?.find(
-      (component) => component.type === DISCORD_STRING_SELECT_COMPONENT_TYPE,
-    );
+    const providerSelect = stringSelect(rows[0]);
     if (!providerSelect) {
       throw new Error("models view did not render a provider select");
     }
     expect(providerSelect.options?.length).toBe(2);
-    expect(providerSelect.options?.find((option) => option.value === "openai")?.default).toBe(true);
+    const openaiProviderOption = providerSelect.options?.find(
+      (option) => option.value === "openai",
+    );
+    expect(openaiProviderOption?.default).toBe(true);
     const parsedProviderState = parseDiscordModelPickerCustomId(providerSelect.custom_id ?? "");
     expect(parsedProviderState?.action).toBe("provider");
 
-    const modelSelect = rows[1]?.components?.find(
-      (component) => component.type === DISCORD_STRING_SELECT_COMPONENT_TYPE,
-    );
+    const modelSelect = stringSelect(rows[1]);
     if (!modelSelect) {
       throw new Error("models view did not render a model select");
     }
     expect(modelSelect.options?.length).toBe(3);
-    expect(modelSelect.options?.find((option) => option.value === "o3")?.default).toBe(true);
+    const o3ModelOption = modelSelect.options?.find(
+      (option) => option.value === createDiscordModelPickerModelToken("openai", "o3"),
+    );
+    expect(o3ModelOption?.default).toBe(true);
 
     const parsedModelSelectState = parseDiscordModelPickerCustomId(modelSelect.custom_id ?? "");
-    expect(parsedModelSelectState?.action).toBe("model");
+    expect(parsedModelSelectState?.action).toBe("pick");
     expect(parsedModelSelectState?.provider).toBe("openai");
 
     const navButtons = rows[2]?.components ?? [];
-    expect(navButtons).toHaveLength(3);
+    expect(navButtons).toHaveLength(4);
 
-    const cancelState = parseDiscordModelPickerCustomId(navButtons[0]?.custom_id ?? "");
+    const providersState = parseDiscordModelPickerCustomId(navButtons[0]?.custom_id ?? "");
+    expect(providersState?.action).toBe("back");
+    expect(providersState?.view).toBe("providers");
+    expect(providersState?.page).toBe(1);
+
+    const cancelState = parseDiscordModelPickerCustomId(navButtons[1]?.custom_id ?? "");
     expect(cancelState?.action).toBe("cancel");
 
-    const resetState = parseDiscordModelPickerCustomId(navButtons[1]?.custom_id ?? "");
+    const resetState = parseDiscordModelPickerCustomId(navButtons[2]?.custom_id ?? "");
     expect(resetState?.action).toBe("reset");
     expect(resetState?.provider).toBe("openai");
 
-    const submitState = parseDiscordModelPickerCustomId(navButtons[2]?.custom_id ?? "");
+    const submitState = parseDiscordModelPickerCustomId(navButtons[3]?.custom_id ?? "");
     expect(submitState?.action).toBe("submit");
     expect(submitState?.provider).toBe("openai");
-    expect(submitState?.modelIndex).toBe(3);
+    expect(submitState?.modelIndex).toBeUndefined();
+    expect(submitState?.modelToken).toBe(createDiscordModelPickerModelToken("openai", "o3"));
+  });
+
+  it("defaults the runtime picker to the first effective runtime choice", () => {
+    const data = pendingModelData();
+    setFixtureRuntimeChoices(data, new Map([["openai", createFixtureRuntimeChoices("codex")]]));
+
+    const rows = renderPendingModelRows(data);
+
+    expect(rows).toHaveLength(4);
+    const runtimeSelect = stringSelect(rows[1]);
+    if (!runtimeSelect) {
+      throw new Error("models view did not render a runtime select");
+    }
+    expect(runtimeSelect.options?.find((option) => option.value === "codex")?.default).toBe(true);
+    expect(runtimeSelect.options?.find((option) => option.value === "openclaw")?.default).toBe(
+      false,
+    );
+
+    const modelSelect = stringSelect(rows[2]);
+    const parsedModelSelectState = parseDiscordModelPickerCustomId(modelSelect?.custom_id ?? "");
+    expect(parsedModelSelectState?.runtime).toBeUndefined();
+
+    const navButtons = rows[3]?.components ?? [];
+    const submitState = parseDiscordModelPickerCustomId(navButtons.at(-1)?.custom_id ?? "");
+    expect(submitState?.action).toBe("submit");
+    expect(submitState?.runtime).toBeUndefined();
+    expect(submitState?.modelIndex).toBeUndefined();
+    expect(submitState?.modelToken).toBe(createDiscordModelPickerModelToken("openai", "o3"));
+  });
+
+  it("carries only explicit runtime picker state into model submit ids", () => {
+    const data = createModelsProviderData({
+      openai: ["gpt-4.1", "gpt-4o"],
+    });
+    setFixtureRuntimeChoices(data, new Map([["openai", createFixtureRuntimeChoices("codex")]]));
+
+    const rows = renderModelsViewRows({
+      command: "models",
+      userId: "42",
+      data,
+      provider: "openai",
+      currentModel: "openai/gpt-4.1",
+      pendingModel: "openai/gpt-4o",
+      pendingModelIndex: 2,
+      pendingRuntime: "openclaw",
+    });
+
+    const modelSelect = stringSelect(rows[2]);
+    const modelSelectState = parseDiscordModelPickerCustomId(modelSelect?.custom_id ?? "");
+    expect(modelSelectState?.runtime).toBeUndefined();
+    expect(modelSelectState?.runtimeIndex).toBeUndefined();
+    expect(modelSelectState?.runtimeToken).toBe("lqS8JgJl");
+    const submitState = parseDiscordModelPickerCustomId(
+      rows[3]?.components?.at(-1)?.custom_id ?? "",
+    );
+    expect(submitState?.runtime).toBeUndefined();
+    expect(submitState?.runtimeIndex).toBeUndefined();
+    expect(submitState?.runtimeToken).toBe("lqS8JgJl");
+    const resetState = parseDiscordModelPickerCustomId(rows[3]?.components?.[2]?.custom_id ?? "");
+    expect(resetState?.action).toBe("reset");
+    expect(resetState?.runtime).toBeUndefined();
+    expect(resetState?.runtimeIndex).toBeUndefined();
+    expect(resetState?.runtimeToken).toBe("lqS8JgJl");
   });
 
   it("renders not-found model view with a back button", () => {
     const data = createModelsProviderData({ openai: ["gpt-4o"] });
 
-    const rendered = renderDiscordModelPickerModelsView({
+    const rows = renderModelsViewRows({
       command: "model",
       userId: "42",
       data,
       provider: "does-not-exist",
       providerPage: 3,
     });
-
-    const payload = serializePayload(toDiscordModelPickerMessagePayload(rendered)) as {
-      components?: SerializedComponent[];
-    };
-
-    const rows = extractContainerRows(payload.components);
     expect(rows).toHaveLength(1);
 
     const backButton = requireValue(
@@ -561,129 +889,90 @@ describe("Discord model picker rendering", () => {
     expect(state.page).toBe(3);
   });
 
-  it("shows Recents button when quickModels are provided", () => {
-    const data = createModelsProviderData({
-      openai: ["gpt-4.1", "gpt-4o"],
-      anthropic: ["claude-sonnet-4-5"],
-    });
-
-    const rows = renderModelsViewRows({
-      command: "model",
-      userId: "42",
-      data,
-      provider: "openai",
-      page: 1,
-      providerPage: 1,
-      currentModel: "openai/gpt-4o",
-      quickModels: ["openai/gpt-4o", "anthropic/claude-sonnet-4-5"],
-    });
-    const buttonRow = rows[2];
-    const buttons = buttonRow?.components ?? [];
-    expect(buttons).toHaveLength(4);
-
-    const favoritesState = requireValue(
-      parseDiscordModelPickerCustomId(buttons[2]?.custom_id ?? ""),
+  it("preserves the active model bucket when opening Recents", () => {
+    const rows = renderModelsViewRows(bucketedRecentsParams());
+    const buttonRow = rows.at(-1);
+    const recentsButton = requireValue(
+      buttonRow?.components?.find(
+        (button) => parseDiscordModelPickerCustomId(button.custom_id ?? "")?.action === "recents",
+      ),
+      "models view should render Recents button",
+    );
+    const state = requireValue(
+      parseDiscordModelPickerCustomId(recentsButton.custom_id ?? ""),
       "recents button custom id should parse",
     );
-    expect(favoritesState.action).toBe("recents");
-    expect(favoritesState.view).toBe("recents");
-  });
 
-  it("omits Recents button when no quickModels", () => {
-    const data = createModelsProviderData({
-      openai: ["gpt-4.1", "gpt-4o"],
-    });
-
-    const rows = renderModelsViewRows({
-      command: "model",
-      userId: "42",
-      data,
-      provider: "openai",
-      page: 1,
-      providerPage: 1,
-      currentModel: "openai/gpt-4o",
-    });
-    const buttonRow = rows[2];
-    const buttons = buttonRow?.components ?? [];
-    expect(buttons).toHaveLength(3);
-
-    const allActions = buttons.map(
-      (b) => parseDiscordModelPickerCustomId(b?.custom_id ?? "")?.action,
-    );
-    expect(allActions).not.toContain("recents");
+    expect(state.action).toBe("recents");
+    expect(state.view).toBe("recents");
+    expect(state.modelBucket).toBe("21-30");
+    expect((recentsButton.custom_id ?? "").length).toBeLessThanOrEqual(DISCORD_CUSTOM_ID_MAX_CHARS);
   });
 });
 
 describe("Discord model picker recents view", () => {
-  it("renders one button per model with back button after divider", () => {
-    const data = createModelsProviderData({
-      openai: ["gpt-4.1", "gpt-4o"],
-      anthropic: ["claude-sonnet-4-5"],
-    });
-
-    // Default is openai/gpt-4.1 (first key in entries).
-    // Neither quickModel matches, so no deduping — 1 default + 2 recents + 1 back = 4 rows.
-    const rows = renderRecentsViewRows({
+  function renderRecentsWithAnthropic(openai: string[]) {
+    return renderRecentsViewRows({
       command: "model",
       userId: "42",
-      data,
+      data: createModelsProviderData({ openai, anthropic: ["claude-sonnet-4-5"] }),
       quickModels: ["openai/gpt-4o", "anthropic/claude-sonnet-4-5"],
       currentModel: "openai/gpt-4o",
     });
+  }
+
+  function recentsButtonState(button: SerializedComponent | undefined, message: string) {
+    return requireValue(parseDiscordModelPickerCustomId(button?.custom_id ?? ""), message);
+  }
+
+  it("renders one button per model with back button after divider", () => {
+    const rows = renderRecentsWithAnthropic(["gpt-4.1", "gpt-4o"]);
     expect(rows).toHaveLength(4);
 
-    // First row: default model button (slot 1).
     const defaultBtn = requireValue(
       rows[0]?.components?.[0],
       "recents view should render a default model button",
     );
     expect(defaultBtn.type).toBe(ComponentType.Button);
-    const defaultState = requireValue(
-      parseDiscordModelPickerCustomId(defaultBtn.custom_id ?? ""),
+    const defaultState = recentsButtonState(
+      defaultBtn,
       "default recents button custom id should parse",
     );
     expect(defaultState.action).toBe("submit");
     expect(defaultState.view).toBe("recents");
-    expect(defaultState.recentSlot).toBe(1);
+    expect(defaultState.recentSlot).toBeUndefined();
+    expect(defaultState.modelToken).toBe(createDiscordModelPickerModelToken("openai", "gpt-4.1"));
 
-    // Second row: first recent (slot 2).
     const recentBtn1 = requireValue(
       rows[1]?.components?.[0],
       "recents view should render first recent button",
     );
-    const recentState1 = requireValue(
-      parseDiscordModelPickerCustomId(recentBtn1.custom_id ?? ""),
-      "first recent custom id should parse",
-    );
-    expect(recentState1.recentSlot).toBe(2);
+    const recentState1 = recentsButtonState(recentBtn1, "first recent custom id should parse");
+    expect(recentState1.recentSlot).toBeUndefined();
+    expect(recentState1.modelToken).toBe(createDiscordModelPickerModelToken("openai", "gpt-4o"));
 
-    // Third row: second recent (slot 3).
     const recentBtn2 = requireValue(
       rows[2]?.components?.[0],
       "recents view should render second recent button",
     );
-    const recentState2 = requireValue(
-      parseDiscordModelPickerCustomId(recentBtn2.custom_id ?? ""),
-      "second recent custom id should parse",
+    const recentState2 = recentsButtonState(recentBtn2, "second recent custom id should parse");
+    expect(recentState2.recentSlot).toBeUndefined();
+    expect(recentState2.modelToken).toBe(
+      createDiscordModelPickerModelToken("anthropic", "claude-sonnet-4-5"),
     );
-    expect(recentState2.recentSlot).toBe(3);
 
-    // Fourth row (after divider): Back button.
     const backBtn = requireValue(
       rows[3]?.components?.[0],
       "recents view should render a back button",
     );
-    const backState = requireValue(
-      parseDiscordModelPickerCustomId(backBtn.custom_id ?? ""),
-      "recents back button custom id should parse",
-    );
+    const backState = recentsButtonState(backBtn, "recents back button custom id should parse");
     expect(backState.action).toBe("back");
     expect(backState.view).toBe("models");
   });
 
-  it("includes (default) suffix on default model button label", () => {
+  it("preserves explicit runtime state only on recents back buttons", () => {
     const data = createModelsProviderData({
-      openai: ["gpt-4o"],
+      openai: ["gpt-4.1", "gpt-4o"],
     });
 
     const rows = renderRecentsViewRows({
@@ -692,41 +981,136 @@ describe("Discord model picker recents view", () => {
       data,
       quickModels: ["openai/gpt-4o"],
       currentModel: "openai/gpt-4o",
+      runtime: "codex",
     });
-    const defaultBtn = requireValue(
-      rows[0]?.components?.[0] as { label?: string } | undefined,
-      "recents default row should include a button",
+
+    const defaultState = recentsButtonState(
+      rows[0]?.components?.[0],
+      "default recents button custom id should parse",
     );
-    expect(defaultBtn.label).toContain("(default)");
+    const recentState = recentsButtonState(
+      rows[1]?.components?.[0],
+      "recent model button custom id should parse",
+    );
+    const backState = recentsButtonState(
+      rows[2]?.components?.[0],
+      "recents back button custom id should parse",
+    );
+
+    expect(defaultState.runtime).toBe("codex");
+    expect(recentState.runtime).toBe("codex");
+    expect(backState.runtime).toBe("codex");
+  });
+
+  it("preserves the browse model bucket on recents back buttons", () => {
+    const rows = renderRecentsViewRows(bucketedRecentsParams());
+
+    const backState = recentsButtonState(
+      rows.at(-1)?.components?.[0],
+      "recents back button custom id should parse",
+    );
+
+    expect(backState.action).toBe("back");
+    expect(backState.view).toBe("models");
+    expect(backState.modelBucket).toBe("21-30");
+  });
+
+  it("keeps compact runtime state on recents buttons under the customId limit", () => {
+    const data = createModelsProviderData({
+      "google-gemini-cli": ["qwen3-01", "qwen3-02"],
+    });
+
+    const rows = renderRecentsViewRows({
+      command: "model",
+      userId: "12345678901234567890",
+      data,
+      quickModels: ["google-gemini-cli/qwen3-02"],
+      currentModel: "google-gemini-cli/qwen3-02",
+      provider: "google-gemini-cli",
+      runtimeToken: "runtime1",
+    });
+
+    const states = rows.map((row) => {
+      const customId = requireValue(row.components?.[0]?.custom_id, "recents row custom id");
+      expect(customId.length).toBeLessThanOrEqual(DISCORD_CUSTOM_ID_MAX_CHARS);
+      return requireValue(
+        parseDiscordModelPickerCustomId(customId),
+        "recents custom id should parse",
+      );
+    });
+    expect(states[0]?.runtimeToken).toBe("runtime1");
+    expect(states[1]?.runtimeToken).toBe("runtime1");
+    expect(states[2]?.runtimeToken).toBe("runtime1");
   });
 
   it("deduplicates recents that match the default model", () => {
-    const data = createModelsProviderData({
-      openai: ["gpt-4o"],
-      anthropic: ["claude-sonnet-4-5"],
-    });
-    // Default is openai/gpt-4o (first key). quickModels contains the default.
-    const rows = renderRecentsViewRows({
-      command: "model",
-      userId: "42",
-      data,
-      quickModels: ["openai/gpt-4o", "anthropic/claude-sonnet-4-5"],
-      currentModel: "openai/gpt-4o",
-    });
-    // 1 default + 1 deduped recent + 1 back = 3 rows (openai/gpt-4o not shown twice)
+    const rows = renderRecentsWithAnthropic(["gpt-4o"]);
     expect(rows).toHaveLength(3);
 
     const defaultBtn = requireValue(
-      rows[0]?.components?.[0] as { label?: string } | undefined,
+      rows[0]?.components?.[0],
       "deduped recents should keep the default button",
     );
     expect(defaultBtn.label).toContain("openai/gpt-4o");
     expect(defaultBtn.label).toContain("(default)");
 
     const recentBtn = requireValue(
-      rows[1]?.components?.[0] as { label?: string } | undefined,
+      rows[1]?.components?.[0],
       "deduped recents should keep the non-default recent button",
     );
     expect(recentBtn.label).toContain("anthropic/claude-sonnet-4-5");
   });
+});
+
+describe("model-specific runtime view", () => {
+  const builtin = { id: "openclaw", label: "OpenClaw", description: "Built-in runtime" };
+  const native = { id: "codex", label: "Codex", description: "Native runtime" };
+  it("renders the selected model's choices instead of the provider union", () => {
+    const data = {
+      ...createModelsProviderData({ openai: ["gpt-4o", "gpt-4.1"] }),
+      runtimeChoicesByProvider: new Map([["openai", [native, builtin]]]),
+      runtimeChoicesByModel: new Map([
+        ["openai/gpt-4o", [builtin]],
+        ["openai/gpt-4.1", [native]],
+      ]),
+      isCurrent: () => true,
+    };
+    const rows = renderModelsViewRows({
+      command: "model",
+      userId: "owner",
+      data,
+      provider: "openai",
+      currentModel: "openai/gpt-4o",
+      pendingModel: "openai/gpt-4o",
+      pendingModelIndex: 2,
+    });
+    const runtime = rows
+      .flatMap((row) => row.components ?? [])
+      .find((c) => parseDiscordModelPickerCustomId(c.custom_id ?? "")?.action === "runtime");
+    expect(runtime).toBeUndefined();
+  });
+  it.each(["unknown", "empty", "retired"])(
+    "disables Submit for %s model runtime choices",
+    (mode) => {
+      const data = {
+        ...createModelsProviderData({ openai: ["gpt-4o"] }),
+        runtimeChoicesByProvider: new Map([["openai", [builtin]]]),
+        runtimeChoicesByModel: new Map(
+          mode === "unknown" ? [] : [["openai/gpt-4o", mode === "empty" ? [] : [builtin]]],
+        ),
+        isCurrent: () => mode !== "retired",
+      };
+      const rows = renderModelsViewRows({
+        command: "model",
+        userId: "owner",
+        data,
+        provider: "openai",
+        pendingModel: "openai/gpt-4o",
+        pendingModelIndex: 1,
+      });
+      expect(
+        rows.flatMap((row) => row.components ?? []).find((c) => c.label === "Submit")?.disabled,
+      ).toBe(true);
+    },
+  );
 });

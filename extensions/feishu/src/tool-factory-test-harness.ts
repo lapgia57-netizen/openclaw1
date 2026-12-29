@@ -1,11 +1,14 @@
+import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 
-type ToolContextLike = {
-  agentAccountId?: string;
-};
+type ToolContextLike = Pick<
+  OpenClawPluginToolContext,
+  "agentAccountId" | "config" | "runtimeConfig"
+>;
 
 export type ToolLike = {
   name: string;
+  parameters?: unknown;
   execute: (
     toolCallId: string,
     params: unknown,
@@ -33,6 +36,7 @@ function asToolLike(tool: unknown, fallbackName?: string): ToolLike {
   }
   return {
     name,
+    parameters: candidate.parameters,
     execute: (toolCallId, params) => execute(toolCallId, params),
   };
 }
@@ -75,5 +79,6 @@ export function createToolFactoryHarness(cfg: OpenClawPluginApi["config"]) {
   return {
     api: api as OpenClawPluginApi,
     resolveTool,
+    registered,
   };
 }

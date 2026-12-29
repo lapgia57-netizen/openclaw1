@@ -3,70 +3,27 @@ summary: "Plugin manifest + JSON schema requirements (strict config validation)"
 read_when:
   - You are building an OpenClaw plugin
   - You need to ship a plugin config schema or debug plugin validation errors
-title: "Plugin Manifest"
+title: "Plugin manifest"
 ---
 
-# Plugin manifest (openclaw.plugin.json)
+Every native OpenClaw plugin **must** ship `openclaw.plugin.json` in the **plugin root**. OpenClaw reads it to discover the plugin and validate its configuration **without executing plugin code**. A missing or invalid manifest is a plugin error and blocks config validation.
 
-This page is for the **native OpenClaw plugin manifest** only.
+Compatible bundles use their own manifest files, which OpenClaw detects but does not validate against this schema. See [Plugin bundles](/plugins/bundles):
 
-For compatible bundle layouts, see [Plugin bundles](/plugins/bundles).
-
-Compatible bundle formats use different manifest files:
-
-- Codex bundle: `.codex-plugin/plugin.json`
-- Claude bundle: `.claude-plugin/plugin.json` or the default Claude component
-  layout without a manifest
-- Cursor bundle: `.cursor-plugin/plugin.json`
-
-OpenClaw auto-detects those bundle layouts too, but they are not validated
-against the `openclaw.plugin.json` schema described here.
-
-For compatible bundles, OpenClaw currently reads bundle metadata plus declared
-skill roots, Claude command roots, Claude bundle `settings.json` defaults,
-Claude bundle LSP defaults, and supported hook packs when the layout matches
-OpenClaw runtime expectations.
-
-Every native OpenClaw plugin **must** ship a `openclaw.plugin.json` file in the
-**plugin root**. OpenClaw uses this manifest to validate configuration
-**without executing plugin code**. Missing or invalid manifests are treated as
-plugin errors and block config validation.
-
-See the full plugin system guide: [Plugins](/tools/plugin).
-For the native capability model and current external-compatibility guidance:
-[Capability model](/plugins/architecture#public-capability-model).
+| Bundle                                     | Manifest                                                                              |
+| ------------------------------------------ | ------------------------------------------------------------------------------------- |
+| [Agent Plugins](https://agent-plugins.org) | `plugin.json` at the package root                                                     |
+| Codex                                      | `.codex-plugin/plugin.json`                                                           |
+| Claude                                     | `.claude-plugin/plugin.json`, or the default Claude component layout with no manifest |
+| Cursor                                     | `.cursor-plugin/plugin.json`                                                          |
 
 ## What this file does
 
-`openclaw.plugin.json` is the metadata OpenClaw reads before it loads your
-plugin code.
+Use the manifest for metadata that must be readable before your code loads: identity, config schema and UI hints, auth and setup choices, activation hints, capability ownership, model metadata, and static host surfaces.
 
-Use it for:
+**Do not use it for** registering runtime hooks, declaring the full runtime entrypoint, or npm install metadata. Those belong in your plugin code and `package.json`.
 
-- plugin identity
-- config validation
-- auth and onboarding metadata that should be available without booting plugin
-  runtime
-- cheap activation hints that control-plane surfaces can inspect before runtime
-  loads
-- cheap setup descriptors that setup/onboarding surfaces can inspect before
-  runtime loads
-- alias and auto-enable metadata that should resolve before plugin runtime loads
-- shorthand model-family ownership metadata that should auto-activate the
-  plugin before runtime loads
-- static capability ownership snapshots used for bundled compat wiring and
-  contract coverage
-- channel-specific config metadata that should merge into catalog and validation
-  surfaces without loading runtime
-- config UI hints
-
-Do not use it for:
-
-- registering runtime behavior
-- declaring code entrypoints
-- npm install metadata
-
-Those belong in your plugin code and `package.json`.
+Native manifests are parsed as JSON5, so comments, trailing commas, and unquoted keys are accepted. Only documented fields are read; avoid custom top-level keys.
 
 ## Minimal example
 
@@ -90,18 +47,44 @@ Those belong in your plugin code and `package.json`.
   "description": "OpenRouter provider plugin",
   "version": "1.0.0",
   "providers": ["openrouter"],
+  "providerNames": {
+    "openrouter": "OpenRouter"
+  },
   "modelSupport": {
     "modelPrefixes": ["router-"]
   },
+  "modelIdNormalization": {
+    "providers": {
+      "openrouter": {
+        "prefixWhenBare": "openrouter"
+      }
+    }
+  },
+  "providerEndpoints": [
+    {
+      "endpointClass": "openrouter",
+      "hostSuffixes": ["openrouter.ai"]
+    }
+  ],
+  "providerRequest": {
+    "providers": {
+      "openrouter": {
+        "family": "openrouter"
+      }
+    }
+  },
   "cliBackends": ["openrouter-cli"],
-  "providerAuthEnvVars": {
-    "openrouter": ["OPENROUTER_API_KEY"]
+  "syntheticAuthRefs": ["openrouter-cli"],
+  "setup": {
+    "providers": [
+      {
+        "id": "openrouter",
+        "envVars": ["OPENROUTER_API_KEY"]
+      }
+    ]
   },
   "providerAuthAliases": {
     "openrouter-coding": "openrouter"
-  },
-  "channelEnvVars": {
-    "openrouter-chatops": ["OPENROUTER_CHATOPS_TOKEN"]
   },
   "providerAuthChoices": [
     {
@@ -137,449 +120,333 @@ Those belong in your plugin code and `package.json`.
 }
 ```
 
+## Where each field is documented
+
+### Model fields
+
+- <a id="modelsupport-reference"></a>[`modelSupport`](/plugins/manifest/models#modelsupport-reference)
+- <a id="modelcatalog-reference"></a>[`modelCatalog`](/plugins/manifest/models#modelcatalog-reference)
+- <a id="modelidnormalization-reference"></a>[`modelIdNormalization`](/plugins/manifest/models#modelidnormalization-reference)
+- <a id="modelpricing-reference"></a>[`modelPricing`](/plugins/manifest/models#modelpricing-reference)
+- <a id="openclaw-provider-index"></a>[OpenClaw Provider Index](/plugins/manifest/models#openclaw-provider-index)
+
+### Provider fields
+
+- <a id="generation-provider-metadata-reference"></a>[`imageGenerationProviderMetadata`, `videoGenerationProviderMetadata`, `musicGenerationProviderMetadata`](/plugins/manifest/providers#generation-provider-metadata-reference)
+- <a id="mediaunderstandingprovidermetadata-reference"></a>[`mediaUnderstandingProviderMetadata`](/plugins/manifest/providers#mediaunderstandingprovidermetadata-reference)
+- <a id="providerendpoints-reference"></a>[`providerEndpoints`](/plugins/manifest/providers#providerendpoints-reference)
+- <a id="providerrequest-reference"></a>[`providerRequest`](/plugins/manifest/providers#providerrequest-reference)
+
+### Setup and auth fields
+
+- <a id="native-conversation-discovery"></a>[`setup.nativeSessionCatalog`](/plugins/manifest/setup-and-auth#native-conversation-discovery)
+- <a id="providerauthchoices-reference"></a>[`providerAuthChoices`](/plugins/manifest/setup-and-auth#providerauthchoices-reference)
+- <a id="setup-reference"></a>[`setup`, `providerUsageAuthEnvVars`](/plugins/manifest/setup-and-auth#setup-reference)
+- <a id="setup.providers-reference"></a><a id="setup-providers-reference"></a>[`setup.providers`](/plugins/manifest/setup-and-auth#setup-providers-reference)
+- <a id="setup-fields"></a>[`setup` field table](/plugins/manifest/setup-and-auth#setup-fields)
+- [`configGroups`](/plugins/manifest/setup-and-auth#configgroups-reference)
+- <a id="uihints-reference"></a>[`uiHints`](/plugins/manifest/setup-and-auth#uihints-reference)
+
+### Capability fields
+
+- <a id="contracts-reference"></a>[`contracts`](/plugins/manifest/capabilities#contracts-reference)
+- [`decisionModels`](/plugins/manifest/capabilities#decision-models-reference)
+- <a id="tool-metadata-reference"></a>[`toolMetadata`](/plugins/manifest/capabilities#tool-metadata-reference)
+- <a id="activation-reference"></a>[`activation`](/plugins/manifest/capabilities#activation-reference)
+
+### Host surface fields
+
+- <a id="plugin-icon"></a>[Plugin icon, `doctorContract`, `doctorHealthChecks`, `sessionRouteStateOwners`](/plugins/manifest/surfaces#plugin-icon)
+- <a id="transcript-sources-reference"></a>[`transcriptSources`](/plugins/manifest/surfaces#transcript-sources-reference)
+- <a id="backupresources-reference"></a>[`backupResources`](/plugins/manifest/surfaces#backupresources-reference)
+- <a id="mcp-server-reference"></a>[`mcpServers`](/plugins/manifest/surfaces#mcp-server-reference)
+- [`uiCapabilities`](/plugins/manifest/surfaces#ui-capabilities)
+- <a id="controlui-reference"></a>[`controlUi`](/plugins/manifest/surfaces#controlui-reference)
+- [`themes`](/plugins/manifest/surfaces#themes)
+- <a id="dashboard-reference"></a>[`dashboard`](/plugins/manifest/surfaces#dashboard-reference)
+- <a id="catalog-reference"></a>[`catalog`](/plugins/manifest/surfaces#catalog-reference)
+- <a id="clicommands-reference"></a>[`cliCommands`](/plugins/manifest/surfaces#clicommands-reference)
+- <a id="commandaliases-reference"></a>[`commandAliases`](/plugins/manifest/surfaces#commandaliases-reference)
+- <a id="qarunners-reference"></a>[`qaRunners`](/plugins/manifest/surfaces#qarunners-reference)
+- <a id="channelconfigs-reference"></a>[`channelConfigs`](/plugins/manifest/surfaces#channelconfigs-reference)
+- [`channelAccountKeyPolicies`](/plugins/manifest/surfaces#channelaccountkeypolicies-reference)
+- <a id="replacing-another-channel-plugin"></a>[`channelConfigs.<id>.preferOver`](/plugins/manifest/surfaces#replacing-another-channel-plugin)
+
+### Config and secret fields
+
+- <a id="configcontracts-reference"></a>[`configContracts`](/plugins/manifest/config-and-secrets#configcontracts-reference)
+- <a id="secretproviderintegrations-reference"></a>[`secretProviderIntegrations`](/plugins/manifest/config-and-secrets#secretproviderintegrations-reference)
+
+### Manifest and package.json fields
+
+- <a id="manifest-versus-package.json"></a><a id="manifest-versus-package-json"></a>[Manifest versus `package.json`](/plugins/manifest/package-json#manifest-versus-package-json)
+- <a id="package.json-fields-that-affect-discovery"></a><a id="package-json-fields-that-affect-discovery"></a>[`package.json#openclaw` fields](/plugins/manifest/package-json#package-json-fields-that-affect-discovery)
+- <a id="discovery-precedence-(duplicate-plugin-ids)"></a><a id="discovery-precedence-duplicate-plugin-ids"></a>[Discovery precedence](/plugins/manifest/package-json#discovery-precedence-duplicate-plugin-ids)
+
 ## Top-level field reference
 
-| Field                               | Required | Type                             | What it means                                                                                                                                                                                                |
-| ----------------------------------- | -------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`                                | Yes      | `string`                         | Canonical plugin id. This is the id used in `plugins.entries.<id>`.                                                                                                                                          |
-| `configSchema`                      | Yes      | `object`                         | Inline JSON Schema for this plugin's config.                                                                                                                                                                 |
-| `enabledByDefault`                  | No       | `true`                           | Marks a bundled plugin as enabled by default. Omit it, or set any non-`true` value, to leave the plugin disabled by default.                                                                                 |
-| `legacyPluginIds`                   | No       | `string[]`                       | Legacy ids that normalize to this canonical plugin id.                                                                                                                                                       |
-| `autoEnableWhenConfiguredProviders` | No       | `string[]`                       | Provider ids that should auto-enable this plugin when auth, config, or model refs mention them.                                                                                                              |
-| `kind`                              | No       | `"memory"` \| `"context-engine"` | Declares an exclusive plugin kind used by `plugins.slots.*`.                                                                                                                                                 |
-| `channels`                          | No       | `string[]`                       | Channel ids owned by this plugin. Used for discovery and config validation.                                                                                                                                  |
-| `providers`                         | No       | `string[]`                       | Provider ids owned by this plugin.                                                                                                                                                                           |
-| `modelSupport`                      | No       | `object`                         | Manifest-owned shorthand model-family metadata used to auto-load the plugin before runtime.                                                                                                                  |
-| `cliBackends`                       | No       | `string[]`                       | CLI inference backend ids owned by this plugin. Used for startup auto-activation from explicit config refs.                                                                                                  |
-| `commandAliases`                    | No       | `object[]`                       | Command names owned by this plugin that should produce plugin-aware config and CLI diagnostics before runtime loads.                                                                                         |
-| `providerAuthEnvVars`               | No       | `Record<string, string[]>`       | Cheap provider-auth env metadata that OpenClaw can inspect without loading plugin code.                                                                                                                      |
-| `providerAuthAliases`               | No       | `Record<string, string>`         | Provider ids that should reuse another provider id for auth lookup, for example a coding provider that shares the base provider API key and auth profiles.                                                   |
-| `channelEnvVars`                    | No       | `Record<string, string[]>`       | Cheap channel env metadata that OpenClaw can inspect without loading plugin code. Use this for env-driven channel setup or auth surfaces that generic startup/config helpers should see.                     |
-| `providerAuthChoices`               | No       | `object[]`                       | Cheap auth-choice metadata for onboarding pickers, preferred-provider resolution, and simple CLI flag wiring.                                                                                                |
-| `activation`                        | No       | `object`                         | Cheap activation hints for provider, command, channel, route, and capability-triggered loading. Metadata only; plugin runtime still owns actual behavior.                                                    |
-| `setup`                             | No       | `object`                         | Cheap setup/onboarding descriptors that discovery and setup surfaces can inspect without loading plugin runtime.                                                                                             |
-| `contracts`                         | No       | `object`                         | Static bundled capability snapshot for speech, realtime transcription, realtime voice, media-understanding, image-generation, music-generation, video-generation, web-fetch, web search, and tool ownership. |
-| `channelConfigs`                    | No       | `Record<string, object>`         | Manifest-owned channel config metadata merged into discovery and validation surfaces before runtime loads.                                                                                                   |
-| `skills`                            | No       | `string[]`                       | Skill directories to load, relative to the plugin root.                                                                                                                                                      |
-| `name`                              | No       | `string`                         | Human-readable plugin name.                                                                                                                                                                                  |
-| `description`                       | No       | `string`                         | Short summary shown in plugin surfaces.                                                                                                                                                                      |
-| `version`                           | No       | `string`                         | Informational plugin version.                                                                                                                                                                                |
-| `uiHints`                           | No       | `Record<string, object>`         | UI labels, placeholders, and sensitivity hints for config fields.                                                                                                                                            |
+Only `id` and `configSchema` are required.
 
-## providerAuthChoices reference
+| Field                                | Type                         | What it means                                                                                                                                                                                                       |
+| ------------------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                                 | `string`                     | Plugin id used in `plugins.entries.<id>`. A package that declares several entries in `package.json` registers each as `<id>/<entry-basename>`, for example `pack/one`. Basenames must be unique within the package. |
+| `configSchema`                       | `object`                     | Inline JSON Schema for this plugin's config.                                                                                                                                                                        |
+| `name`                               | `string`                     | Human-readable plugin name.                                                                                                                                                                                         |
+| `description`                        | `string`                     | Short summary shown in plugin surfaces.                                                                                                                                                                             |
+| `version`                            | `string`                     | Informational plugin version.                                                                                                                                                                                       |
+| `requiresPlugins`                    | `string[]`                   | Plugin ids this plugin needs. A missing one causes a warning; the plugin still loads.                                                                                                                               |
+| `generationOverlap`                  | `boolean`                    | Opts in to [generation overlap](#generation-overlap) during replacement.                                                                                                                                            |
+| `reload`                             | `object`                     | `{ "turnHandover": true }` hands running turns to the new version at their next model step. See [Reload-safe plugins](/plugins/sdk-runtime#reload-safe-plugins).                                                    |
+| `memoryBackends`                     | `boolean`                    | While this plugin owns `plugins.slots.memory`, other enabled memory plugins load as passive backends. See [Memory backends](/plugins/sdk-overview/memory-and-context#memory-backends).                              |
+| `enabledByDefault`                   | `true`                       | Enables a bundled plugin by default. Any other value leaves it disabled.                                                                                                                                            |
+| `enabledByDefaultOnPlatforms`        | `string[]`                   | Enables a bundled plugin by default on the listed Node.js platforms, for example `["darwin"]`. Explicit config wins.                                                                                                |
+| `legacyPluginIds`                    | `string[]`                   | Old ids that normalize to this plugin id.                                                                                                                                                                           |
+| `autoEnableWhenConfiguredProviders`  | `string[]`                   | Provider ids that enable this plugin when auth, config, or model refs mention them.                                                                                                                                 |
+| `kind`                               | `PluginKind \| PluginKind[]` | Exclusive kinds (`"memory"`, `"context-engine"`) used by [`plugins.slots.*`](/gateway/configuration-reference#plugins).                                                                                             |
+| `contextEngineIds`                   | `string[]`                   | Engine ids registered by a `context-engine` plugin. See [Exclusive slots](#exclusive-slots).                                                                                                                        |
+| `channels`                           | `string[]`                   | Channel ids owned by this plugin.                                                                                                                                                                                   |
+| `providers`                          | `string[]`                   | Provider ids owned by this plugin.                                                                                                                                                                                  |
+| `providerNames`                      | `Record<string, string>`     | Display name per provider id, such as `"openrouter": "OpenRouter"`. Required for bundled providers; `models.providers.<id>.name` in config overrides it.                                                            |
+| `providerCatalogEntry`               | `string`                     | Path to a lightweight provider-catalog module, relative to the plugin root. Do not import broad runtime code.                                                                                                       |
+| `capabilityCatalogEntry`             | `string`                     | Path to a lightweight module of speech, realtime transcription, and realtime voice descriptors. See [Capability catalogs](#capability-catalogs).                                                                    |
+| `modelSupport`                       | `object`                     | Shorthand model-family matching that auto-loads the plugin.                                                                                                                                                         |
+| `modelCatalog`                       | `object`                     | Static model catalog rows, aliases, and suppressions.                                                                                                                                                               |
+| `modelPricing`                       | `object`                     | Published-pricing policy for owned providers.                                                                                                                                                                       |
+| `modelIdNormalization`               | `object`                     | Model-id alias and prefix cleanup that runs before runtime loads.                                                                                                                                                   |
+| `providerEndpoints`                  | `object[]`                   | Endpoint host and base URL metadata for provider routes.                                                                                                                                                            |
+| `providerRequest`                    | `object`                     | Provider-family and request-compatibility metadata.                                                                                                                                                                 |
+| `managesOwnAvailability`             | `boolean`                    | Providers handle their own rate-limit and overload recovery. Skips only transient capacity cooldowns; authentication, billing, and subscription blocks still apply.                                                 |
+| `secretProviderIntegrations`         | `Record<string, object>`     | [SecretRef](/gateway/secrets) exec provider presets offered during setup.                                                                                                                                           |
+| `cliBackends`                        | `string[]`                   | CLI inference backend ids owned by this plugin.                                                                                                                                                                     |
+| `syntheticAuthRefs`                  | `string[]`                   | Provider or CLI backend refs whose synthetic auth hook is checked during cold model discovery.                                                                                                                      |
+| `nonSecretAuthMarkers`               | `string[]`                   | Bundled plugins only: placeholder API key values that stand for non-secret local, OAuth, or ambient credentials.                                                                                                    |
+| `commandAliases`                     | `object[]`                   | Command names that should produce plugin-aware config and CLI diagnostics.                                                                                                                                          |
+| `cliCommands`                        | `object[]`                   | Root commands shown in `openclaw --help`. Each needs `name`, `description`, and `hasSubcommands`.                                                                                                                   |
+| `providerUsageAuthEnvVars`           | `Record<string, string[]>`   | Usage and billing credentials for discovery and redaction, never for inference.                                                                                                                                     |
+| `providerUsageProfileTypes`          | `Record<string, string[]>`   | Credentials supporting [account usage](/plugins/manifest/setup-and-auth#setup-reference).                                                                                                                           |
+| `providerAuthAliases`                | `Record<string, AuthAlias>`  | Provider IDs sharing [auth lookup](#auth-aliases).                                                                                                                                                                  |
+| `providerAuthChoices`                | `object[]`                   | Auth choices for onboarding pickers and CLI flags.                                                                                                                                                                  |
+| `setup`                              | `object`                     | Setup and onboarding descriptors.                                                                                                                                                                                   |
+| `activation`                         | `object`                     | Hints for when to load the plugin.                                                                                                                                                                                  |
+| `backupResources`                    | `object[]`                   | State- or agent-relative data to back up. See [backupResources](/plugins/manifest/surfaces#backupresources-reference).                                                                                              |
+| `doctorContract`                     | `object`                     | Doctor-contract surfaces the plugin artifact exports.                                                                                                                                                               |
+| `doctorHealthChecks`                 | `boolean`                    | Declares health-check registration in the plugin's public API. Read by the Codex doctor health API.                                                                                                                 |
+| `sessionRouteStateOwners`            | `object[]`                   | Session-route ownership for doctor cleanup. Each entry has `id`, `label`, and optional `providerIds`, `runtimeIds`, `cliSessionKeys`, and `authProfilePrefixes`.                                                    |
+| `qaRunners`                          | `object[]`                   | QA runners for the shared [`openclaw qa`](/concepts/qa-e2e-automation) host.                                                                                                                                        |
+| `uiCapabilities`                     | `string[]`                   | UI contribution kinds shown without activation. Omitted means unspecified; `[]` declares none. See [UI capabilities](/plugins/manifest/surfaces#ui-capabilities).                                                   |
+| `dashboard`                          | `object`                     | Dashboard widget data bindings and action verbs. See [dashboard reference](/plugins/manifest/surfaces#dashboard-reference).                                                                                         |
+| `mcpServers`                         | `Record<string, object>`     | Static MCP servers available while the plugin is enabled. Operator `mcp.servers` entries with the same name override or disable them. See [MCP server reference](/plugins/manifest/surfaces#mcp-server-reference).  |
+| `themes`                             | `object[]`                   | Static themes for the shared settings and agent theme catalog. See [Themes](/plugins/manifest/surfaces#themes).                                                                                                     |
+| `contracts`                          | `object`                     | Static capability and tool ownership.                                                                                                                                                                               |
+| `transcriptSources`                  | `Record<string, object>`     | Names and auto-start requirements for `contracts.transcriptSourceProviders` ids. See [Transcript sources reference](/plugins/manifest/surfaces#transcript-sources-reference).                                       |
+| `configContracts`                    | `object`                     | Executable argument review, dangerous-flag detection, SecretRef migration targets, and legacy config paths. See [configContracts reference](/plugins/manifest/config-and-secrets#configcontracts-reference).        |
+| `mediaUnderstandingProviderMetadata` | `Record<string, object>`     | Defaults for `contracts.mediaUnderstandingProviders` ids.                                                                                                                                                           |
+| `imageGenerationProviderMetadata`    | `Record<string, object>`     | Auth metadata for `contracts.imageGenerationProviders` ids, including auth aliases and base-url guards.                                                                                                             |
+| `videoGenerationProviderMetadata`    | `Record<string, object>`     | The same for `contracts.videoGenerationProviders`.                                                                                                                                                                  |
+| `musicGenerationProviderMetadata`    | `Record<string, object>`     | The same for `contracts.musicGenerationProviders`.                                                                                                                                                                  |
+| `toolMetadata`                       | `Record<string, object>`     | Availability metadata for `contracts.tools`.                                                                                                                                                                        |
+| `channelConfigs`                     | `Record<string, object>`     | Channel config metadata merged into discovery and validation.                                                                                                                                                       |
+| `channelAccountKeyPolicies`          | `Record<string, object>`     | Stored account-key selection rules. See [account-key policies](/plugins/manifest/surfaces#channelaccountkeypolicies-reference).                                                                                     |
+| `skills`                             | `string[]`                   | Skill directories, relative to the plugin root.                                                                                                                                                                     |
+| `agentSkillsDir`                     | `string`                     | Folder name for learned skills each agent keeps in its own state folder. They rank between bundled and managed skills.                                                                                              |
+| `catalog`                            | `object`                     | Presentation hints for catalog surfaces. Does not install, enable, or trust a plugin.                                                                                                                               |
+| `categories`                         | `string[]`                   | Catalog category slugs, primary first. See [Catalog categories](#catalog-categories).                                                                                                                               |
+| `homepage`                           | `string`                     | Website of the service or publisher.                                                                                                                                                                                |
+| `privacyPolicyUrl`                   | `string`                     | Privacy policy covering data the plugin sends to the service.                                                                                                                                                       |
+| `termsOfServiceUrl`                  | `string`                     | Terms of service for that service.                                                                                                                                                                                  |
+| `recommendedPrompts`                 | `string[]`                   | Up to three starter prompts. See [Recommended prompts](#recommended-prompts).                                                                                                                                       |
+| `recipes`                            | `object[]`                   | Static [recipes](#recipes) for other plugins.                                                                                                                                                                       |
+| `configGroups`                       | `object[]`                   | Settings sections. See [configGroups](/plugins/manifest/setup-and-auth#configgroups-reference).                                                                                                                     |
+| `uiHints`                            | `Record<string, object>`     | Labels, placeholders, and sensitivity hints for config fields.                                                                                                                                                      |
 
-Each `providerAuthChoices` entry describes one onboarding or auth choice.
-OpenClaw reads this before provider runtime loads.
+### Service links
 
-| Field                 | Required | Type                                            | What it means                                                                                            |
-| --------------------- | -------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `provider`            | Yes      | `string`                                        | Provider id this choice belongs to.                                                                      |
-| `method`              | Yes      | `string`                                        | Auth method id to dispatch to.                                                                           |
-| `choiceId`            | Yes      | `string`                                        | Stable auth-choice id used by onboarding and CLI flows.                                                  |
-| `choiceLabel`         | No       | `string`                                        | User-facing label. If omitted, OpenClaw falls back to `choiceId`.                                        |
-| `choiceHint`          | No       | `string`                                        | Short helper text for the picker.                                                                        |
-| `assistantPriority`   | No       | `number`                                        | Lower values sort earlier in assistant-driven interactive pickers.                                       |
-| `assistantVisibility` | No       | `"visible"` \| `"manual-only"`                  | Hide the choice from assistant pickers while still allowing manual CLI selection.                        |
-| `deprecatedChoiceIds` | No       | `string[]`                                      | Legacy choice ids that should redirect users to this replacement choice.                                 |
-| `groupId`             | No       | `string`                                        | Optional group id for grouping related choices.                                                          |
-| `groupLabel`          | No       | `string`                                        | User-facing label for that group.                                                                        |
-| `groupHint`           | No       | `string`                                        | Short helper text for the group.                                                                         |
-| `optionKey`           | No       | `string`                                        | Internal option key for simple one-flag auth flows.                                                      |
-| `cliFlag`             | No       | `string`                                        | CLI flag name, such as `--openrouter-api-key`.                                                           |
-| `cliOption`           | No       | `string`                                        | Full CLI option shape, such as `--openrouter-api-key <key>`.                                             |
-| `cliDescription`      | No       | `string`                                        | Description used in CLI help.                                                                            |
-| `onboardingScopes`    | No       | `Array<"text-inference" \| "image-generation">` | Which onboarding surfaces this choice should appear in. If omitted, it defaults to `["text-inference"]`. |
+Use absolute HTTPS URLs for `homepage`, `privacyPolicyUrl`, and `termsOfServiceUrl`. If you publish a plugin for another company's service, link to that service's own website, privacy policy, and terms. OpenClaw ignores an invalid link without blocking the plugin. The two legal fields also accept the suffix `URL` instead of `Url`.
 
-## commandAliases reference
+### Auth aliases
 
-Use `commandAliases` when a plugin owns a runtime command name that users may
-mistakenly put in `plugins.allow` or try to run as a root CLI command. OpenClaw
-uses this metadata for diagnostics without importing plugin runtime code.
+An `AuthAlias` is a provider id string, or an object with `provider` and `baseUrls`. An object alias applies only when the provider's configured endpoint matches, ignoring whitespace and trailing slashes. It does not rename stored credentials or add a setup provider.
+
+### Exclusive slots
+
+`kind: "memory"` is selected through `plugins.slots.memory` (default `memory-core`) and `kind: "context-engine"` through `plugins.slots.contextEngine` (default `legacy`). A plugin that owns both declares both kinds in one array.
+
+`contextEngineIds` is an optional nonempty list for context-engine plugins. IDs are case-sensitive, nonblank, and cannot be `legacy` or `none`. A single engine can be selected automatically during installation; several require an explicit choice. See [Plugin and engine IDs](/concepts/context-engine#plugin-and-engine-ids).
+
+Declare the kind in this manifest. Runtime-entry `OpenClawPluginDefinition.kind` was deprecated on 2026-07-25 and remains only as a fallback for older external plugins; its removal gate is 2026-10-01. See the [compatibility policy](/plugins/sdk-migration/compatibility-policy#compatibility-policy).
+
+### Live provider catalogs
+
+Use `providerCatalogEntry` for static catalog metadata or narrow discovery descriptors, not request-time execution. A live `catalog.run` descriptor supplies discovery only for its own provider ID.
+
+## Generation overlap
+
+`generationOverlap: true` lets a new plugin version take new work while running turns finish on the old one. Omitted or `false` replaces the versions one after the other; other value types are rejected. Both versions must opt in. If `reload.turnHandover` is also declared, overlap takes precedence.
+
+Declare it only when both versions can run at the same time:
+
+- The new version must not overwrite a shared module singleton, close the old version's resources, or take a listener, port, or subscription it still needs.
+- If the new version fails to start, its cleanup must leave the old one usable.
+- Shared persistent data must stay compatible and safe for two writers.
+- Service or instance cleanup must stop timers and watchers.
+
+Channels and other exclusive resources are still replaced one after the other. See [Plugin lifecycle and cleanup](/plugins/sdk-runtime#plugin-lifecycle-and-cleanup).
+
+## Recommended prompts
+
+`recommendedPrompts` declares starter prompts at the top level:
 
 ```json
 {
-  "commandAliases": [
+  "id": "weekly-planner",
+  "configSchema": { "type": "object", "additionalProperties": false },
+  "recommendedPrompts": [
+    "Help me plan my week around my priorities.",
+    "Compare the options for my next project."
+  ]
+}
+```
+
+- Declare at most **three** non-empty strings, each at most **128 Unicode code points** after trimming and collapsing whitespace (including line breaks) to single spaces.
+- Write the actual user request, not a button label. Do not mention the plugin; the host adds that.
+- If any prompt is invalid or too long, the whole declaration is ignored with a manifest warning. The plugin still loads.
+- Prompts never install, enable, run, or trust a plugin.
+
+Before installation, prompts appear only if the registry publishes `recommendedPrompts` in its `pluginManifestSummary`. For Codex-compatible input, see [Plugin bundles](/plugins/bundles#recommended-prompts).
+
+In the Control UI, choosing a prompt runs the normal install or enable flow, including capability review, then opens a new chat with the plugin mention and text in the composer. It never sends automatically.
+
+On macOS, ClawHub can open the same flow with `openclaw://plugins/try?name=<package>&example=<digest>`, where the digest is the lowercase hex SHA-256 of the normalized prompt's UTF-8 bytes. `openclaw://plugins/install` links open the plugin page.
+
+## Recipes
+
+```json
+{
+  "recipes": [
     {
-      "name": "dreaming",
-      "kind": "runtime-slash",
-      "cliCommand": "memory"
+      "kind": "garden.report",
+      "version": 1,
+      "id": "weekly",
+      "spec": { "title": "Harvest" }
     }
   ]
 }
 ```
 
-| Field        | Required | Type              | What it means                                                           |
-| ------------ | -------- | ----------------- | ----------------------------------------------------------------------- |
-| `name`       | Yes      | `string`          | Command name that belongs to this plugin.                               |
-| `kind`       | No       | `"runtime-slash"` | Marks the alias as a chat slash command rather than a root CLI command. |
-| `cliCommand` | No       | `string`          | Related root CLI command to suggest for CLI operations, if one exists.  |
+Declare up to 16 recipes. Use a unique `id` per kind and a positive integer `version`.
+See [recipe validation and discovery](/gateway/protocol/rpc-system-and-channels#plugin-management).
 
-## activation reference
+## Catalog categories
 
-Use `activation` when the plugin can cheaply declare which control-plane events
-should activate it later.
+Choose the one category that best describes why someone would install the plugin, not every capability it exposes. Bundled plugins must declare exactly one active category. New ClawHub publications accept one, or none to let ClawHub generate it.
 
-This block is metadata only. It does not register runtime behavior, and it does
-not replace `register(...)`, `setupEntry`, or other runtime/plugin entrypoints.
+Existing packages with up to three categories stay valid; the first is primary. The retired slugs `tools`, `runtime`, and `gateway` still load, but use an active category for new declarations.
 
-```json
-{
-  "activation": {
-    "onProviders": ["openai"],
-    "onCommands": ["models"],
-    "onChannels": ["web"],
-    "onRoutes": ["gateway-webhook"],
-    "onCapabilities": ["provider", "tool"]
-  }
-}
-```
+An enabled plugin that declares image, video, or music generation providers also appears under Media without a second category.
 
-| Field            | Required | Type                                                 | What it means                                                     |
-| ---------------- | -------- | ---------------------------------------------------- | ----------------------------------------------------------------- |
-| `onProviders`    | No       | `string[]`                                           | Provider ids that should activate this plugin when requested.     |
-| `onCommands`     | No       | `string[]`                                           | Command ids that should activate this plugin.                     |
-| `onChannels`     | No       | `string[]`                                           | Channel ids that should activate this plugin.                     |
-| `onRoutes`       | No       | `string[]`                                           | Route kinds that should activate this plugin.                     |
-| `onCapabilities` | No       | `Array<"provider" \| "channel" \| "tool" \| "hook">` | Broad capability hints used by control-plane activation planning. |
+Active categories, in browse order:
 
-## setup reference
-
-Use `setup` when setup and onboarding surfaces need cheap plugin-owned metadata
-before runtime loads.
-
-```json
-{
-  "setup": {
-    "providers": [
-      {
-        "id": "openai",
-        "authMethods": ["api-key"],
-        "envVars": ["OPENAI_API_KEY"]
-      }
-    ],
-    "cliBackends": ["openai-cli"],
-    "configMigrations": ["legacy-openai-auth"],
-    "requiresRuntime": false
-  }
-}
-```
-
-Top-level `cliBackends` stays valid and continues to describe CLI inference
-backends. `setup.cliBackends` is the setup-specific descriptor surface for
-control-plane/setup flows that should stay metadata-only.
-
-When present, `setup.providers` and `setup.cliBackends` are the preferred
-descriptor-first lookup surface for setup discovery. If the descriptor only
-narrows the candidate plugin and setup still needs richer setup-time runtime
-hooks, set `requiresRuntime: true` and keep `setup-api` in place as the
-fallback execution path.
-
-Because setup lookup can execute plugin-owned `setup-api` code, normalized
-`setup.providers[].id` and `setup.cliBackends[]` values must stay unique across
-discovered plugins. Ambiguous ownership fails closed instead of picking a
-winner from discovery order.
-
-### setup.providers reference
-
-| Field         | Required | Type       | What it means                                                                        |
-| ------------- | -------- | ---------- | ------------------------------------------------------------------------------------ |
-| `id`          | Yes      | `string`   | Provider id exposed during setup or onboarding. Keep normalized ids globally unique. |
-| `authMethods` | No       | `string[]` | Setup/auth method ids this provider supports without loading full runtime.           |
-| `envVars`     | No       | `string[]` | Env vars that generic setup/status surfaces can check before plugin runtime loads.   |
-
-### setup fields
-
-| Field              | Required | Type       | What it means                                                                                       |
-| ------------------ | -------- | ---------- | --------------------------------------------------------------------------------------------------- |
-| `providers`        | No       | `object[]` | Provider setup descriptors exposed during setup and onboarding.                                     |
-| `cliBackends`      | No       | `string[]` | Setup-time backend ids used for descriptor-first setup lookup. Keep normalized ids globally unique. |
-| `configMigrations` | No       | `string[]` | Config migration ids owned by this plugin's setup surface.                                          |
-| `requiresRuntime`  | No       | `boolean`  | Whether setup still needs `setup-api` execution after descriptor lookup.                            |
-
-## uiHints reference
-
-`uiHints` is a map from config field names to small rendering hints.
-
-```json
-{
-  "uiHints": {
-    "apiKey": {
-      "label": "API key",
-      "help": "Used for OpenRouter requests",
-      "placeholder": "sk-or-v1-...",
-      "sensitive": true
-    }
-  }
-}
-```
-
-Each field hint can include:
-
-| Field         | Type       | What it means                           |
-| ------------- | ---------- | --------------------------------------- |
-| `label`       | `string`   | User-facing field label.                |
-| `help`        | `string`   | Short helper text.                      |
-| `tags`        | `string[]` | Optional UI tags.                       |
-| `advanced`    | `boolean`  | Marks the field as advanced.            |
-| `sensitive`   | `boolean`  | Marks the field as secret or sensitive. |
-| `placeholder` | `string`   | Placeholder text for form inputs.       |
-
-## contracts reference
-
-Use `contracts` only for static capability ownership metadata that OpenClaw can
-read without importing the plugin runtime.
-
-```json
-{
-  "contracts": {
-    "speechProviders": ["openai"],
-    "realtimeTranscriptionProviders": ["openai"],
-    "realtimeVoiceProviders": ["openai"],
-    "mediaUnderstandingProviders": ["openai", "openai-codex"],
-    "imageGenerationProviders": ["openai"],
-    "videoGenerationProviders": ["qwen"],
-    "webFetchProviders": ["firecrawl"],
-    "webSearchProviders": ["gemini"],
-    "tools": ["firecrawl_search", "firecrawl_scrape"]
-  }
-}
-```
-
-Each list is optional:
-
-| Field                            | Type       | What it means                                                  |
-| -------------------------------- | ---------- | -------------------------------------------------------------- |
-| `speechProviders`                | `string[]` | Speech provider ids this plugin owns.                          |
-| `realtimeTranscriptionProviders` | `string[]` | Realtime-transcription provider ids this plugin owns.          |
-| `realtimeVoiceProviders`         | `string[]` | Realtime-voice provider ids this plugin owns.                  |
-| `mediaUnderstandingProviders`    | `string[]` | Media-understanding provider ids this plugin owns.             |
-| `imageGenerationProviders`       | `string[]` | Image-generation provider ids this plugin owns.                |
-| `videoGenerationProviders`       | `string[]` | Video-generation provider ids this plugin owns.                |
-| `webFetchProviders`              | `string[]` | Web-fetch provider ids this plugin owns.                       |
-| `webSearchProviders`             | `string[]` | Web-search provider ids this plugin owns.                      |
-| `tools`                          | `string[]` | Agent tool names this plugin owns for bundled contract checks. |
-
-## channelConfigs reference
-
-Use `channelConfigs` when a channel plugin needs cheap config metadata before
-runtime loads.
-
-```json
-{
-  "channelConfigs": {
-    "matrix": {
-      "schema": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "homeserverUrl": { "type": "string" }
-        }
-      },
-      "uiHints": {
-        "homeserverUrl": {
-          "label": "Homeserver URL",
-          "placeholder": "https://matrix.example.com"
-        }
-      },
-      "label": "Matrix",
-      "description": "Matrix homeserver connection",
-      "preferOver": ["matrix-legacy"]
-    }
-  }
-}
-```
-
-Each channel entry can include:
-
-| Field         | Type                     | What it means                                                                             |
-| ------------- | ------------------------ | ----------------------------------------------------------------------------------------- |
-| `schema`      | `object`                 | JSON Schema for `channels.<id>`. Required for each declared channel config entry.         |
-| `uiHints`     | `Record<string, object>` | Optional UI labels/placeholders/sensitive hints for that channel config section.          |
-| `label`       | `string`                 | Channel label merged into picker and inspect surfaces when runtime metadata is not ready. |
-| `description` | `string`                 | Short channel description for inspect and catalog surfaces.                               |
-| `preferOver`  | `string[]`               | Legacy or lower-priority plugin ids this channel should outrank in selection surfaces.    |
-
-## modelSupport reference
-
-Use `modelSupport` when OpenClaw should infer your provider plugin from
-shorthand model ids like `gpt-5.4` or `claude-sonnet-4.6` before plugin runtime
-loads.
-
-```json
-{
-  "modelSupport": {
-    "modelPrefixes": ["gpt-", "o1", "o3", "o4"],
-    "modelPatterns": ["^computer-use-preview"]
-  }
-}
-```
-
-OpenClaw applies this precedence:
-
-- explicit `provider/model` refs use the owning `providers` manifest metadata
-- `modelPatterns` beat `modelPrefixes`
-- if one non-bundled plugin and one bundled plugin both match, the non-bundled
-  plugin wins
-- remaining ambiguity is ignored until the user or config specifies a provider
-
-Fields:
-
-| Field           | Type       | What it means                                                                   |
-| --------------- | ---------- | ------------------------------------------------------------------------------- |
-| `modelPrefixes` | `string[]` | Prefixes matched with `startsWith` against shorthand model ids.                 |
-| `modelPatterns` | `string[]` | Regex sources matched against shorthand model ids after profile suffix removal. |
-
-Legacy top-level capability keys are deprecated. Use `openclaw doctor --fix` to
-move `speechProviders`, `realtimeTranscriptionProviders`,
-`realtimeVoiceProviders`, `mediaUnderstandingProviders`,
-`imageGenerationProviders`, `videoGenerationProviders`,
-`webFetchProviders`, and `webSearchProviders` under `contracts`; normal
-manifest loading no longer treats those top-level fields as capability
-ownership.
-
-## Manifest versus package.json
-
-The two files serve different jobs:
-
-| File                   | Use it for                                                                                                                       |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `openclaw.plugin.json` | Discovery, config validation, auth-choice metadata, and UI hints that must exist before plugin code runs                         |
-| `package.json`         | npm metadata, dependency installation, and the `openclaw` block used for entrypoints, install gating, setup, or catalog metadata |
-
-If you are unsure where a piece of metadata belongs, use this rule:
-
-- if OpenClaw must know it before loading plugin code, put it in `openclaw.plugin.json`
-- if it is about packaging, entry files, or npm install behavior, put it in `package.json`
-
-### package.json fields that affect discovery
-
-Some pre-runtime plugin metadata intentionally lives in `package.json` under the
-`openclaw` block instead of `openclaw.plugin.json`.
-
-Important examples:
-
-| Field                                                             | What it means                                                                                                                                |
-| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `openclaw.extensions`                                             | Declares native plugin entrypoints.                                                                                                          |
-| `openclaw.setupEntry`                                             | Lightweight setup-only entrypoint used during onboarding and deferred channel startup.                                                       |
-| `openclaw.channel`                                                | Cheap channel catalog metadata like labels, docs paths, aliases, and selection copy.                                                         |
-| `openclaw.channel.configuredState`                                | Lightweight configured-state checker metadata that can answer "does env-only setup already exist?" without loading the full channel runtime. |
-| `openclaw.channel.persistedAuthState`                             | Lightweight persisted-auth checker metadata that can answer "is anything already signed in?" without loading the full channel runtime.       |
-| `openclaw.install.npmSpec` / `openclaw.install.localPath`         | Install/update hints for bundled and externally published plugins.                                                                           |
-| `openclaw.install.defaultChoice`                                  | Preferred install path when multiple install sources are available.                                                                          |
-| `openclaw.install.minHostVersion`                                 | Minimum supported OpenClaw host version, using a semver floor like `>=2026.3.22`.                                                            |
-| `openclaw.install.allowInvalidConfigRecovery`                     | Allows a narrow bundled-plugin reinstall recovery path when config is invalid.                                                               |
-| `openclaw.startup.deferConfiguredChannelFullLoadUntilAfterListen` | Lets setup-only channel surfaces load before the full channel plugin during startup.                                                         |
-
-`openclaw.install.minHostVersion` is enforced during install and manifest
-registry loading. Invalid values are rejected; newer-but-valid values skip the
-plugin on older hosts.
-
-`openclaw.install.allowInvalidConfigRecovery` is intentionally narrow. It does
-not make arbitrary broken configs installable. Today it only allows install
-flows to recover from specific stale bundled-plugin upgrade failures, such as a
-missing bundled plugin path or a stale `channels.<id>` entry for that same
-bundled plugin. Unrelated config errors still block install and send operators
-to `openclaw doctor --fix`.
-
-`openclaw.channel.persistedAuthState` is package metadata for a tiny checker
-module:
-
-```json
-{
-  "openclaw": {
-    "channel": {
-      "id": "whatsapp",
-      "persistedAuthState": {
-        "specifier": "./auth-presence",
-        "exportName": "hasAnyWhatsAppAuth"
-      }
-    }
-  }
-}
-```
-
-Use it when setup, doctor, or configured-state flows need a cheap yes/no auth
-probe before the full channel plugin loads. The target export should be a small
-function that reads persisted state only; do not route it through the full
-channel runtime barrel.
-
-`openclaw.channel.configuredState` follows the same shape for cheap env-only
-configured checks:
-
-```json
-{
-  "openclaw": {
-    "channel": {
-      "id": "telegram",
-      "configuredState": {
-        "specifier": "./configured-state",
-        "exportName": "hasTelegramConfiguredState"
-      }
-    }
-  }
-}
-```
-
-Use it when a channel can answer configured-state from env or other tiny
-non-runtime inputs. If the check needs full config resolution or the real
-channel runtime, keep that logic in the plugin `config.hasConfiguredState`
-hook instead.
+| Slug                  | Use for                                                                                               |
+| --------------------- | ----------------------------------------------------------------------------------------------------- |
+| `channels`            | Messaging transports that let people talk to the agent, even if they also expose workspace tools.     |
+| `models`              | General model providers, inference backends, and model routing.                                       |
+| `agent-runtimes`      | Engines that run model/tool loops and manage native sessions, including Codex, ACP, and Copilot.      |
+| `memory`              | Durable agent memory, embeddings, and retrieval across conversations.                                 |
+| `context`             | Building, selecting, or compacting the active conversation context.                                   |
+| `voice`               | Speech synthesis, transcription, voice calls, and spoken interaction.                                 |
+| `web`                 | General web search, crawling, and page fetching.                                                      |
+| `computer-use`        | Interactive desktop and browser control and screenshots.                                              |
+| `media`               | Creating, transforming, or understanding images, video, and music.                                    |
+| `security`            | Authentication, authorization, credential controls, security auditing, or policy as the main purpose. |
+| `integrations`        | General API bridges and integration platforms with no more specific purpose.                          |
+| `developer-tools`     | Writing, reviewing, testing, and debugging software; coding workflows.                                |
+| `infrastructure`      | Deploying, hosting, monitoring, and operating systems, networks, and execution environments.          |
+| `documents-files`     | Reading, creating, extracting, transferring, and managing documents and files.                        |
+| `inbox-collaboration` | Email, inboxes, team communication, and collaborative workspaces.                                     |
+| `productivity`        | Tasks, notes, projects, plans, and personal or team work.                                             |
+| `scheduling`          | Calendars, appointments, availability, and booking.                                                   |
+| `finance-payments`    | Payments, billing, accounting, banking, trading, and financial workflows.                             |
+| `sales-marketing`     | Customer relationships, sales, support, outreach, and campaigns.                                      |
+| `data-analytics`      | Querying databases, processing datasets, reporting, and business intelligence.                        |
+| `agent-orchestration` | Coordinating agents, delegating work, and multi-step agent workflows.                                 |
+| `research`            | Investigating topics, evaluating sources, scientific literature, and synthesizing evidence.           |
+| `other`               | Only when no other category fits or the evidence is insufficient.                                     |
 
 ## JSON Schema requirements
 
-- **Every plugin must ship a JSON Schema**, even if it accepts no config.
-- An empty schema is acceptable (for example, `{ "type": "object", "additionalProperties": false }`).
-- Schemas are validated at config read/write time, not at runtime.
+- **Every plugin must ship a JSON Schema**, even if it accepts no config, for example `{ "type": "object", "additionalProperties": false }`.
+- OpenClaw validates config against it when config is read or written, and before the plugin loads.
+- Local `$ref` JSON Pointer fragments support URI percent-encoding. Use `~1` for a slash within a key and `~0` for a tilde.
+- Bundled plugin schemas are strict. If you fork one and add `plugins.entries.<id>.config.myNewKey`, also add `myNewKey` to `configSchema.properties`, or config validation rejects it:
+
+```json
+{
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "myNewKey": {
+        "type": "string"
+      }
+    }
+  }
+}
+```
+
+## Retained state checks
+
+A source plugin may ship a lightweight `state-retention-api.ts` next to its Doctor contract, for state that must be checked after its runtime moves out of the core package. It exports `packageName` and `stateMigrations`, using the same `defineRetiredPluginStateMigration` objects as Doctor. Checks may only detect that a source exists; they must not decode, change, or migrate state.
+
+Updates run these checks even when the bundled plugin is disabled. The package name and migration ID must match the owner's manifest declaration. If a check fails, the update is refused and nothing changes.
 
 ## Validation behavior
 
-- Unknown `channels.*` keys are **errors**, unless the channel id is declared by
-  a plugin manifest.
-- `plugins.entries.<id>`, `plugins.allow`, `plugins.deny`, and `plugins.slots.*`
-  must reference **discoverable** plugin ids. Unknown ids are **errors**.
-- If a plugin is installed but has a broken or missing manifest or schema,
-  validation fails and Doctor reports the plugin error.
-- If plugin config exists but the plugin is **disabled**, the config is kept and
-  a **warning** is surfaced in Doctor + logs.
+### Capability catalogs
 
-See [Configuration reference](/gateway/configuration) for the full `plugins.*` schema.
+`capabilityCatalogEntry` points to a module such as `"./capability-catalog.ts"` that exports speech, realtime transcription, or realtime voice provider descriptors without importing the full plugin entry. See the [typed SDK contract](/plugins/sdk-subpaths#capability-catalog-entry).
+
+Each family you export must be complete, including an empty array. Families you omit are still discovered through `register()`. A missing or broken entry fails with a repair diagnostic. Use plugin reload to pick up changes.
+
+### Cloud worker profile suggestions
+
+`contracts.workerProfileSuggestions` lists worker provider IDs whose plugin ships `worker-profile-api.ts` (or its built JavaScript). It exports `discoverWorkerProfile`, typed as `WorkerProfileSuggestionDiscovery` from `openclaw/plugin-sdk/plugin-entry`, and returns a proposed config entry or `undefined`.
+
+The Gateway loads it only when no cloud profiles exist, even with `activation.onStartup: false`. Disablement, allowlists, and deny lists still apply. Keep the module lightweight. It may inspect local CLI configuration and machine catalogs, but must not allocate machines or change configuration. When `refresh` is set, an administrator is adopting the suggestion: check again instead of reusing an earlier result.
+
+A suggestion becomes usable only after it is saved to config. It does not prove that the provider is healthy or authenticated.
+
+### Configuration validation
+
+| Config                                                                                            | Result                                                              |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| Required fields missing                                                                           | Error naming every missing field, after defaults are applied        |
+| Unknown `channels.*` key                                                                          | Error, unless a plugin manifest declares the channel                |
+| Unknown channel id that also appears in `plugins.allow`, `plugins.entries`, or `plugins.installs` | Warning                                                             |
+| Unknown channel set to exactly `{ enabled: false }`                                               | Warning. Doctor keeps it unless there is evidence of a stale plugin |
+| Unknown plugin id in `plugins.entries.<id>`, `plugins.allow`, or `plugins.deny`                   | Warning ("stale config entry ignored")                              |
+| Unknown plugin entry set to exactly `{ enabled: false }`                                          | Kept without a warning, as an uninstall marker                      |
+| Unknown plugin id in `plugins.slots.memory`                                                       | Error, except `memory-lancedb`, which warns                         |
+| Installed plugin with a missing or broken manifest or schema                                      | Error, reported by Doctor                                           |
+| Config for a disabled plugin                                                                      | Kept, with a warning in Doctor and logs                             |
+
+Settings match manifest IDs case-insensitively. In schemas, `uri` requires an absolute URL, formats such as `email` are annotations, and custom registered formats apply only to that plugin.
+
+See [Configuration reference](/gateway/configuration-reference#plugins) for the full `plugins.*` schema.
 
 ## Notes
 
-- The manifest is **required for native OpenClaw plugins**, including local filesystem loads.
-- Runtime still loads the plugin module separately; the manifest is only for
-  discovery + validation.
-- Native manifests are parsed with JSON5, so comments, trailing commas, and
-  unquoted keys are accepted as long as the final value is still an object.
-- Only documented manifest fields are read by the manifest loader. Avoid adding
-  custom top-level keys here.
-- `providerAuthEnvVars` is the cheap metadata path for auth probes, env-marker
-  validation, and similar provider-auth surfaces that should not boot plugin
-  runtime just to inspect env names.
-- `providerAuthAliases` lets provider variants reuse another provider's auth
-  env vars, auth profiles, config-backed auth, and API-key onboarding choice
-  without hardcoding that relationship in core.
-- `channelEnvVars` is the cheap metadata path for shell-env fallback, setup
-  prompts, and similar channel surfaces that should not boot plugin runtime
-  just to inspect env names.
-- `providerAuthChoices` is the cheap metadata path for auth-choice pickers,
-  `--auth-choice` resolution, preferred-provider mapping, and simple onboarding
-  CLI flag registration before provider runtime loads. For runtime wizard
-  metadata that requires provider code, see
-  [Provider runtime hooks](/plugins/architecture#provider-runtime-hooks).
-- Exclusive plugin kinds are selected through `plugins.slots.*`.
-  - `kind: "memory"` is selected by `plugins.slots.memory`.
-  - `kind: "context-engine"` is selected by `plugins.slots.contextEngine`
-    (default: built-in `legacy`).
-- `channels`, `providers`, `cliBackends`, and `skills` can be omitted when a
-  plugin does not need them.
-- If your plugin depends on native modules, document the build steps and any
-  package-manager allowlist requirements (for example, pnpm `allow-build-scripts`
-  - `pnpm rebuild <package>`).
+- Listing env vars in `setup.providers[].envVars` does not activate a plugin. Status and audit surfaces still apply plugin trust and activation policy before treating one as configured.
+- For wizard metadata that needs provider code, see [Provider runtime hooks](/plugins/architecture-internals#provider-runtime-hooks).
+- If your plugin depends on native modules, document the build steps and any package-manager allowlist (for example, pnpm `allow-build-scripts` + `pnpm rebuild <package>`).
 
 ## Related
 
-- [Building Plugins](/plugins/building-plugins) — getting started with plugins
-- [Plugin Architecture](/plugins/architecture) — internal architecture
-- [SDK Overview](/plugins/sdk-overview) — Plugin SDK reference
+- [Building plugins](/plugins/building-plugins)
+- [Plugins](/tools/plugin)
+- [Plugin architecture](/plugins/architecture) and the [capability model](/plugins/architecture#public-capability-model)
+- [SDK overview](/plugins/sdk-overview)
+- [Plugin setup and config](/plugins/sdk-setup)
+- [Plugin entry points](/plugins/sdk-entrypoints), including `definePluginEntry`
+- [Tool plugins](/plugins/tool-plugins)
+- [Manage plugins](/plugins/manage-plugins)
+- [Backup](/cli/backup)

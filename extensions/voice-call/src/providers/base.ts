@@ -1,4 +1,5 @@
 import type {
+  AnswerCallInput,
   GetCallStatusInput,
   GetCallStatusResult,
   HangupCallInput,
@@ -6,6 +7,7 @@ import type {
   InitiateCallResult,
   PlayTtsInput,
   ProviderName,
+  SendDtmfInput,
   WebhookParseOptions,
   ProviderWebhookParseResult,
   StartListeningInput,
@@ -14,65 +16,42 @@ import type {
   WebhookVerificationResult,
 } from "../types.js";
 
-/**
- * Abstract base interface for voice call providers.
- *
- * Each provider (Telnyx, Twilio, etc.) implements this interface to provide
- * a consistent API for the call manager.
- *
- * Responsibilities:
- * - Webhook verification and event parsing
- * - Outbound call initiation and hangup
- * - Media control (TTS playback, STT listening)
- */
+export class CallNeedsHangupError extends Error {}
+
 export interface VoiceCallProvider {
-  /** Provider identifier */
   readonly name: ProviderName;
 
-  /**
-   * Verify webhook signature/HMAC before processing.
-   * Must be called before parseWebhookEvent.
-   */
+  setPublicUrl?(url: string): void;
+
+  isConversationStreamConnectEnabled?(): boolean;
+
   verifyWebhook(ctx: WebhookContext): WebhookVerificationResult;
 
-  /**
-   * Parse provider-specific webhook payload into normalized events.
-   * Returns events and optional response to send back to provider.
-   */
   parseWebhookEvent(ctx: WebhookContext, options?: WebhookParseOptions): ProviderWebhookParseResult;
 
-  /**
-   * Initiate an outbound call.
-   * @returns Provider call ID and status
-   */
+  consumeInitialTwiML?: (ctx: WebhookContext) => string | null;
+
   initiateCall(input: InitiateCallInput): Promise<InitiateCallResult>;
 
-  /**
-   * Hang up an active call.
-   */
+  answerCall?: (input: AnswerCallInput) => Promise<void>;
+
   hangupCall(input: HangupCallInput): Promise<void>;
 
-  /**
-   * Play TTS audio to the caller.
-   * The provider should handle streaming if supported.
-   */
-  playTts(input: PlayTtsInput): Promise<void>;
+  playTts(input: PlayTtsInput): Promise<void | { interrupted: true }>;
 
-  /**
-   * Start listening for user speech (activate STT).
-   */
+  playMessageAndHangup?(input: PlayTtsInput): Promise<void>;
+
+  sendDtmf?: (input: SendDtmfInput) => Promise<void>;
+
   startListening(input: StartListeningInput): Promise<void>;
 
-  /**
-   * Stop listening for user speech (deactivate STT).
-   */
   stopListening(input: StopListeningInput): Promise<void>;
 
-  /**
-   * Query provider for current call status.
-   * Used to verify persisted calls are still active on restart.
-   * Must return `isUnknown: true` for transient errors (network, 5xx)
-   * so the caller can keep the call and rely on timer-based fallback.
-   */
   getCallStatus(input: GetCallStatusInput): Promise<GetCallStatusResult>;
+}
+
+export function assertVoiceCallProviderSetting(value: unknown, message: string): asserts value {
+  if (!value) {
+    throw new Error(message);
+  }
 }

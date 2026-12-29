@@ -6,39 +6,27 @@ read_when:
 title: "Authentication"
 ---
 
-# Authentication (Model Providers)
-
 <Note>
-This page covers **model provider** authentication (API keys, OAuth, Claude CLI reuse, and Anthropic setup-token). For **gateway connection** authentication (token, password, trusted-proxy), see [Configuration](/gateway/configuration) and [Trusted Proxy Auth](/gateway/trusted-proxy-auth).
+This page covers **model provider** authentication. For **gateway connection** authentication (token, password, trusted-proxy), see [Configuration](/gateway/configuration) and [Trusted Proxy Auth](/gateway/trusted-proxy-auth).
 </Note>
 
-OpenClaw supports OAuth and API keys for model providers. For always-on gateway
-hosts, API keys are usually the most predictable option. Subscription/OAuth
-flows are also supported when they match your provider account model.
+OpenClaw supports OAuth and API keys for model providers. For an always-on gateway host, an API key is the most predictable option.
 
-See [/concepts/oauth](/concepts/oauth) for the full OAuth flow and storage
-layout.
-For SecretRef-based auth (`env`/`file`/`exec` providers), see [Secrets Management](/gateway/secrets).
-For credential eligibility/reason-code rules used by `models status --probe`, see
-[Auth Credential Semantics](/auth-credential-semantics).
+- OAuth flow and storage layout: [OAuth](/concepts/oauth)
+- Credentials from `env`, `file`, `exec`, or `store` providers: [Secrets management](/gateway/secrets)
+- Reason codes shown by `models status --probe`: [Auth credential semantics](/auth-credential-semantics)
 
-## Recommended setup (API key, any provider)
-
-If you’re running a long-lived gateway, start with an API key for your chosen
-provider.
-For Anthropic specifically, API key auth is still the most predictable server
-setup, but OpenClaw also supports reusing a local Claude CLI login.
+## Recommended setup: API key (any provider)
 
 1. Create an API key in your provider console.
-2. Put it on the **gateway host** (the machine running `openclaw gateway`).
+2. Put it on the **gateway host** (the machine running `openclaw gateway`):
 
 ```bash
 export <PROVIDER>_API_KEY="..."
 openclaw models status
 ```
 
-3. If the Gateway runs under systemd/launchd, prefer putting the key in
-   `~/.openclaw/.env` so the daemon can read it:
+3. If the gateway runs under systemd/launchd, put the key in `~/.openclaw/.env` so the daemon can read it:
 
 ```bash
 cat >> ~/.openclaw/.env <<'EOF'
@@ -46,115 +34,134 @@ cat >> ~/.openclaw/.env <<'EOF'
 EOF
 ```
 
-Then restart the daemon (or restart your Gateway process) and re-check:
+4. Restart the gateway, then re-check:
 
 ```bash
 openclaw models status
 openclaw doctor
 ```
 
-If you’d rather not manage env vars yourself, onboarding can store
-API keys for daemon use: `openclaw onboard`.
+`openclaw onboard` can also store API keys for the daemon. See [Environment variables](/help/environment) for the loading order.
 
-See [Help](/help) for details on env inheritance (`env.shellEnv`,
-`~/.openclaw/.env`, systemd/launchd).
+## Anthropic: Claude CLI reuse
 
-## Anthropic: Claude CLI and token compatibility
+When Claude Code is logged in on the host, reusing that login is the preferred path for local and desktop use. For long-lived gateway hosts, an Anthropic API key is more predictable.
 
-Anthropic setup-token auth is still available in OpenClaw as a supported token
-path. Anthropic staff has since told us that OpenClaw-style Claude CLI usage is
-allowed again, so OpenClaw treats Claude CLI reuse and `claude -p` usage as
-sanctioned for this integration unless Anthropic publishes a new policy. When
-Claude CLI reuse is available on the host, that is now the preferred path.
+Log Claude Code in on the gateway host, then route Anthropic models through the local `claude-cli` backend:
 
-For long-lived gateway hosts, an Anthropic API key is still the most predictable
-setup. If you want to reuse an existing Claude login on the same host, use the
-Anthropic Claude CLI path in onboarding/configure.
+```bash
+claude auth login
+claude auth status --text
+openclaw models auth login --provider anthropic --method cli --set-default
+```
 
-Manual token entry (any provider; writes `auth-profiles.json` + updates config):
+`claude` reads and refreshes its own login; OpenClaw does not copy its tokens. The gateway service must find `claude` on its `PATH`. For a nonstandard path, register a wrapper through a [CLI backend plugin](/plugins/cli-backend-plugins).
+
+To keep this login separate from your personal Claude login, see [separate Claude configuration](/gateway/cli-backends#separate-claude-configuration).
+
+### Anthropic setup-token
+
+Run `claude setup-token` on any machine with Claude Code installed. It prints a long-lived token starting with `sk-ant-oat01-`. Store it on the gateway host from an interactive terminal:
+
+```bash
+openclaw models auth login --provider anthropic --method setup-token
+```
+
+See [`openclaw models`](/cli/models#auth-profiles) to manage the stored token, and [Anthropic](/providers/anthropic) for provider details.
+
+## Manual token entry
+
+Works for any provider:
 
 ```bash
 openclaw models auth paste-token --provider openrouter
 ```
 
-Auth profile refs are also supported for static credentials:
+Auth profiles are stored per agent in `openclaw-agent.sqlite`. Endpoint details (`baseUrl`, `api`, model ids, headers, timeouts) belong under `models.providers.<id>` in `openclaw.json` or `models.json`, not in auth profiles.
 
-- `api_key` credentials can use `keyRef: { source, provider, id }`
-- `token` credentials can use `tokenRef: { source, provider, id }`
-- OAuth-mode profiles do not support SecretRef credentials; if `auth.profiles.<id>.mode` is set to `"oauth"`, SecretRef-backed `keyRef`/`tokenRef` input for that profile is rejected.
+If an older install still has `auth-profiles.json`, `auth-state.json`, or a flat shape like `{ "openrouter": { "apiKey": "..." } }`, run `openclaw doctor --fix` to import it. Doctor keeps timestamped backups beside the original files.
 
-Automation-friendly check (exit `1` when expired/missing, `2` when expiring):
+For a named Bedrock route, set `auth.profiles.<id>.mode: "aws-sdk"` in `openclaw.json`. Do not write `type: "aws-sdk"` into the auth profile store; `openclaw doctor --fix` moves older entries into config.
 
-```bash
-openclaw models status --check
-```
+### SecretRef-backed credentials
 
-Live auth probes:
-
-```bash
-openclaw models status --probe
-```
-
-Notes:
-
-- Probe rows can come from auth profiles, env credentials, or `models.json`.
-- If explicit `auth.order.<provider>` omits a stored profile, probe reports
-  `excluded_by_auth_order` for that profile instead of trying it.
-- If auth exists but OpenClaw cannot resolve a probeable model candidate for
-  that provider, probe reports `status: no_model`.
-- Rate-limit cooldowns can be model-scoped. A profile cooling down for one
-  model can still be usable for a sibling model on the same provider.
-
-Optional ops scripts (systemd/Termux) are documented here:
-[Auth monitoring scripts](/help/scripts#auth-monitoring-scripts)
-
-## Anthropic note
-
-The Anthropic `claude-cli` backend is supported again.
-
-- Anthropic staff told us this OpenClaw integration path is allowed again.
-- OpenClaw therefore treats Claude CLI reuse and `claude -p` usage as sanctioned
-  for Anthropic-backed runs unless Anthropic publishes a new policy.
-- Anthropic API keys remain the most predictable choice for long-lived gateway
-  hosts and explicit server-side billing control.
+- `api_key` credentials can use `keyRef: { source, provider, id }`.
+- `token` credentials can use `tokenRef: { source, provider, id }`.
+- Profiles with `auth.profiles.<id>.mode: "oauth"` reject both.
 
 ## Checking model auth status
 
-```bash
-openclaw models status
-openclaw doctor
-```
+| Command                          | Use                                                               |
+| -------------------------------- | ----------------------------------------------------------------- |
+| `openclaw models status`         | Show credentials and which are expiring                           |
+| `openclaw models status --check` | For scripts: exits `1` when expired or missing, `2` when expiring |
+| `openclaw models status --probe` | Test credentials with live requests                               |
 
-## API key rotation behavior (gateway)
+Narrow a probe with `--probe-provider`, `--probe-profile`, `--probe-timeout`, `--probe-concurrency`, or `--probe-max-tokens`.
 
-Some providers support retrying a request with alternative keys when an API call
-hits a provider rate limit.
+- `excluded_by_auth_order` means `auth.order.<provider>` omits that stored profile.
+- `status: no_model` means credentials exist but no testable model was found for that provider.
+- A rate-limit cooldown can apply to one model only. The same profile can still serve another model.
 
-- Priority order:
-  - `OPENCLAW_LIVE_<PROVIDER>_KEY` (single override)
-  - `<PROVIDER>_API_KEYS`
-  - `<PROVIDER>_API_KEY`
-  - `<PROVIDER>_API_KEY_*`
-- Google providers also include `GOOGLE_API_KEY` as an additional fallback.
-- The same key list is deduplicated before use.
-- OpenClaw retries with the next key only for rate-limit errors (for example
-  `429`, `rate_limit`, `quota`, `resource exhausted`, `Too many concurrent
-requests`, `ThrottlingException`, `concurrency limit reached`, or
-  `workers_ai ... quota limit exceeded`).
-- Non-rate-limit errors are not retried with alternate keys.
-- If all keys fail, the final error from the last attempt is returned.
+Optional ops scripts (systemd/Termux): [Auth monitoring scripts](/help/scripts#auth-monitoring-scripts).
+
+## API key rotation (gateway)
+
+Some providers retry a rate-limited request with another configured key. Keys are tried in this order:
+
+1. `OPENCLAW_LIVE_<PROVIDER>_KEY` (pins one key)
+2. `<PROVIDER>_API_KEYS` (comma, space, or semicolon-separated list)
+3. `<PROVIDER>_API_KEY`
+4. `<PROVIDER>_API_KEY_*` (any variable with this prefix)
+
+`google` also falls back to `GOOGLE_API_KEY`. `google-vertex` does not use Gemini keys; its own environment key is `GOOGLE_CLOUD_API_KEY`.
+
+Rotation happens only when the error mentions a rate limit, `429`, an exceeded quota, exhausted resources, or too many requests. Other errors are not retried with another key. If every key fails, you see the last error. Switching models or providers after failures is separate; see [Model failover](/concepts/model-failover).
+
+## Removing provider auth while the gateway is running
+
+Removing provider auth deletes its saved profiles and aborts active runs that use that provider. Aborted runs end with `stopReason: "auth-revoked"`.
+
+This does not revoke the key. Rotate or revoke it in the provider dashboard.
 
 ## Controlling which credential is used
 
+### OpenAI and legacy `openai-codex` ids
+
+OpenAI API-key profiles and ChatGPT/Codex OAuth profiles both use the provider id `openai`. Use `openai:*` profile ids and `auth.order.openai`.
+
+If older config still has `openai-codex` ids, migrate them:
+
+```bash
+openclaw doctor --fix
+openclaw models auth list --provider openai
+```
+
+For model and runtime routing, see [OpenAI](/providers/openai).
+
+### During login (CLI)
+
+`--profile-id` keeps multiple logins for the same provider separate inside one agent:
+
+```bash
+openclaw models auth login --provider openai --profile-id openai:ritsuko
+openclaw models auth login --provider openai --profile-id openai:lain
+```
+
+`--force` deletes the saved profiles for that provider in the selected agent, then logs in again. Use it when a profile is stuck, expired, or tied to the wrong account. It does not revoke credentials at the provider.
+
+```bash
+openclaw models auth login --provider anthropic --force
+```
+
 ### Per-session (chat command)
 
-Use `/model <alias-or-id>@<profileId>` to pin a specific provider credential for the current session (example profile ids: `anthropic:default`, `anthropic:work`).
+- `/model <alias-or-id>@<profileId> -s` pins a credential for the current session, for example `anthropic:work`.
+- `/model` or `/model list` shows a compact picker. `/model status` shows candidates and the next auth profile.
 
-Use `/model` (or `/model list`) for a compact picker; use `/model status` for the full view (candidates + next auth profile, plus provider endpoint details when configured).
+`/new` and `/reset` keep a profile you pinned. To replace it, choose another `@profile`.
 
 ### Per-agent (CLI override)
-
-Set an explicit auth profile order override for an agent (stored in that agent’s `auth-state.json`):
 
 ```bash
 openclaw models auth order get --provider anthropic
@@ -162,25 +169,20 @@ openclaw models auth order set --provider anthropic anthropic:default
 openclaw models auth order clear --provider anthropic
 ```
 
-Use `--agent <id>` to target a specific agent; omit it to use the configured default agent.
-When you debug order issues, `openclaw models status --probe` shows omitted
-stored profiles as `excluded_by_auth_order` instead of silently skipping them.
-When you debug cooldown issues, remember that rate-limit cooldowns can be tied
-to one model id rather than the whole provider profile.
+Use `--agent <id>` to target a specific agent; omit it for the configured default agent.
 
 ## Troubleshooting
 
 ### "No credentials found"
 
-If the Anthropic profile is missing, configure an Anthropic API key on the
-**gateway host** or set up the Anthropic setup-token path, then re-check:
-
-```bash
-openclaw models status
-```
+Configure an Anthropic API key on the **gateway host**, or use the [Anthropic setup-token](#anthropic-setup-token), then run `openclaw models status`.
 
 ### Token expiring/expired
 
-Run `openclaw models status` to confirm which profile is expiring. If an
-Anthropic token profile is missing or expired, refresh that setup via
-setup-token or migrate to an Anthropic API key.
+Run `openclaw models status` to see which profile is expiring. Refresh an Anthropic token through [setup-token](#anthropic-setup-token), or switch to an API key.
+
+## Related
+
+- [Secrets management](/gateway/secrets)
+- [Remote access](/gateway/remote)
+- [Auth storage](/concepts/oauth)

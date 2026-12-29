@@ -3,408 +3,315 @@ summary: "Inbound image/audio/video understanding (optional) with provider + CLI
 read_when:
   - Designing or refactoring media understanding
   - Tuning inbound audio/video/image preprocessing
-title: "Media Understanding"
+title: "Media understanding"
+sidebarTitle: "Media understanding"
 ---
 
-# Media Understanding - Inbound (2026-01-17)
+OpenClaw can turn inbound images, audio, and video into text before the agent replies. It auto-detects local tools or provider keys, or you can configure models.
 
-OpenClaw can **summarize inbound media** (image/audio/video) before the reply pipeline runs. It auto‑detects when local tools or provider keys are available, and can be disabled or customized. If understanding is off, models still receive the original files/URLs as usual.
+## How it works
 
-Vendor-specific media behavior is registered by vendor plugins, while OpenClaw
-core owns the shared `tools.media` config, fallback order, and reply-pipeline
-integration.
+1. For each capability (image, audio, video), OpenClaw selects attachments per the `attachments` policy. The default is the first one only.
+2. It tries the eligible models in order. If one errors, times out, or the media exceeds `maxBytes`, it tries the next.
+3. On success, the message body becomes an `[Image]`, `[Audio]`, or `[Video]` block, with any caption kept as `User text:`. Audio also sets `{{Transcript}}`, which is used for command parsing when there is no caption.
 
-## Goals
+A described image reaches the reply model as text instead of pixels. Failed, disabled, or unselected images are still delivered natively. Errors never block the reply.
 
-- Optional: pre‑digest inbound media into short text for faster routing + better command parsing.
-- Preserve original media delivery to the model (always).
-- Support **provider APIs** and **CLI fallbacks**.
-- Allow multiple models with ordered fallback (error/size/timeout).
+## Config
 
-## High-level behavior
-
-1. Collect inbound attachments (`MediaPaths`, `MediaUrls`, `MediaTypes`).
-2. For each enabled capability (image/audio/video), select attachments per policy (default: **first**).
-3. Choose the first eligible model entry (size + capability + auth).
-4. If a model fails or the media is too large, **fall back to the next entry**.
-5. On success:
-   - `Body` becomes `[Image]`, `[Audio]`, or `[Video]` block.
-   - Audio sets `{{Transcript}}`; command parsing uses caption text when present,
-     otherwise the transcript.
-   - Captions are preserved as `User text:` inside the block.
-
-If understanding fails or is disabled, **the reply flow continues** with the original body + attachments.
-
-## Config overview
-
-`tools.media` supports **shared models** plus per‑capability overrides:
-
-- `tools.media.models`: shared model list (use `capabilities` to gate).
-- `tools.media.image` / `tools.media.audio` / `tools.media.video`:
-  - defaults (`prompt`, `maxChars`, `maxBytes`, `timeoutSeconds`, `language`)
-  - provider overrides (`baseUrl`, `headers`, `providerOptions`)
-  - Deepgram audio options via `tools.media.audio.providerOptions.deepgram`
-  - audio transcript echo controls (`echoTranscript`, default `false`; `echoFormat`)
-  - optional **per‑capability `models` list** (preferred before shared models)
-  - `attachments` policy (`mode`, `maxAttachments`, `prefer`)
-  - `scope` (optional gating by channel/chatType/session key)
-- `tools.media.concurrency`: max concurrent capability runs (default **2**).
+`tools.media` holds one capability-tagged model list plus per-capability controls:
 
 ```json5
 {
   tools: {
     media: {
+      concurrency: 2, // max concurrent capability runs (default)
       models: [
-        /* shared list */
+        { provider: "openai", model: "gpt-4o-mini-transcribe", capabilities: ["audio"] },
+        { provider: "google", model: "gemini-3-flash-preview", capabilities: ["image", "video"] },
       ],
-      image: {
-        /* optional overrides */
-      },
-      audio: {
-        /* optional overrides */
-        echoTranscript: true,
-        echoFormat: '📝 "{transcript}"',
-      },
-      video: {
-        /* optional overrides */
-      },
+      image: { preferredModel: "google/gemini-3-flash-preview" },
+      audio: { enabled: true },
+      video: { enabled: true },
     },
   },
 }
 ```
+
+Per-capability (`image`/`audio`/`video`) keys:
+
+| Key              | Type      | Default                                | Notes                                                                                               |
+| ---------------- | --------- | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `enabled`        | `boolean` | auto                                   | `false` turns off understanding for this capability                                                 |
+| `preferredModel` | `string`  | first compatible entry                 | Prefer `provider/model`, model id, `provider:<id>`, or `cli:command`                                |
+| `prompt`         | `string`  | capability default                     | Default prompt                                                                                      |
+| `maxChars`       | `number`  | `500` image/video, unset audio         | Output limit                                                                                        |
+| `maxBytes`       | `number`  | 10MB image, 20MB audio, 50MB video     | Input limit                                                                                         |
+| `timeoutSeconds` | `number`  | `60` image/audio, `120` video          | Request timeout                                                                                     |
+| `language`       | `string`  | unset                                  | Audio transcription hint                                                                            |
+| `scope`          | object    | unset                                  | Limit by channel, chat type, or source key (for example, only DMs)                                  |
+| `attachments`    | object    | `{ mode: "first", maxAttachments: 1 }` | See [Attachment policy](#attachment-policy)                                                         |
+| `echoTranscript` | `boolean` | `false`                                | Audio only: send the transcript to the chat before the agent runs; WebChat adds it to the user turn |
+| `echoFormat`     | `string`  | `'📝 "{transcript}"'`                  | Audio only: format for the echoed transcript                                                        |
+
+Individual `tools.media.models[]` entries can override prompts, limits, language hints, request settings, and provider options. Capability defaults also apply to auto-detected providers.
+
+For native Ollama image descriptions, including a text-only agent's `view_image` calls, point `tools.media.image.baseUrl` at the server that has the vision model; a `baseUrl` on the exact model entry wins. When the image server differs from the chat server, OpenClaw does not send the chat server's API key or headers. Set headers or `request.auth` with `mode: "authorization-bearer"` alongside the URL; model-entry auth overrides image-default auth.
 
 ### Model entries
 
-Each `models[]` entry can be **provider** or **CLI**:
+Each `models[]` entry is a **provider** entry (default) or a **CLI** entry:
 
-```json5
-{
-  type: "provider", // default if omitted
-  provider: "openai",
-  model: "gpt-5.4-mini",
-  prompt: "Describe the image in <= 500 chars.",
-  maxChars: 500,
-  maxBytes: 10485760,
-  timeoutSeconds: 60,
-  capabilities: ["image"], // optional, used for multi‑modal entries
-  profile: "vision-profile",
-  preferredProfile: "vision-fallback",
-}
-```
+<Tabs>
+  <Tab title="Provider entry">
+    ```json5
+    {
+      type: "provider", // default if omitted
+      provider: "openai",
+      model: "gpt-6-astra",
+      prompt: "Describe the image in <= 500 chars.",
+      maxChars: 500,
+      maxBytes: 10485760,
+      timeoutSeconds: 60,
+      capabilities: ["image"],
+      profile: "vision-profile",
+      preferredProfile: "vision-fallback",
+    }
+    ```
+  </Tab>
+  <Tab title="CLI entry">
+    ```json5
+    {
+      type: "cli",
+      command: "gemini",
+      args: [
+        "-m",
+        "gemini-3-flash",
+        "--allowed-tools",
+        "read_file",
+        "Read the media at {{AttachmentPath}} and describe it in <= {{MaxChars}} characters.",
+      ],
+      maxChars: 500,
+      maxBytes: 52428800,
+      timeoutSeconds: 120,
+      capabilities: ["video", "image"],
+    }
+    ```
+  </Tab>
+</Tabs>
 
-```json5
-{
-  type: "cli",
-  command: "gemini",
-  args: [
-    "-m",
-    "gemini-3-flash",
-    "--allowed-tools",
-    "read_file",
-    "Read the media at {{MediaPath}} and describe it in <= {{MaxChars}} characters.",
-  ],
-  maxChars: 500,
-  maxBytes: 52428800,
-  timeoutSeconds: 120,
-  capabilities: ["video", "image"],
-}
-```
+CLI entries need a nonblank `command`, a nonempty `args` list, and explicit `capabilities`. Attachments are not sent to stdin, so pass them through a template. `openclaw doctor` reports missing commands or args. An incomplete entry is skipped at runtime.
 
-CLI templates can also use:
+CLI templates:
 
-- `{{MediaDir}}` (directory containing the media file)
-- `{{OutputDir}}` (scratch dir created for this run)
-- `{{OutputBase}}` (scratch file base path, no extension)
+- `{{AttachmentPath}}`, `{{AttachmentUrl}}`, `{{AttachmentContentType}}`, `{{AttachmentDir}}`, `{{AttachmentIndex}}`
+- `{{OutputDir}}` (scratch directory for this run) and `{{OutputBase}}` (scratch file path without extension)
+- `{{Prompt}}` (falls back to the built-in prompt), `{{MaxChars}}`, and `{{Language}}` (audio only)
+- Deprecated aliases: `{{MediaPath}}`, `{{MediaUrl}}`, `{{MediaType}}`, `{{MediaDir}}`; see [Media legacy projection](/plugins/sdk-migration/compatibility-policy#media-legacy-projection)
 
-## Defaults and limits
+An unset placeholder becomes an **empty argument**, not a dropped one. With no language set, `["--language", "{{Language}}"]` runs as `--language ""`, so omit both for transcribers that reject an empty language.
 
-Recommended defaults:
+### Provider credentials
 
-- `maxChars`: **500** for image/video (short, command‑friendly)
-- `maxChars`: **unset** for audio (full transcript unless you set a limit)
-- `maxBytes`:
-  - image: **10MB**
-  - audio: **20MB**
-  - video: **50MB**
+Media providers use the same auth as normal model calls: auth profiles, environment variables, then `models.providers.<providerId>.apiKey`. `tools.media.models[]` entries do not accept an inline `apiKey`. See [Tools and custom providers](/gateway/config-tools).
 
-Rules:
+## Rules and behavior
 
-- If media exceeds `maxBytes`, that model is skipped and the **next model is tried**.
-- Audio files smaller than **1024 bytes** are treated as empty/corrupt and skipped before provider/CLI transcription.
-- If the model returns more than `maxChars`, output is trimmed.
-- `prompt` defaults to simple “Describe the {media}.” plus the `maxChars` guidance (image/video only).
-- If the active primary image model already supports vision natively, OpenClaw
-  skips the `[Image]` summary block and passes the original image into the
-  model instead.
-- If `<capability>.enabled: true` but no models are configured, OpenClaw tries the
-  **active reply model** when its provider supports the capability.
+- Audio files under 1024 bytes are skipped as empty or corrupt; the agent gets a placeholder transcript.
+- If the primary model supports vision, it receives the original image and no `[Image]` block. The exception is `minimax`, `minimax-cn`, `minimax-portal`, and `minimax-portal-cn`, which always use the `MiniMax-VL-01` media provider.
+- Chat Completions models configured with `input: ["text", "image", "video"]` can receive local videos directly when the server supports `video_url` content parts and no separate video model is selected.
+- If a Gateway/WebChat primary model is text-only, images are kept as `media://inbound/*` refs that image/PDF tools or an image model can inspect.
+- `openclaw infer image describe --file <path> --model <provider/model>` (alias: `openclaw capability image describe`) runs that model directly. Ollama refs such as `ollama/qwen2.5vl:7b` need a matching image-capable entry in `models.providers.ollama.models[]`.
 
-### Auto-detect media understanding (default)
+### Auto-detect (default)
 
-If `tools.media.<capability>.enabled` is **not** set to `false` and you haven’t
-configured models, OpenClaw auto-detects in this order and **stops at the first
-working option**:
+When `tools.media.<capability>.enabled` is not `false` and no models are configured, OpenClaw uses the first working option:
 
-1. **Active reply model** when its provider supports the capability.
-2. **`agents.defaults.imageModel`** primary/fallback refs (image only).
-3. **Local CLIs** (audio only; if installed)
-   - `sherpa-onnx-offline` (requires `SHERPA_ONNX_MODEL_DIR` with encoder/decoder/joiner/tokens)
-   - `whisper-cli` (`whisper-cpp`; uses `WHISPER_CPP_MODEL` or the bundled tiny model)
-   - `whisper` (Python CLI; downloads models automatically)
-4. **Gemini CLI** (`gemini`) using `read_many_files`
-5. **Provider auth**
-   - Configured `models.providers.*` entries that support the capability are
-     tried before the bundled fallback order.
-   - Image-only config providers with an image-capable model auto-register for
-     media understanding even when they are not a bundled vendor plugin.
-   - Bundled fallback order:
-     - Audio: OpenAI → Groq → Deepgram → Google → Mistral
-     - Image: OpenAI → Anthropic → Google → MiniMax → MiniMax Portal → Z.AI
-     - Video: Google → Qwen → Moonshot
+1. **Image only:** `agents.defaults.imageModel` primary and fallback refs, unless the reply model supports vision. Prefer `provider/model` refs; a bare ref works only when it matches one configured model.
+2. The active reply model, when its provider supports the capability.
+3. **Audio only:** audio providers with auth, then local CLIs (`whisper-cli`, `sherpa-onnx-offline`, `parakeet-mlx`, and Python `whisper`, which defaults to the `turbo` model). See [Audio auto-detection](/nodes/audio#auto-detection-default).
+4. **Image and video:** providers with auth.
 
-To disable auto-detection, set:
+Providers listed under `models.providers` come first, in config order. The rest follow their plugin's declared priority, lowest number first, then alphabetical order. `openclaw capability audio providers` and `openclaw capability video providers` list the providers on this host.
+
+Local CLIs must be on `PATH`; otherwise configure a CLI entry with the full command path. To turn off auto-detection for a capability, set `tools.media.<capability>.enabled: false`.
+
+### Proxy support (audio/video provider calls)
+
+Provider-based **audio** and **video** understanding honors `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, their lowercase forms (which take precedence), and `NO_PROXY`/`no_proxy`. A malformed proxy value logs a warning and falls back to a direct connection. Image understanding does not use these.
+
+## Capabilities
+
+`capabilities` restricts a `models[]` entry to specific media types. A CLI entry without valid tags is skipped; a provider entry without them uses the provider's registered capabilities. Image-capable models in `models.providers.<id>.models[]` can also provide image understanding without a vendor plugin.
+
+## Provider support matrix
+
+Order in these tables is not selection order.
+
+### Audio
+
+<!-- openclaw-plugin-inventory:audio-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve audio transcription, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer audio providers` to see providers on this host.
+
+| Provider id     | Plugin                                      | Availability                                                    | Manifest default model          |
+| --------------- | ------------------------------------------- | --------------------------------------------------------------- | ------------------------------- |
+| `clawrouter`    | [clawrouter](/plugins/reference/clawrouter) | Included in OpenClaw                                            | `gpt-4o-transcribe`             |
+| `deepgram`      | [deepgram](/plugins/reference/deepgram)     | Included in OpenClaw                                            | `nova-3`                        |
+| `deepinfra`     | [deepinfra](/plugins/reference/deepinfra)   | [Install separately](/plugins/reference/deepinfra#distribution) | `openai/whisper-large-v3-turbo` |
+| `elevenlabs`    | [elevenlabs](/plugins/reference/elevenlabs) | Included in OpenClaw                                            | `scribe_v2`                     |
+| `google`        | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-3-flash-preview`        |
+| `google-vertex` | [google](/plugins/reference/google)         | Included in OpenClaw                                            | `gemini-2.5-flash`              |
+| `groq`          | [groq](/plugins/reference/groq)             | [Install separately](/plugins/reference/groq#distribution)      | `whisper-large-v3-turbo`        |
+| `mistral`       | [mistral](/plugins/reference/mistral)       | [Install separately](/plugins/reference/mistral#distribution)   | `voxtral-mini-latest`           |
+| `openai`        | [openai](/plugins/reference/openai)         | Included in OpenClaw                                            | `gpt-transcribe`                |
+| `openrouter`    | [openrouter](/plugins/reference/openrouter) | Included in OpenClaw                                            | `openai/whisper-large-v3-turbo` |
+| `xai`           | [xai](/plugins/reference/xai)               | Included in OpenClaw                                            | Not declared                    |
+
+<!-- openclaw-plugin-inventory:audio-end -->
+
+### Image
+
+<!-- openclaw-plugin-inventory:image-understanding-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve image understanding, and availability on your host depends on installation, configuration, and credentials.
+
+| Provider id      | Plugin                                        | Availability                                                    | Manifest default model   |
+| ---------------- | --------------------------------------------- | --------------------------------------------------------------- | ------------------------ |
+| `anthropic`      | [anthropic](/plugins/reference/anthropic)     | Included in OpenClaw                                            | `claude-opus-5-6`        |
+| `codex`          | [codex](/plugins/reference/codex)             | [Install separately](/plugins/reference/codex#distribution)     | `gpt-6-astra`            |
+| `deepinfra`      | [deepinfra](/plugins/reference/deepinfra)     | [Install separately](/plugins/reference/deepinfra#distribution) | `moonshotai/Kimi-K2.6`   |
+| `google`         | [google](/plugins/reference/google)           | Included in OpenClaw                                            | `gemini-3-flash-preview` |
+| `minimax`        | [minimax](/plugins/reference/minimax)         | Included in OpenClaw                                            | `MiniMax-VL-01`          |
+| `minimax-portal` | [minimax](/plugins/reference/minimax)         | Included in OpenClaw                                            | `MiniMax-VL-01`          |
+| `moonshot`       | [moonshot](/plugins/reference/moonshot)       | [Install separately](/plugins/reference/moonshot#distribution)  | `kimi-k2.6`              |
+| `openai`         | [openai](/plugins/reference/openai)           | Included in OpenClaw                                            | `gpt-6-astra`            |
+| `opencode`       | [opencode](/plugins/reference/opencode)       | [Install separately](/plugins/reference/opencode#distribution)  | `minimax-m3`             |
+| `opencode-go`    | [opencode-go](/plugins/reference/opencode-go) | Included in OpenClaw                                            | `kimi-k2.7-code`         |
+| `openrouter`     | [openrouter](/plugins/reference/openrouter)   | Included in OpenClaw                                            | `auto`                   |
+| `qwen`           | [qwen](/plugins/reference/qwen)               | [Install separately](/plugins/reference/qwen#distribution)      | `qwen3.6-plus`           |
+| `zai`            | [zai](/plugins/reference/zai)                 | [Install separately](/plugins/reference/zai#distribution)       | `glm-4.6v`               |
+
+<!-- openclaw-plugin-inventory:image-understanding-end -->
+
+`openclaw infer image providers` lists image-generation providers, not image-understanding providers.
+
+### Video
+
+<!-- openclaw-plugin-inventory:video-understanding-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve video understanding, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer video providers` to see providers on this host.
+
+| Provider id | Plugin                                  | Availability                                                   | Manifest default model   |
+| ----------- | --------------------------------------- | -------------------------------------------------------------- | ------------------------ |
+| `google`    | [google](/plugins/reference/google)     | Included in OpenClaw                                           | `gemini-3-flash-preview` |
+| `moonshot`  | [moonshot](/plugins/reference/moonshot) | [Install separately](/plugins/reference/moonshot#distribution) | `kimi-k2.6`              |
+| `qwen`      | [qwen](/plugins/reference/qwen)         | [Install separately](/plugins/reference/qwen#distribution)     | `qwen3.6-plus`           |
+
+<!-- openclaw-plugin-inventory:video-understanding-end -->
+
+### Media types not declared
+
+<!-- openclaw-plugin-inventory:unspecified-understanding-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve media understanding without manifest-declared media types, and availability on your host depends on installation, configuration, and credentials.
+
+| Provider id  | Plugin                                      | Availability         |
+| ------------ | ------------------------------------------- | -------------------- |
+| `llama-cpp`  | [llama-cpp](/plugins/llama-cpp)             | Included in OpenClaw |
+| `senseaudio` | [senseaudio](/plugins/reference/senseaudio) | Included in OpenClaw |
+
+<!-- openclaw-plugin-inventory:unspecified-understanding-end -->
+
+## Model selection guidance
+
+- Prefer the strongest current-generation model for each capability. Avoid older or weaker media models for tool-enabled agents that handle untrusted input.
+- Keep at least one fallback per capability. A local audio CLI helps when provider APIs are unavailable.
+- Gemini CLI and Antigravity are not auto-detected. For CLI output handling, see [Audio gotchas](/nodes/audio#gotchas).
+
+## Attachment policy
+
+Per-capability `attachments` controls which attachments are processed:
+
+| Key              | Values                                 | Default   | Effect                                                                                   |
+| ---------------- | -------------------------------------- | --------- | ---------------------------------------------------------------------------------------- |
+| `mode`           | `"first"`, `"all"`                     | `"first"` | Process one attachment or all; `"all"` labels outputs `[Image 1/2]`, `[Audio 2/2]`, etc. |
+| `maxAttachments` | number                                 | `1`       | Maximum number processed                                                                 |
+| `prefer`         | `"first"`, `"last"`, `"path"`, `"url"` | unset     | Which candidates to pick first                                                           |
+
+Local attachments must stay within the session's allowed media roots.
+
+### File-attachment extraction
+
+Other inbound documents become a `<file>` block with their extracted text. Markers explain anything missing:
+
+| Marker                                                                               | Meaning                                                                                                                           |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `[Unsupported document format: <mime>. PDF and plain-text attachments can be read.]` | The type cannot be extracted. Non-sandboxed embedded sessions get the local file path and a hint to use the agent's tools instead |
+| `[Attachment type not allowed: <mime>]`                                              | Rejected by your `allowedMimes` list                                                                                              |
+| `[Attachment could not be read]`                                                     | Read failure                                                                                                                      |
+| `[Attachment skipped: URL file sources are disabled]`                                | URL attachment while URL sources are off                                                                                          |
+| `[No extractable text]`                                                              | Empty file or no text found                                                                                                       |
+| `[PDF content rendered to images]`                                                   | PDF pages were sent as images to a vision-capable reply model                                                                     |
+| `[Partial document: ...]`                                                            | A page, text, or image limit cut the document short                                                                               |
+| `[<n> more attachments skipped]`                                                     | More than five skip markers in one message                                                                                        |
+
+Images, audio, and video that were not processed also get a marker, except images sent to native vision. With a native harness, only audio gets one. Markers are not saved in the chat history.
+
+## Vision models and image replay cost
+
+Images kept in later requests to a vision-capable model can add input cost; see [Session pruning](/concepts/session-pruning#legacy-image-cleanup). For identification or extraction tasks, replace images with descriptions by adding an image-capable entry, even when the reply model supports vision:
 
 ```json5
 {
   tools: {
     media: {
-      audio: {
-        enabled: false,
-      },
+      models: [{ provider: "google", model: "gemini-3-flash-preview", capabilities: ["image"] }],
     },
   },
 }
 ```
 
-Note: Binary detection is best-effort across macOS/Linux/Windows; ensure the CLI is on `PATH` (we expand `~`), or set an explicit CLI model with a full command path.
-
-### Proxy environment support (provider models)
-
-When provider-based **audio** and **video** media understanding is enabled, OpenClaw
-honors standard outbound proxy environment variables for provider HTTP calls:
-
-- `HTTPS_PROXY`
-- `HTTP_PROXY`
-- `https_proxy`
-- `http_proxy`
-
-If no proxy env vars are set, media understanding uses direct egress.
-If the proxy value is malformed, OpenClaw logs a warning and falls back to direct
-fetch.
-
-## Capabilities (optional)
-
-If you set `capabilities`, the entry only runs for those media types. For shared
-lists, OpenClaw can infer defaults:
-
-- `openai`, `anthropic`, `minimax`: **image**
-- `minimax-portal`: **image**
-- `moonshot`: **image + video**
-- `openrouter`: **image**
-- `google` (Gemini API): **image + audio + video**
-- `qwen`: **image + video**
-- `mistral`: **audio**
-- `zai`: **image**
-- `groq`: **audio**
-- `deepgram`: **audio**
-- Any `models.providers.<id>.models[]` catalog with an image-capable model:
-  **image**
-
-For CLI entries, **set `capabilities` explicitly** to avoid surprising matches.
-If you omit `capabilities`, the entry is eligible for the list it appears in.
-
-## Provider support matrix (OpenClaw integrations)
-
-| Capability | Provider integration                                                                   | Notes                                                                                                                                    |
-| ---------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Image      | OpenAI, OpenRouter, Anthropic, Google, MiniMax, Moonshot, Qwen, Z.AI, config providers | Vendor plugins register image support; MiniMax and MiniMax OAuth both use `MiniMax-VL-01`; image-capable config providers auto-register. |
-| Audio      | OpenAI, Groq, Deepgram, Google, Mistral                                                | Provider transcription (Whisper/Deepgram/Gemini/Voxtral).                                                                                |
-| Video      | Google, Qwen, Moonshot                                                                 | Provider video understanding via vendor plugins; Qwen video understanding uses the Standard DashScope endpoints.                         |
-
-MiniMax note:
-
-- `minimax` and `minimax-portal` image understanding comes from the plugin-owned
-  `MiniMax-VL-01` media provider.
-- The bundled MiniMax text catalog still starts text-only; explicit
-  `models.providers.minimax` entries materialize image-capable M2.7 chat refs.
-
-## Model selection guidance
-
-- Prefer the strongest latest-generation model available for each media capability when quality and safety matter.
-- For tool-enabled agents handling untrusted inputs, avoid older/weaker media models.
-- Keep at least one fallback per capability for availability (quality model + faster/cheaper model).
-- CLI fallbacks (`whisper-cli`, `whisper`, `gemini`) are useful when provider APIs are unavailable.
-- `parakeet-mlx` note: with `--output-dir`, OpenClaw reads `<output-dir>/<media-basename>.txt` when output format is `txt` (or unspecified); non-`txt` formats fall back to stdout.
-
-## Attachment policy
-
-Per‑capability `attachments` controls which attachments are processed:
-
-- `mode`: `first` (default) or `all`
-- `maxAttachments`: cap the number processed (default **1**)
-- `prefer`: `first`, `last`, `path`, `url`
-
-When `mode: "all"`, outputs are labeled `[Image 1/2]`, `[Audio 2/2]`, etc.
-
-File-attachment extraction behavior:
-
-- Extracted file text is wrapped as **untrusted external content** before it is
-  appended to the media prompt.
-- The injected block uses explicit boundary markers like
-  `<<<EXTERNAL_UNTRUSTED_CONTENT id="...">>>` /
-  `<<<END_EXTERNAL_UNTRUSTED_CONTENT id="...">>>` and includes a
-  `Source: External` metadata line.
-- This attachment-extraction path intentionally omits the long
-  `SECURITY NOTICE:` banner to avoid bloating the media prompt; the boundary
-  markers and metadata still remain.
-- If a file has no extractable text, OpenClaw injects `[No extractable text]`.
-- If a PDF falls back to rendered page images in this path, the media prompt keeps
-  the placeholder `[PDF content rendered to images; images not forwarded to model]`
-  because this attachment-extraction step forwards text blocks, not the rendered PDF images.
+- Avoid this when the reply model must inspect pixels, such as screenshots, UI review, or visual debugging.
+- Only the first image is described unless you raise `tools.media.image.attachments`.
+- `tools.media.image.preferredModel` alone does not turn this on. `tools.media.image.enabled: false` disables understanding, not native image delivery.
+- A native harness that handles images itself has its own rules.
 
 ## Config examples
 
-### 1) Shared models list + overrides
+Model entries are tried in order, so a provider entry can be followed by a CLI fallback:
 
 ```json5
 {
   tools: {
     media: {
       models: [
-        { provider: "openai", model: "gpt-5.4-mini", capabilities: ["image"] },
-        {
-          provider: "google",
-          model: "gemini-3-flash-preview",
-          capabilities: ["image", "audio", "video"],
-        },
+        { provider: "openai", model: "gpt-6-astra", capabilities: ["image"] },
+        { provider: "openai", model: "gpt-4o-mini-transcribe", capabilities: ["audio"] },
         {
           type: "cli",
-          command: "gemini",
-          args: [
-            "-m",
-            "gemini-3-flash",
-            "--allowed-tools",
-            "read_file",
-            "Read the media at {{MediaPath}} and describe it in <= {{MaxChars}} characters.",
-          ],
-          capabilities: ["image", "video"],
+          command: "whisper",
+          args: ["--model", "base", "{{AttachmentPath}}"],
+          capabilities: ["audio"],
+        },
+        {
+          provider: "google",
+          model: "gemini-3.1-pro-preview",
+          capabilities: ["image", "video", "audio"],
         },
       ],
-      audio: {
-        attachments: { mode: "all", maxAttachments: 2 },
-      },
-      video: {
-        maxChars: 500,
-      },
-    },
-  },
-}
-```
-
-### 2) Audio + Video only (image off)
-
-```json5
-{
-  tools: {
-    media: {
-      audio: {
-        enabled: true,
-        models: [
-          { provider: "openai", model: "gpt-4o-mini-transcribe" },
-          {
-            type: "cli",
-            command: "whisper",
-            args: ["--model", "base", "{{MediaPath}}"],
-          },
-        ],
-      },
-      video: {
-        enabled: true,
-        maxChars: 500,
-        models: [
-          { provider: "google", model: "gemini-3-flash-preview" },
-          {
-            type: "cli",
-            command: "gemini",
-            args: [
-              "-m",
-              "gemini-3-flash",
-              "--allowed-tools",
-              "read_file",
-              "Read the media at {{MediaPath}} and describe it in <= {{MaxChars}} characters.",
-            ],
-          },
-        ],
-      },
-    },
-  },
-}
-```
-
-### 3) Optional image understanding
-
-```json5
-{
-  tools: {
-    media: {
-      image: {
-        enabled: true,
-        maxBytes: 10485760,
-        maxChars: 500,
-        models: [
-          { provider: "openai", model: "gpt-5.4-mini" },
-          { provider: "anthropic", model: "claude-opus-4-6" },
-          {
-            type: "cli",
-            command: "gemini",
-            args: [
-              "-m",
-              "gemini-3-flash",
-              "--allowed-tools",
-              "read_file",
-              "Read the media at {{MediaPath}} and describe it in <= {{MaxChars}} characters.",
-            ],
-          },
-        ],
-      },
-    },
-  },
-}
-```
-
-### 4) Multi-modal single entry (explicit capabilities)
-
-```json5
-{
-  tools: {
-    media: {
-      image: {
-        models: [
-          {
-            provider: "google",
-            model: "gemini-3.1-pro-preview",
-            capabilities: ["image", "video", "audio"],
-          },
-        ],
-      },
-      audio: {
-        models: [
-          {
-            provider: "google",
-            model: "gemini-3.1-pro-preview",
-            capabilities: ["image", "video", "audio"],
-          },
-        ],
-      },
-      video: {
-        models: [
-          {
-            provider: "google",
-            model: "gemini-3.1-pro-preview",
-            capabilities: ["image", "video", "audio"],
-          },
-        ],
-      },
+      audio: { attachments: { mode: "all", maxAttachments: 2 } },
+      video: { maxChars: 500 },
     },
   },
 }
@@ -412,21 +319,28 @@ File-attachment extraction behavior:
 
 ## Status output
 
-When media understanding runs, `/status` includes a short summary line:
+When media understanding runs, `/status` includes a summary line:
 
 ```
-📎 Media: image ok (openai/gpt-5.4-mini) · audio skipped (maxBytes)
+📎 Media: image ok (openai/gpt-6-astra) · audio ok (whisper-cli observed=metal)
 ```
 
-This shows per‑capability outcomes and the chosen provider/model when applicable.
+To inspect local audio selection without transcribing, run:
 
-## Notes
+```bash
+openclaw doctor --lint --only core/doctor/local-audio-acceleration --severity-min info
+```
 
-- Understanding is **best‑effort**. Errors do not block replies.
-- Attachments are still passed to models even when understanding is disabled.
-- Use `scope` to limit where understanding runs (e.g. only DMs).
+<a id="notes" />
 
-## Related docs
+## Related
 
 - [Configuration](/gateway/configuration)
-- [Image & Media Support](/nodes/images)
+- [Image & media support](/nodes/images)
+- [Audio and voice notes](/nodes/audio)
+- [Camera capture](/nodes/camera)
+- [Media playback](/nodes/media-playback)
+- [Talk mode](/nodes/talk)
+- [Voice wake](/nodes/voicewake)
+- [Mistral](/providers/mistral)
+- [Media overview](/tools/media-overview)

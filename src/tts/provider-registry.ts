@@ -1,54 +1,31 @@
 import type { OpenClawConfig } from "../config/types.js";
-import { resolvePluginCapabilityProviders } from "../plugins/capability-provider-runtime.js";
+import { getActiveRuntimePluginRegistry } from "../plugins/active-runtime-registry.js";
 import {
-  buildCapabilityProviderMaps,
-  normalizeCapabilityProviderId,
-} from "../plugins/provider-registry-shared.js";
+  resolvePluginCapabilityProvider,
+  resolvePluginCapabilityProviders,
+} from "../plugins/capability-provider-runtime.js";
+import { buildCapabilityProviderIndex } from "../plugins/provider-registry-shared.js";
 import type { SpeechProviderPlugin } from "../plugins/types.js";
-import type { SpeechProviderId } from "./provider-types.js";
+import { createSpeechProviderRegistry } from "./provider-registry-core.js";
+export { normalizeSpeechProviderId } from "./provider-registry-core.js";
 
-export function normalizeSpeechProviderId(
-  providerId: string | undefined,
-): SpeechProviderId | undefined {
-  return normalizeCapabilityProviderId(providerId);
-}
+const defaultSpeechProviderRegistry = createSpeechProviderRegistry({
+  getProvider: (providerId, cfg) =>
+    resolvePluginCapabilityProvider({
+      key: "speechProviders",
+      providerId,
+      cfg,
+    }),
+  listProviders: (cfg) => resolvePluginCapabilityProviders({ key: "speechProviders", cfg }),
+});
 
-function resolveSpeechProviderPluginEntries(cfg?: OpenClawConfig): SpeechProviderPlugin[] {
-  return resolvePluginCapabilityProviders({
-    key: "speechProviders",
-    cfg,
-  });
+export const listSpeechProviders = defaultSpeechProviderRegistry.listSpeechProviders;
+export function listLoadedSpeechProviders(_cfg?: OpenClawConfig): SpeechProviderPlugin[] {
+  const providers = (getActiveRuntimePluginRegistry()?.speechProviders ?? []).map(
+    (entry) => entry.provider,
+  );
+  return [...buildCapabilityProviderIndex(providers, "canonical").values()];
 }
-
-function buildProviderMaps(cfg?: OpenClawConfig): {
-  canonical: Map<string, SpeechProviderPlugin>;
-  aliases: Map<string, SpeechProviderPlugin>;
-} {
-  return buildCapabilityProviderMaps(resolveSpeechProviderPluginEntries(cfg));
-}
-
-export function listSpeechProviders(cfg?: OpenClawConfig): SpeechProviderPlugin[] {
-  return [...buildProviderMaps(cfg).canonical.values()];
-}
-
-export function getSpeechProvider(
-  providerId: string | undefined,
-  cfg?: OpenClawConfig,
-): SpeechProviderPlugin | undefined {
-  const normalized = normalizeSpeechProviderId(providerId);
-  if (!normalized) {
-    return undefined;
-  }
-  return buildProviderMaps(cfg).aliases.get(normalized);
-}
-
-export function canonicalizeSpeechProviderId(
-  providerId: string | undefined,
-  cfg?: OpenClawConfig,
-): SpeechProviderId | undefined {
-  const normalized = normalizeSpeechProviderId(providerId);
-  if (!normalized) {
-    return undefined;
-  }
-  return getSpeechProvider(normalized, cfg)?.id ?? normalized;
-}
+export const getSpeechProvider = defaultSpeechProviderRegistry.getSpeechProvider;
+export const canonicalizeSpeechProviderId =
+  defaultSpeechProviderRegistry.canonicalizeSpeechProviderId;

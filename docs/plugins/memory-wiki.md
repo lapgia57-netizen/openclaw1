@@ -3,85 +3,53 @@ summary: "memory-wiki: compiled knowledge vault with provenance, claims, dashboa
 read_when:
   - You want persistent knowledge beyond plain MEMORY.md notes
   - You are configuring the bundled memory-wiki plugin
+  - You need separate wiki vaults for agents in one Gateway
   - You want to understand wiki_search, wiki_get, or bridge mode
-title: "Memory Wiki"
+title: "Memory wiki"
 ---
 
-# Memory Wiki
+`memory-wiki` is a bundled plugin that compiles durable knowledge into a wiki:
+pages with structured claims, evidence, provenance, and dashboards. It sits beside
+the active memory plugin (`memory-core`, Honcho, and others), which keeps owning
+recall and indexing.
 
-`memory-wiki` is a bundled plugin that turns durable memory into a compiled
-knowledge vault.
+```bash
+openclaw plugins enable memory-wiki
+```
 
-It does **not** replace the active memory plugin. The active memory plugin still
-owns recall, promotion, indexing, and dreaming. `memory-wiki` sits beside it
-and compiles durable knowledge into a navigable wiki with deterministic pages,
-structured claims, provenance, dashboards, and machine-readable digests.
+Enablement applies to a running Gateway automatically.
 
-Use it when you want memory to behave more like a maintained knowledge layer and
-less like a pile of Markdown files.
-
-## What it adds
-
-- A dedicated wiki vault with deterministic page layout
-- Structured claim and evidence metadata, not just prose
-- Page-level provenance, confidence, contradictions, and open questions
-- Compiled digests for agent/runtime consumers
-- Wiki-native search/get/apply/lint tools
-- Optional bridge mode that imports public artifacts from the active memory plugin
-- Optional Obsidian-friendly render mode and CLI integration
-
-## How it fits with memory
-
-Think of the split like this:
-
-| Layer                                                   | Owns                                                                                       |
-| ------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| Active memory plugin (`memory-core`, QMD, Honcho, etc.) | Recall, semantic search, promotion, dreaming, memory runtime                               |
-| `memory-wiki`                                           | Compiled wiki pages, provenance-rich syntheses, dashboards, wiki-specific search/get/apply |
-
-If the active memory plugin exposes shared recall artifacts, OpenClaw can search
-both layers in one pass with `memory_search corpus=all`.
-
-When you need wiki-specific ranking, provenance, or direct page access, use the
-wiki-native tools instead.
+- `memory_search` for one broad recall pass across the configured corpora
+- `wiki_search` / `wiki_get` for wiki pages with their claims and sources
+- `memory_search corpus=all` to span both, when the active memory plugin supports corpus selection
 
 ## Vault modes
 
-`memory-wiki` supports three vault modes:
+`vaultMode` chooses where wiki inputs come from:
 
-### `isolated`
+| Mode                 | Inputs                                                                                                                                                                                 |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `isolated` (default) | Its own vault and sources, with no dependency on the active memory plugin.                                                                                                             |
+| `bridge`             | Public artifacts and event logs exported by the active memory plugin.                                                                                                                  |
+| `unsafe-local`       | Explicit local private paths on the same machine. Experimental and non-portable; use it only when you understand the trust boundary and need filesystem access that bridge mode lacks. |
 
-Own vault, own sources, no dependency on `memory-core`.
+`vault.scope` separately chooses whether all agents use one vault (`global`, the default) or
+each agent gets its own (`agent`). Agent scope works with `isolated` and `bridge`;
+configuration validation rejects it with `unsafe-local`. See [Per-agent vaults](#per-agent-vaults).
 
-Use this when you want the wiki to be its own curated knowledge store.
+Bridge mode can index exported memory artifacts (`indexMemoryRoot`), daily notes
+(`indexDailyNotes`), and memory event logs (`followMemoryEvents`). It skips symlinked files. With
+`bridge.readMemoryArtifacts` on, `openclaw wiki status`, `openclaw wiki doctor`, and
+`openclaw wiki bridge import` need the running Gateway.
 
-### `bridge`
+If bridge mode reports zero exported artifacts, run `openclaw wiki doctor`, then confirm that the
+active memory plugin supports public artifacts.
 
-Reads public memory artifacts and memory events from the active memory plugin
-through public plugin SDK seams.
-
-Use this when you want the wiki to compile and organize the memory plugin's
-exported artifacts without reaching into private plugin internals.
-
-Bridge mode can index:
-
-- exported memory artifacts
-- dream reports
-- daily notes
-- memory root files
-- memory event logs
-
-### `unsafe-local`
-
-Explicit same-machine escape hatch for local private paths.
-
-This mode is intentionally experimental and non-portable. Use it only when you
-understand the trust boundary and specifically need local filesystem access that
-bridge mode cannot provide.
+Bridge and unsafe-local sources must be valid UTF-8. A source with malformed bytes fails to import,
+and its existing wiki page is kept. Back up the file, convert a copy to UTF-8 using its original
+encoding, then retry `openclaw wiki bridge import` or `openclaw wiki unsafe-local import`.
 
 ## Vault layout
-
-The plugin initializes a vault like this:
 
 ```text
 <vault>/
@@ -99,144 +67,199 @@ The plugin initializes a vault like this:
   .openclaw-wiki/
 ```
 
-Managed content stays inside generated blocks. Human note blocks are preserved.
+- `sources/`: imported raw material and bridge/unsafe-local-backed pages
+- `entities/`: durable things, people, systems, projects, objects
+- `concepts/`: ideas, patterns, policies, and OKF imports
+- `syntheses/`: compiled summaries and maintained rollups
+- `reports/`: generated dashboards
 
-The main page groups are:
+Managed content stays inside generated blocks. Human note blocks are preserved across regeneration.
 
-- `sources/` for imported raw material and bridge-backed pages
-- `entities/` for durable things, people, systems, projects, and objects
-- `concepts/` for ideas, abstractions, patterns, and policies
-- `syntheses/` for compiled summaries and maintained rollups
-- `reports/` for generated dashboards
+## Open Knowledge Format imports
+
+```bash
+openclaw wiki okf import ./bundles/ga4
+```
+
+This imports an unpacked Open Knowledge Format bundle into pages under `concepts/`.
+
+- Each non-reserved `.md` file is a concept and needs a non-empty `type` frontmatter field. A missing `type` produces a `missing-type` warning and the file is skipped. Unknown types are accepted.
+- `index.md` and `log.md` are reserved and never imported.
+- Each page keeps the OKF concept ID, source path, `type`, `resource`, `tags`, timestamp, and full producer frontmatter.
+- Internal OKF links become wiki links and `relationships` entries with `kind: okf-link`. Broken links, external links, and links in code are left unchanged.
+
+Keep handwritten notes in the page's `## Notes` slot, between
+`<!-- openclaw:human:start -->` and `<!-- openclaw:human:end -->`. Re-import preserves that block and
+can replace any text outside it. If a marker is missing, restore it before retrying the import.
 
 ## Structured claims and evidence
 
-Pages can carry structured `claims` frontmatter, not just freeform text.
+Pages carry `claims` frontmatter so claims can be tracked, scored, contested, and traced to sources.
 
-Each claim can include:
+- Each claim can include `id`, `text`, `status`, `confidence`, `evidence[]`, and `updatedAt`.
+- Each evidence entry can include `kind`, `sourceId`, `path`, `lines`, `weight`, `confidence`, `privacyTier`, `note`, and `updatedAt`.
 
-- `id`
-- `text`
-- `status`
-- `confidence`
-- `evidence[]`
-- `updatedAt`
+## Agent-facing entity metadata
 
-Evidence entries can include:
+Entity pages carry routing metadata for people, teams, systems, or projects:
 
-- `sourceId`
-- `path`
-- `lines`
-- `weight`
-- `note`
-- `updatedAt`
+- `entityType`: for example `person`, `team`, `system`, `project`
+- `canonicalId`: stable identity key across aliases and imports
+- `aliases`: names, handles, or labels that resolve to the same page
+- `privacyTier`: free-form string. Anything but `public` (for example `local-private`, `sensitive`, `confirm-before-use`) is flagged in `reports/privacy-review.md`
+- `bestUsedFor` / `notEnoughFor`: compact routing hints
+- `lastRefreshedAt`: source-refresh timestamp, separate from page edit time
+- `personCard`: optional person-specific routing card
+- `relationships`: typed edges to related pages
 
-This is what makes the wiki act more like a belief layer than a passive note
-dump. Claims can be tracked, scored, contested, and resolved back to sources.
+For a people wiki, start with `reports/person-agent-directory.md`, then open the person page with
+`wiki_get` before using contact details or inferred facts.
+
+<Accordion title="Entity page example">
+```yaml
+pageType: entity
+entityType: person
+id: entity.example-person
+canonicalId: maintainer.example-person
+aliases:
+  - Alex
+  - example-handle
+privacyTier: local-private
+bestUsedFor:
+  - Example project routing
+notEnoughFor:
+  - legal approval
+lastRefreshedAt: "2026-04-29T00:00:00.000Z"
+personCard:
+  handles:
+    - "@example-handle"
+  socials:
+    - "https://x.example/example-handle"
+  emails:
+    - alex@example.com
+  timezone: America/Chicago
+  lane: Example project
+  askFor:
+    - Example rollout questions
+  avoidAskingFor:
+    - unrelated billing decisions
+  confidence: 0.8
+  privacyTier: confirm-before-use
+relationships:
+  - targetId: entity.other-person
+    targetTitle: Other Person
+    kind: collaborates-with
+    confidence: 0.7
+    evidenceKind: discrawl-stat
+claims:
+  - id: claim.example.routing
+    text: Alex is useful for example-project routing.
+    status: supported
+    confidence: 0.9
+    evidence:
+      - kind: maintainer-whois
+        sourceId: source.maintainers
+        privacyTier: local-private
+```
+</Accordion>
 
 ## Compile pipeline
 
-The compile step reads wiki pages, normalizes summaries, and emits stable
-machine-facing artifacts under:
+Compile turns wiki pages into what search, prompts, and dashboards use. Source edits and vault restores
+take effect only after the next compile. With `ingest.autoCompile` on, changed imports trigger it;
+otherwise run `openclaw wiki compile`. If you compile in a separate process after rolling back a vault,
+also reload the plugin.
 
-- `.openclaw-wiki/cache/agent-digest.json`
-- `.openclaw-wiki/cache/claims.jsonl`
-
-These digests exist so agents and runtime code do not have to scrape Markdown
-pages.
-
-Compiled output also powers:
-
-- first-pass wiki indexing for search/get flows
-- claim-id lookup back to owning pages
-- compact prompt supplements
-- report/dashboard generation
+`openclaw wiki chatgpt rollback` keeps pages you edited after the import in a recovery directory and
+reports them. You can retry an interrupted rollback.
 
 ## Dashboards and health reports
 
-When `render.createDashboards` is enabled, compile maintains dashboards under
-`reports/`.
+With `render.createDashboards` enabled, compile maintains dashboards under `reports/`:
 
-Built-in reports include:
+| Report                              | Tracks                                             |
+| ----------------------------------- | -------------------------------------------------- |
+| `reports/open-questions.md`         | pages with unresolved questions                    |
+| `reports/contradictions.md`         | contradiction note clusters                        |
+| `reports/low-confidence.md`         | low-confidence pages and claims                    |
+| `reports/claim-health.md`           | claims missing structured evidence                 |
+| `reports/stale-pages.md`            | stale or unknown freshness                         |
+| `reports/person-agent-directory.md` | person/entity routing cards                        |
+| `reports/relationship-graph.md`     | structured relationship edges                      |
+| `reports/provenance-coverage.md`    | evidence class coverage                            |
+| `reports/privacy-review.md`         | non-public privacy tiers needing review before use |
 
-- `reports/open-questions.md`
-- `reports/contradictions.md`
-- `reports/low-confidence.md`
-- `reports/claim-health.md`
-- `reports/stale-pages.md`
+To rebuild a missing dashboard, run `openclaw wiki compile`. This does not restore notes or metadata from
+the deleted file.
 
-These reports track things like:
-
-- contradiction note clusters
-- competing claim clusters
-- claims missing structured evidence
-- low-confidence pages and claims
-- stale or unknown freshness
-- pages with unresolved questions
+Compile sets `pageType`, `id`, `title`, and `updatedAt` on each report and normally keeps fields you add to
+the frontmatter. Comments can be lost if the frontmatter uses YAML anchors, aliases, or
+explicit tags. Quote numeric IDs that must keep every digit.
 
 ## Search and retrieval
 
-`memory-wiki` supports two search backends:
+Set `search.backend` to `shared` (use the shared memory search flow when available) or `local` (search the
+wiki only), and `search.corpus` to `wiki`, `memory`, or `all`. Contested, stale, and fresh claims influence
+ranking.
 
-- `shared`: use the shared memory search flow when available
-- `local`: search the wiki locally
+Search modes (`--mode` / tool `mode` param):
 
-It also supports three corpora:
+| Mode              | Boosts                                                         |
+| ----------------- | -------------------------------------------------------------- |
+| `auto`            | balanced default                                               |
+| `find-person`     | person-like entities, aliases, handles, socials, primary IDs   |
+| `route-question`  | agent cards, ask-for/best-used-for hints, relationship context |
+| `source-evidence` | source pages and structured evidence metadata                  |
+| `raw-claim`       | matching structured claims; returns claim/evidence metadata    |
 
-- `wiki`
-- `memory`
-- `all`
-
-Important behavior:
-
-- `wiki_search` and `wiki_get` use compiled digests as a first pass when possible
-- claim ids can resolve back to the owning page
-- contested/stale/fresh claims influence ranking
-- provenance labels can survive into results
-
-Practical rule:
-
-- use `memory_search corpus=all` for one broad recall pass
-- use `wiki_search` + `wiki_get` when you care about wiki-specific ranking,
-  provenance, or page-level belief structure
+When a result matches a structured claim, `wiki_search` returns `matchedClaimId`, `matchedClaimStatus`,
+`matchedClaimConfidence`, `evidenceKinds`, and `evidenceSourceIds`. Text output includes compact `Claim:`
+and `Evidence:` lines.
 
 ## Agent tools
 
-The plugin registers these tools:
+| Tool          | Purpose                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| `wiki_status` | current vault mode and scope, resolved agent, health, Obsidian CLI availability                   |
+| `wiki_search` | search wiki pages and, when configured, the shared memory corpus                                  |
+| `wiki_get`    | read a page by id or path, falling back to the shared memory corpus when shared search is enabled |
+| `wiki_apply`  | narrow synthesis and metadata changes                                                             |
+| `wiki_lint`   | structural checks, provenance gaps, contradictions, open questions                                |
 
-- `wiki_status`
-- `wiki_search`
-- `wiki_get`
-- `wiki_apply`
-- `wiki_lint`
+`wiki_search` has a 30-second deadline. A timeout or cancellation returns a tool error, not an empty result.
+For a known page, use `wiki_get`.
 
-What they do:
+`memory_search` and `memory_get` can also reach the wiki when the active memory plugin supports corpus
+selection.
 
-- `wiki_status`: current vault mode, health, Obsidian CLI availability
-- `wiki_search`: search wiki pages and, when configured, shared memory corpora
-- `wiki_get`: read a wiki page by id/path or fall back to shared memory corpus
-- `wiki_apply`: narrow synthesis/metadata mutations without freeform page surgery
-- `wiki_lint`: structural checks, provenance gaps, contradictions, open questions
+<Warning>
+For `wiki_apply` `update_metadata`, the `claims`, `questions`, `contradictions`, and `sourceIds` you supply
+replace the complete stored list. Read the page with `wiki_get` first and include every entry you want to
+keep. Omit a list to preserve it, or pass `[]` to clear it. Results include `metadataListChanges` with
+`before`/`after` counts.
+</Warning>
 
-The plugin also registers a non-exclusive memory corpus supplement, so shared
-`memory_search` and `memory_get` can reach the wiki when the active memory
-plugin supports corpus selection.
+## Browsing the wiki in the Control UI
+
+In the [Control UI](/web/control-ui), open **Agents → Memory → Memory wiki**. The tab groups synthesis,
+entity, and concept pages, plus source and report pages that carry claims, questions, or contradictions.
+Other sources and reports are under **Imported Insights**. With agent-scoped vaults, both show the selected
+agent's vault.
+
+With Knowledge selected as the memory engine, **Browse Knowledge** and **Search Knowledge records** open the
+[Knowledge reader](/plugins/knowledge/control-ui) instead. You do not need to import the records or compile
+the wiki.
+
+Each dashboard shows at most the newest 2,500 cards. If the tab says the dashboards are rebuilding, reload it
+shortly. If it says a compile is required, run `openclaw wiki compile`, then reload.
+
+The UI uses the Gateway methods `wiki.overview`, `wiki.get`, and `wiki.importInsights`.
 
 ## Prompt and context behavior
 
-When `context.includeCompiledDigestPrompt` is enabled, memory prompt sections
-append a compact compiled snapshot from `agent-digest.json`.
-
-That snapshot is intentionally small and high-signal:
-
-- top pages only
-- top claims only
-- contradiction count
-- question count
-- confidence/freshness qualifiers
-
-This is opt-in because it changes prompt shape and is mainly useful for context
-engines or legacy prompt assembly that explicitly consume memory supplements.
+`context.includeCompiledDigestPrompt` appends a compact snapshot to memory prompt sections: top pages and
+claims, contradiction and question counts, and confidence/freshness qualifiers. It is off by default because
+it changes the prompt.
 
 ## Configuration
 
@@ -251,6 +274,7 @@ Put config under `plugins.entries.memory-wiki.config`:
         config: {
           vaultMode: "isolated",
           vault: {
+            scope: "global",
             path: "~/.openclaw/wiki/main",
             renderMode: "obsidian",
           },
@@ -258,20 +282,20 @@ Put config under `plugins.entries.memory-wiki.config`:
             enabled: true,
             useOfficialCli: true,
             vaultName: "OpenClaw Wiki",
-            openAfterWrites: false,
           },
           bridge: {
             enabled: false,
             readMemoryArtifacts: true,
-            indexDreamReports: true,
             indexDailyNotes: true,
             indexMemoryRoot: true,
             followMemoryEvents: true,
           },
+          unsafeLocal: {
+            allowPrivateMemoryCoreAccess: false,
+            paths: [],
+          },
           ingest: {
             autoCompile: true,
-            maxConcurrentJobs: 1,
-            allowUrlIngest: true,
           },
           search: {
             backend: "shared",
@@ -281,7 +305,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             includeCompiledDigestPrompt: false,
           },
           render: {
-            preserveHumanBlocks: true,
             createBacklinks: true,
             createDashboards: true,
           },
@@ -292,21 +315,137 @@ Put config under `plugins.entries.memory-wiki.config`:
 }
 ```
 
-Key toggles:
+| Key                                        | Values / default                               | Notes                                                                                      |
+| ------------------------------------------ | ---------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `vaultMode`                                | `isolated` (default), `bridge`, `unsafe-local` | chooses input and integration behavior                                                     |
+| `vault.scope`                              | `global` (default), `agent`                    | one shared vault or one child vault per agent                                              |
+| `vault.path`                               | global default `<state-dir>/wiki/main`         | exact vault globally; agent-scope parent defaults to `<state-dir>/wiki`                    |
+| `vault.renderMode`                         | `native` (default), `obsidian`                 | `obsidian` writes Obsidian-friendly pages instead of native output                         |
+| `bridge.readMemoryArtifacts`               | default `true`                                 | import active memory plugin public artifacts                                               |
+| `bridge.ownership`                         | `sandboxed-only` (default), `owner`            | scope bridge-page reads only for sandboxed callers, or for every caller                    |
+| `bridge.followMemoryEvents`                | default `true`                                 | include event logs in bridge mode                                                          |
+| `unsafeLocal.allowPrivateMemoryCoreAccess` | default `false`                                | required to run `unsafe-local` imports                                                     |
+| `unsafeLocal.paths`                        | default `[]`                                   | explicit local paths to import in `unsafe-local` mode                                      |
+| `ingest.autoCompile`                       | default `true`                                 | rebuild compiled output after imported sources change                                      |
+| `search.backend`                           | `shared` (default), `local`                    | `shared` uses the shared memory search flow when available; `local` searches the wiki only |
+| `search.corpus`                            | `wiki` (default), `memory`, `all`              | which corpus wiki search covers                                                            |
+| `context.includeCompiledDigestPrompt`      | default `false`                                | append the selected agent's compact digest snapshot to memory prompt sections              |
+| `render.createBacklinks`                   | default `true`                                 | generate related blocks from saved data                                                    |
+| `render.createDashboards`                  | default `true`                                 | generate dashboard pages                                                                   |
 
-- `vaultMode`: `isolated`, `bridge`, `unsafe-local`
-- `vault.renderMode`: `native` or `obsidian`
-- `bridge.readMemoryArtifacts`: import active memory plugin public artifacts
-- `bridge.followMemoryEvents`: include event logs in bridge mode
-- `search.backend`: `shared` or `local`
-- `search.corpus`: `wiki`, `memory`, or `all`
-- `context.includeCompiledDigestPrompt`: append compact digest snapshot to memory prompt sections
-- `render.createBacklinks`: generate deterministic related blocks
-- `render.createDashboards`: generate dashboard pages
+The state directory is `~/.openclaw`, or `OPENCLAW_STATE_DIR` when set.
+
+If your config still contains `ingest.maxConcurrentJobs`, `ingest.allowUrlIngest`,
+`render.preserveHumanBlocks`, or `obsidian.openAfterWrites`, run `openclaw doctor --fix` to remove them. The
+wiki's behavior does not change.
+
+### Bridge page visibility in a shared vault
+
+When agents share one global wiki but should retrieve only their own imported memory notes, set
+`bridge.ownership` to `owner`. Bridge pages without ownership metadata are then hidden. Native wiki pages stay
+shared, including aggregate pages that may mention other agents' material. A caller without a resolved agent
+cannot read bridge pages.
+
+With the default, `sandboxed-only`, non-sandboxed callers can read every bridge page and sandboxed callers see
+only their own. CLI reads use the configured default agent unless you pass `--agent`.
+
+This filters wiki query results, not filesystem access or compiled prompt digests. Use per-agent vaults to
+separate the whole wiki.
+
+### Per-agent vaults
+
+Set `vault.scope` to `agent` to give every agent a separate wiki. `vault.path` becomes a parent directory, and
+OpenClaw appends the normalized agent id:
+
+```json5
+{
+  agents: {
+    ownership: "explicit",
+    defaults: {
+      systemAgent: { agentId: "support" },
+      authInheritance: { agentId: "support" },
+    },
+    entries: {
+      support: { workspace: "~/.openclaw/workspace" },
+      marketing: {},
+    },
+  },
+  talk: { agentId: "support" },
+  plugins: {
+    entries: {
+      "memory-wiki": {
+        enabled: true,
+        config: {
+          vaultMode: "bridge",
+          vault: {
+            scope: "agent",
+            path: "~/.openclaw/wiki",
+          },
+          bridge: {
+            enabled: true,
+            readMemoryArtifacts: true,
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+This resolves to `~/.openclaw/wiki/support` and `~/.openclaw/wiki/marketing`.
+
+Agent tools and memory results use the active agent's vault. CLI calls use the configured default agent
+unless you pass `--agent <agentId>`. Gateway calls in a multi-agent setup require `agentId`.
+
+In bridge mode, an agent-scoped vault imports only artifacts whose `agentIds` includes that agent.
+
+<Warning>
+Changing `vault.scope` does not copy or split an existing vault. In agent scope,
+an explicitly configured `vault.path` becomes a parent directory, so move or
+import existing pages deliberately before switching production agents. Back up
+the vault first.
+
+Per-agent vaults are not an operating-system security boundary. Plugins and unsandboxed
+tools with host filesystem access can still read another agent's directory. Use
+[sandboxing](/gateway/sandboxing) or
+[separate Gateway profiles](/gateway/multiple-gateways) when agents do not trust
+each other.
+</Warning>
+
+### Example: builtin memory + bridge mode
+
+Builtin memory handles recall, and `memory-wiki` compiles entities, claims, dashboards, and source pages:
+
+```json5
+{
+  plugins: {
+    entries: {
+      "memory-wiki": {
+        enabled: true,
+        config: {
+          vaultMode: "bridge",
+          bridge: {
+            enabled: true,
+            readMemoryArtifacts: true,
+            indexDailyNotes: true,
+            indexMemoryRoot: true,
+            followMemoryEvents: true,
+          },
+          search: {
+            backend: "shared",
+            corpus: "all",
+          },
+          context: {
+            includeCompiledDigestPrompt: false,
+          },
+        },
+      },
+    },
+  },
+}
+```
 
 ## CLI
-
-`memory-wiki` also exposes a top-level CLI surface:
 
 ```bash
 openclaw wiki status
@@ -322,32 +461,26 @@ openclaw wiki bridge import
 openclaw wiki obsidian status
 ```
 
-See [CLI: wiki](/cli/wiki) for the full command reference.
+See [CLI: wiki](/cli/wiki) for the full command reference, including `wiki okf import`, `wiki apply metadata`,
+`wiki unsafe-local import`, `wiki chatgpt import` / `wiki chatgpt rollback`, and `wiki obsidian`.
 
 ## Obsidian support
 
-When `vault.renderMode` is `obsidian`, the plugin writes Obsidian-friendly
-Markdown and can optionally use the official `obsidian` CLI.
+With `vault.renderMode: "obsidian"`, the plugin writes Obsidian-friendly Markdown. It can also use the official
+`obsidian` CLI to check status, search the vault, open a page, run a command, and open the daily note. Obsidian is
+optional.
 
-Supported workflows include:
-
-- status probing
-- vault search
-- opening a page
-- invoking an Obsidian command
-- jumping to the daily note
-
-This is optional. The wiki still works in native mode without Obsidian.
+Configuration validation rejects `obsidian.useOfficialCli: true` with `vault.scope: "agent"`, because
+`obsidian.vaultName` is global. Use the wiki tools and CLI instead, or keep an Obsidian-operated wiki in global
+scope.
 
 ## Recommended workflow
 
-1. Keep your active memory plugin for recall/promotion/dreaming.
-2. Enable `memory-wiki`.
-3. Start with `isolated` mode unless you explicitly want bridge mode.
-4. Use `wiki_search` / `wiki_get` when provenance matters.
-5. Use `wiki_apply` for narrow syntheses or metadata updates.
-6. Run `wiki_lint` after meaningful changes.
-7. Turn on dashboards if you want stale/contradiction visibility.
+1. Keep the active memory plugin for recall.
+2. Enable `memory-wiki`, starting with `isolated` mode unless you want bridge mode.
+3. Use `wiki_search` / `wiki_get` when provenance matters.
+4. Use `wiki_apply` for narrow changes. Do not hand-edit generated blocks.
+5. Run `wiki_lint` after meaningful changes, and check the dashboards for stale or contradictory pages.
 
 ## Related docs
 
@@ -355,3 +488,4 @@ This is optional. The wiki still works in native mode without Obsidian.
 - [CLI: memory](/cli/memory)
 - [CLI: wiki](/cli/wiki)
 - [Plugin SDK overview](/plugins/sdk-overview)
+- [Memory LanceDB](/plugins/memory-lancedb)

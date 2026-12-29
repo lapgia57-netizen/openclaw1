@@ -1,96 +1,89 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PluginCompatibilityNotice } from "../plugins/status.js";
-import { createCompatibilityNotice } from "../plugins/status.test-helpers.js";
-import { requireValidConfigSnapshot } from "./config-validation.js";
+import { beforeEach, expect, it, vi } from "vitest";
+import { withConsoleLogsRoutedToStderrForJson } from "../cli/json-output-mode.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import { requireValidConfig, requireValidConfigForWrite } from "./config-validation.js";
+import * as fixture from "./test-runtime-config-helpers.js";
 
-const { readConfigFileSnapshot, buildPluginCompatibilityNotices } = vi.hoisted(() => ({
+const reads = vi.hoisted(() => ({
   readConfigFileSnapshot: vi.fn(),
-  buildPluginCompatibilityNotices: vi.fn<(_params?: unknown) => PluginCompatibilityNotice[]>(
-    () => [],
-  ),
+  readConfigFileSnapshotForWrite: vi.fn(),
 }));
 
-vi.mock("../config/config.js", () => ({
-  readConfigFileSnapshot,
-}));
+// mock-isolation: Validate synthetic config snapshots without reading operator config files.
+vi.mock("../config/config.js", () => reads);
 
-vi.mock("../plugins/status.js", () => ({
-  buildPluginCompatibilityNotices,
-  formatPluginCompatibilityNotice: (notice: { pluginId: string; message: string }) =>
-    `${notice.pluginId} ${notice.message}`,
-}));
+const writeSnapshot = {
+  snapshot: fixture.baseConfigSnapshot,
+  writeOptions: {
+    expectedConfigPath: fixture.baseConfigSnapshot.path,
+    envSnapshotForRestore: { CONFIG_READ_TOKEN: "at-read" },
+  },
+};
+const runtime = fixture.createTestRuntime();
+beforeEach(() => vi.clearAllMocks());
 
-describe("requireValidConfigSnapshot", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
+it("retains native write ownership after an await in JSON mode", async () => {
+  reads.readConfigFileSnapshotForWrite.mockResolvedValue(writeSnapshot);
+  const result = await withConsoleLogsRoutedToStderrForJson(
+    ["node", "openclaw", "agents", "add", "--json"],
+    () => requireValidConfigForWrite(runtime),
+    { restoreChanges: true },
+  );
+  await Promise.resolve();
+  expect(result).toBe(writeSnapshot);
+  expect(result?.writeOptions.envSnapshotForRestore).toEqual({ CONFIG_READ_TOKEN: "at-read" });
+  expect(runtime.error).not.toHaveBeenCalled();
+  expect(runtime.exit).not.toHaveBeenCalled();
+});
 
-  function createValidSnapshot() {
-    readConfigFileSnapshot.mockResolvedValue({
-      exists: true,
-      valid: true,
-      config: { plugins: {} },
-      issues: [],
-    });
-    buildPluginCompatibilityNotices.mockReturnValue([
-      createCompatibilityNotice({ pluginId: "legacy-plugin", code: "legacy-before-agent-start" }),
-    ]);
-  }
+it("forwards config read options", async () => {
+  const options = { skipPluginValidation: true, observe: false };
+  reads.readConfigFileSnapshot.mockResolvedValue(fixture.baseConfigSnapshot);
+  expect(await requireValidConfig(runtime, options)).toBe(fixture.baseConfigSnapshot.config);
+  expect(reads.readConfigFileSnapshot).toHaveBeenCalledWith(options);
+});
 
-  function createRuntime() {
-    return {
-      log: vi.fn(),
-      error: vi.fn(),
-      exit: vi.fn(),
-    };
-  }
+it.each([
+  [true, "Fix: openclaw doctor --fix"],
+  [
+    false,
+    "Fix: This is a plugin packaging issue, not a local config problem.\nUpdate or reinstall the plugin after the publisher ships compiled JavaScript, or disable/uninstall the plugin until then.",
+  ],
+] as const)("rejects invalid config (write: %s)", async (write, hint) => {
+  const issues = write
+    ? { issues: [{ path: "mode", message: "Invalid" }] }
+    : fixture.createPluginPackagingConfigIssues();
+  const snapshot = { ...fixture.baseConfigSnapshot, sourceConfig: {}, valid: false, ...issues };
+  const read = write ? reads.readConfigFileSnapshotForWrite : reads.readConfigFileSnapshot;
+  read.mockResolvedValue(write ? { ...writeSnapshot, snapshot } : snapshot);
+  expect(await (write ? requireValidConfigForWrite : requireValidConfig)(runtime)).toBeNull();
+  expect(runtime.exit).toHaveBeenCalledWith(1);
+  expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(issues.issues[0]!.message));
+  const advice = runtime.error.mock.calls.filter(
+    ([line]) => typeof line === "string" && line.startsWith("Fix:"),
+  );
+  expect(advice).toEqual([[hint]]);
+});
 
-  it("returns config without emitting compatibility advice by default", async () => {
-    createValidSnapshot();
-    const runtime = createRuntime();
-
-    const config = await requireValidConfigSnapshot(runtime);
-
-    expect(config).toEqual({ plugins: {} });
-    expect(runtime.error).not.toHaveBeenCalled();
-    expect(runtime.exit).not.toHaveBeenCalled();
-    expect(buildPluginCompatibilityNotices).not.toHaveBeenCalled();
-    expect(runtime.log).not.toHaveBeenCalled();
-  });
-
-  it("emits a non-blocking compatibility advisory when explicitly requested", async () => {
-    createValidSnapshot();
-    const runtime = createRuntime();
-
-    const config = await requireValidConfigSnapshot(runtime, {
-      includeCompatibilityAdvisory: true,
-    });
-
-    expect(config).toEqual({ plugins: {} });
-    expect(runtime.error).not.toHaveBeenCalled();
-    expect(runtime.exit).not.toHaveBeenCalled();
-    expect(String(runtime.log.mock.calls[0]?.[0])).toContain("Plugin compatibility: 1 notice.");
-    expect(String(runtime.log.mock.calls[0]?.[0])).toContain(
-      "legacy-plugin still uses legacy before_agent_start",
-    );
-  });
-
-  it("blocks invalid config before emitting compatibility advice", async () => {
-    readConfigFileSnapshot.mockResolvedValue({
-      exists: true,
-      valid: false,
-      config: {},
-      issues: [{ path: "routing.allowFrom", message: "Legacy key" }],
-    });
-    const runtime = createRuntime();
-
-    const config = await requireValidConfigSnapshot(runtime, {
-      includeCompatibilityAdvisory: true,
-    });
-
-    expect(config).toBeNull();
-    expect(runtime.error).toHaveBeenCalled();
-    expect(runtime.exit).toHaveBeenCalledWith(1);
-    expect(runtime.log).not.toHaveBeenCalled();
-  });
+it.each([
+  [{ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined }, "openclaw"],
+  [{ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, "openclaw --profile work"],
+  [
+    { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+    "openclaw --profile default",
+  ],
+  [{ OPENCLAW_PROFILE: "dev", OPENCLAW_CONTAINER_HINT: undefined }, "openclaw --profile dev"],
+  [{ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo"],
+])("keeps the active CLI context in text repair hints (%j)", async (env, cli) => {
+  const snapshot = {
+    ...fixture.baseConfigSnapshot,
+    sourceConfig: {},
+    valid: false,
+    issues: [{ path: "gateway.mode", message: "Invalid input" }],
+  };
+  reads.readConfigFileSnapshot.mockResolvedValue(snapshot);
+  await withEnvAsync(env, () => requireValidConfig(runtime));
+  expect(runtime.error.mock.calls.map(([line]) => line)).toEqual(
+    expect.arrayContaining([`Fix: ${cli} doctor --fix`, `Inspect: ${cli} config validate`]),
+  );
 });

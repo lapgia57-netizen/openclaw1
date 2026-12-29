@@ -1,116 +1,171 @@
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { listAgentEntries } from "../../agents/agent-scope-config.js";
+import { CORE_SANDBOX_BACKEND_IDS } from "../../agents/sandbox/config-contract.js";
+import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { withActivatedPluginIds } from "../activation-context.js";
+import { markRegistryExplicitPluginScope } from "../active-runtime-registry.js";
 import {
   resolveChannelPluginIds,
-  resolveConfiguredChannelPluginIds,
+  resolveConfiguredChannelPluginIdsAsync,
 } from "../channel-plugin-ids.js";
-import { loadOpenClawPlugins } from "../loader.js";
-import { getActivePluginRegistry } from "../runtime.js";
-import { buildPluginRuntimeLoadOptions, resolvePluginRuntimeLoadContext } from "./load-context.js";
+import { normalizePluginsConfig } from "../config-state.js";
+import { resolveEffectivePluginIdsAsync } from "../effective-plugin-ids.js";
+import { collectConfiguredMemoryEmbeddingProviderIds } from "../gateway-startup-plugin-ids.js";
+import { createInstalledPluginIndexScopeLookup } from "../installed-plugin-index-scope-lookup.js";
+import { loadAndActivateRootPluginRegistry } from "../loader.js";
+import {
+  resolveLocalAgentPluginIdsAsync,
+  type LocalAgentPluginScopeOptions,
+} from "../local-agent-plugin-ids.js";
+import { hasNonEmptyPluginIdScope } from "../plugin-scope.js";
+import { clearActivePluginRegistry } from "../runtime.js";
+import { buildPluginRuntimeLoadOptions } from "./load-context.js";
+import { resolvePluginRuntimeLoadContext } from "./load-context.resolve.js";
 
-let pluginRegistryLoaded: "none" | "configured-channels" | "channels" | "all" = "none";
+export type PluginRegistryScope =
+  | "configured-channels"
+  | "channels"
+  | "local-agent"
+  | "memory"
+  | "sandbox-backends"
+  | "all";
 
-export type PluginRegistryScope = "configured-channels" | "channels" | "all";
-
-function scopeRank(scope: typeof pluginRegistryLoaded): number {
-  switch (scope) {
-    case "none":
-      return 0;
-    case "configured-channels":
-      return 1;
-    case "channels":
-      return 2;
-    case "all":
-      return 3;
+function resolveMemoryPluginIds(
+  context: ReturnType<typeof resolvePluginRuntimeLoadContext>,
+): string[] {
+  const configuredProviderIds = [
+    ...collectConfiguredMemoryEmbeddingProviderIds(context.activationSourceConfig),
+  ];
+  const pluginIds = new Set<string>();
+  if (context.metadataSnapshot) {
+    createInstalledPluginIndexScopeLookup(
+      context.metadataSnapshot.index,
+    ).addProviderContributionOwners(pluginIds, configuredProviderIds);
+  } else {
+    for (const providerId of configuredProviderIds) {
+      pluginIds.add(providerId);
+    }
   }
-  throw new Error("Unsupported plugin registry scope");
+  const memoryPluginId = normalizePluginsConfig(context.config.plugins).slots.memory?.trim();
+  if (memoryPluginId) {
+    pluginIds.add(memoryPluginId);
+  }
+  return [...pluginIds].toSorted();
 }
 
-function activeRegistrySatisfiesScope(
-  scope: PluginRegistryScope,
-  active: ReturnType<typeof getActivePluginRegistry>,
-  expectedChannelPluginIds: readonly string[],
-  requestedPluginIds: readonly string[],
-): boolean {
-  if (!active) {
-    return false;
+function resolveSandboxBackendPluginIds(
+  context: ReturnType<typeof resolvePluginRuntimeLoadContext>,
+  persistedBackendIds: readonly string[] = [],
+): string[] {
+  if (!context.metadataSnapshot) {
+    return [];
   }
-  if (requestedPluginIds.length > 0) {
-    const activePluginIds = new Set(
-      active.plugins.filter((plugin) => plugin.status === "loaded").map((plugin) => plugin.id),
-    );
-    return requestedPluginIds.every((pluginId) => activePluginIds.has(pluginId));
+  const agents = context.activationSourceConfig.agents;
+  const configuredBackendIds = [
+    agents?.defaults?.sandbox?.backend,
+    ...listAgentEntries(context.activationSourceConfig).map((agent) => agent.sandbox?.backend),
+    ...persistedBackendIds,
+  ];
+  const lookup = createInstalledPluginIndexScopeLookup(context.metadataSnapshot.index);
+  const pluginIds = new Set<string>();
+  for (const backendId of configuredBackendIds) {
+    const normalizedBackendId = normalizeOptionalLowercaseString(backendId);
+    if (
+      !normalizedBackendId ||
+      CORE_SANDBOX_BACKEND_IDS.has(normalizedBackendId) ||
+      !lookup.hasInstalledPluginIds([normalizedBackendId])
+    ) {
+      continue;
+    }
+    pluginIds.add(lookup.normalizePluginId(normalizedBackendId));
   }
-  const activeChannelPluginIds = new Set(active.channels.map((entry) => entry.plugin.id));
-  switch (scope) {
-    case "configured-channels":
-    case "channels":
-      return (
-        active.channels.length > 0 &&
-        expectedChannelPluginIds.every((pluginId) => activeChannelPluginIds.has(pluginId))
-      );
-    case "all":
-      return false;
-  }
-  throw new Error("Unsupported plugin registry scope");
+  return [...pluginIds].toSorted();
 }
 
-export function ensurePluginRegistryLoaded(options?: {
+export async function ensurePluginRegistryLoaded(options?: {
   scope?: PluginRegistryScope;
   config?: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  onlyPluginIds?: string[];
-}): void {
+  workspaceDir?: string;
+  persistedSandboxBackendIds?: readonly string[];
+  localAgent?: LocalAgentPluginScopeOptions;
+}): Promise<() => Promise<void>> {
   const scope = options?.scope ?? "all";
-  const requestedPluginIds =
-    options?.onlyPluginIds?.map((pluginId) => pluginId.trim()).filter(Boolean) ?? [];
-  const scopedLoad = requestedPluginIds.length > 0;
-  const context = resolvePluginRuntimeLoadContext(options);
-  const expectedChannelPluginIds = scopedLoad
-    ? requestedPluginIds
-    : scope === "configured-channels"
-      ? resolveConfiguredChannelPluginIds({
-          config: context.config,
-          workspaceDir: context.workspaceDir,
-          env: context.env,
-        })
-      : scope === "channels"
-        ? resolveChannelPluginIds({
-            config: context.config,
-            workspaceDir: context.workspaceDir,
-            env: context.env,
-          })
-        : [];
-  const active = getActivePluginRegistry();
-  if (
-    !scopedLoad &&
-    scopeRank(pluginRegistryLoaded) >= scopeRank(scope) &&
-    activeRegistrySatisfiesScope(scope, active, expectedChannelPluginIds, expectedChannelPluginIds)
-  ) {
-    return;
+  const context = resolvePluginRuntimeLoadContext({
+    ...options,
+    config: options?.config ?? (await captureRuntimeConfigAsyncReader()()),
+  });
+  let pluginIds: string[];
+  switch (scope) {
+    case "configured-channels":
+      pluginIds = await resolveConfiguredChannelPluginIdsAsync({
+        config: context.config,
+        activationSourceConfig: context.activationSourceConfig,
+        workspaceDir: context.workspaceDir,
+        env: context.env,
+      });
+      break;
+    case "channels":
+      pluginIds = resolveChannelPluginIds({
+        config: context.config,
+        workspaceDir: context.workspaceDir,
+        env: context.env,
+      });
+      break;
+    case "local-agent":
+      pluginIds = await resolveLocalAgentPluginIdsAsync({
+        config: context.config,
+        activationSourceConfig: context.activationSourceConfig,
+        workspaceDir: context.workspaceDir,
+        env: context.env,
+        metadataSnapshot: context.metadataSnapshot,
+        manifestRegistry: context.manifestRegistry,
+        localAgent: options?.localAgent,
+      });
+      break;
+    case "memory":
+      pluginIds = resolveMemoryPluginIds(context);
+      break;
+    case "sandbox-backends":
+      pluginIds = resolveSandboxBackendPluginIds(context, options?.persistedSandboxBackendIds);
+      break;
+    default:
+      pluginIds = await resolveEffectivePluginIdsAsync({
+        config: context.rawConfig,
+        workspaceDir: context.workspaceDir,
+        env: context.env,
+      });
   }
-  if (
-    (pluginRegistryLoaded === "none" || scopedLoad) &&
-    activeRegistrySatisfiesScope(scope, active, expectedChannelPluginIds, expectedChannelPluginIds)
-  ) {
-    if (!scopedLoad) {
-      pluginRegistryLoaded = scope;
-    }
-    return;
-  }
-  loadOpenClawPlugins(
-    buildPluginRuntimeLoadOptions(context, {
-      throwOnLoadError: true,
-      ...(expectedChannelPluginIds.length > 0 ? { onlyPluginIds: expectedChannelPluginIds } : {}),
-    }),
+  const activateConfigured = scope === "configured-channels" && pluginIds.length > 0;
+  const config = activateConfigured
+    ? (withActivatedPluginIds({ config: context.config, pluginIds }) ?? context.config)
+    : context.config;
+  const activationSourceConfig = activateConfigured
+    ? (withActivatedPluginIds({
+        config: context.activationSourceConfig,
+        pluginIds,
+      }) ?? context.activationSourceConfig)
+    : context.activationSourceConfig;
+  const hasExplicitOnlyPluginIds =
+    scope === "configured-channels" ||
+    scope === "local-agent" ||
+    scope === "memory" ||
+    scope === "sandbox-backends" ||
+    scope === "all" ||
+    hasNonEmptyPluginIdScope(pluginIds);
+  const registry = await loadAndActivateRootPluginRegistry(
+    buildPluginRuntimeLoadOptions(
+      { ...context, config, activationSourceConfig },
+      {
+        throwOnLoadError: true,
+        ...(hasExplicitOnlyPluginIds ? { onlyPluginIds: pluginIds } : {}),
+      },
+    ),
   );
-  if (!scopedLoad) {
-    pluginRegistryLoaded = scope;
+  if (hasExplicitOnlyPluginIds && registry) {
+    markRegistryExplicitPluginScope(registry);
   }
+  return () => clearActivePluginRegistry(registry);
 }
-
-export const __testing = {
-  resetPluginRegistryLoadedForTests(): void {
-    pluginRegistryLoaded = "none";
-  },
-};

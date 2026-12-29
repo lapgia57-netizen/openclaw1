@@ -1,103 +1,92 @@
 ---
-title: "Chutes"
 summary: "Chutes setup (OAuth or API key, model discovery, aliases)"
+title: "Chutes"
 read_when:
   - You want to use Chutes with OpenClaw
   - You need the OAuth or API key setup path
   - You want the default model, aliases, or discovery behavior
 ---
 
-# Chutes
-
 [Chutes](https://chutes.ai) exposes open-source model catalogs through an
-OpenAI-compatible API. OpenClaw supports both browser OAuth and direct API-key
-auth for the bundled `chutes` provider.
+OpenAI-compatible API, with browser OAuth or API-key auth. Follow
+[OpenAI-compatible providers](/providers/openai-compatible) for install, auth,
+and config; Chutes-specific values are below.
 
-- Provider: `chutes`
-- API: OpenAI-compatible
-- Base URL: `https://llm.chutes.ai/v1`
-- Auth:
-  - OAuth via `openclaw onboard --auth-choice chutes`
-  - API key via `openclaw onboard --auth-choice chutes-api-key`
-  - Runtime env vars: `CHUTES_API_KEY`, `CHUTES_OAUTH_TOKEN`
+| Property        | Value                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------- |
+| Provider id     | `chutes`                                                                                      |
+| Package         | `@openclaw/chutes-provider`                                                                   |
+| Auth env vars   | `CHUTES_API_KEY` ([get a key](https://chutes.ai/app/settings/api-keys)), `CHUTES_OAUTH_TOKEN` |
+| Onboarding flag | `--auth-choice chutes` (OAuth) or `--auth-choice chutes-api-key`                              |
+| Direct CLI flag | `--chutes-api-key <key>`                                                                      |
+| API             | OpenAI-compatible                                                                             |
+| Base URL        | `https://llm.chutes.ai/v1`                                                                    |
+| Default model   | `chutes/zai-org/GLM-5.2-TEE`                                                                  |
 
-## Quick start
+## OAuth
 
-### OAuth
+`openclaw onboard --auth-choice chutes` opens the browser where it can and
+prints the sign-in URL. It accepts the browser callback or a pasted redirect
+URL, whichever comes first. Tokens auto-refresh through auth profiles.
+`CHUTES_OAUTH_TOKEN` supplies an existing access token (for example in CI) and
+skips the browser flow. Optional overrides:
 
-```bash
-openclaw onboard --auth-choice chutes
-```
+| Variable                    | Purpose                                                         |
+| --------------------------- | --------------------------------------------------------------- |
+| `CHUTES_CLIENT_ID`          | OAuth client id (prompted if unset)                             |
+| `CHUTES_CLIENT_SECRET`      | OAuth client secret                                             |
+| `CHUTES_OAUTH_REDIRECT_URI` | Redirect URI (default `http://127.0.0.1:1456/oauth-callback`)   |
+| `CHUTES_OAUTH_SCOPES`       | Space-separated scopes (default `openid profile chutes:invoke`) |
 
-OpenClaw launches the browser flow locally, or shows a URL + redirect-paste
-flow on remote/headless hosts. OAuth tokens auto-refresh through OpenClaw auth
-profiles.
+See the [Chutes OAuth docs](https://chutes.ai/docs/sign-in-with-chutes/overview)
+for redirect-app requirements.
 
-Optional OAuth overrides:
+## Discovery and pricing
 
-- `CHUTES_CLIENT_ID`
-- `CHUTES_CLIENT_SECRET`
-- `CHUTES_OAUTH_REDIRECT_URI`
-- `CHUTES_OAUTH_SCOPES`
+With Chutes auth, OpenClaw lists models from Chutes and caches the result for 5 minutes. If your
+credential is rejected or the request fails, the catalog shows as unavailable.
 
-### API key
+Prices come from the [Chutes model catalog](https://llm.chutes.ai/v1/models). A missing price does
+not mean a model is free.
 
-```bash
-openclaw onboard --auth-choice chutes-api-key
-```
+With `models.mode: "replace"`, discovery is off and onboarding writes the bundled catalog into
+config. Re-running setup keeps your model rows and prices.
 
-Get your key at
-[chutes.ai/settings/api-keys](https://chutes.ai/settings/api-keys).
+## Models
 
-Both auth paths register the bundled Chutes catalog and set the default model
-to `chutes/zai-org/GLM-4.7-TEE`.
+Onboarding registers these aliases:
 
-## Discovery behavior
+| Alias           | Target model                           |
+| --------------- | -------------------------------------- |
+| `chutes-pro`    | `chutes/deepseek-ai/DeepSeek-V3.2-TEE` |
+| `chutes-vision` | `chutes/moonshotai/Kimi-K2.6-TEE`      |
 
-When Chutes auth is available, OpenClaw queries the Chutes catalog with that
-credential and uses the discovered models. If discovery fails, OpenClaw falls
-back to a bundled static catalog so onboarding and startup still work.
+Bundled fallback catalog:
 
-## Default aliases
+| Model ref                              | Picker status |
+| -------------------------------------- | ------------- |
+| `chutes/zai-org/GLM-5.2-TEE`           | Visible       |
+| `chutes/deepseek-ai/DeepSeek-V3.2-TEE` | Visible       |
+| `chutes/moonshotai/Kimi-K2.6-TEE`      | Visible       |
+| `chutes/Qwen/Qwen3.6-27B-TEE`          | Visible       |
+| `chutes/Qwen/Qwen3.5-397B-A17B-TEE`    | Hidden        |
 
-OpenClaw also registers three convenience aliases for the bundled Chutes
-catalog:
+Hidden models stay selectable. A listed model is not proof that your
+account can use it. Run `openclaw models list --all --provider chutes` for
+the full list.
 
-- `chutes-fast` -> `chutes/zai-org/GLM-4.7-FP8`
-- `chutes-pro` -> `chutes/deepseek-ai/DeepSeek-V3.2-TEE`
-- `chutes-vision` -> `chutes/chutesai/Mistral-Small-3.2-24B-Instruct-2506`
-
-## Built-in starter catalog
-
-The bundled fallback catalog includes current Chutes refs such as:
-
-- `chutes/zai-org/GLM-4.7-TEE`
-- `chutes/zai-org/GLM-5-TEE`
-- `chutes/deepseek-ai/DeepSeek-V3.2-TEE`
-- `chutes/deepseek-ai/DeepSeek-R1-0528-TEE`
-- `chutes/moonshotai/Kimi-K2.5-TEE`
-- `chutes/chutesai/Mistral-Small-3.2-24B-Instruct-2506`
-- `chutes/Qwen/Qwen3-Coder-Next-TEE`
-- `chutes/openai/gpt-oss-120b-TEE`
-
-## Config example
+Chutes reports token usage only when a stream completes.
 
 ```json5
 {
   agents: {
     defaults: {
-      model: { primary: "chutes/zai-org/GLM-4.7-TEE" },
+      model: { primary: "chutes/zai-org/GLM-5.2-TEE" },
       models: {
-        "chutes/zai-org/GLM-4.7-TEE": { alias: "Chutes GLM 4.7" },
+        "chutes/zai-org/GLM-5.2-TEE": { alias: "Chutes GLM 5.2" },
         "chutes/deepseek-ai/DeepSeek-V3.2-TEE": { alias: "Chutes DeepSeek V3.2" },
       },
     },
   },
 }
 ```
-
-## Notes
-
-- OAuth help and redirect-app requirements: [Chutes OAuth docs](https://chutes.ai/docs/sign-in-with-chutes/overview)
-- API-key and OAuth discovery both use the same `chutes` provider id.
-- Chutes models are registered as `chutes/<model-id>`.

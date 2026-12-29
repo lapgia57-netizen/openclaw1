@@ -1,53 +1,64 @@
 ---
-title: "Diffs"
 summary: "Read-only diff viewer and file renderer for agents (optional plugin tool)"
+title: "Diffs"
+sidebarTitle: "Diffs"
 read_when:
   - You want agents to show code or markdown edits as diffs
-  - You want a canvas-ready viewer URL or a rendered diff file
+  - You want a browser-ready viewer URL or a rendered diff file
   - You need controlled, temporary diff artifacts with secure defaults
 ---
 
-# Diffs
+`diffs` is an optional plugin tool that turns before/after text or a unified patch into a read-only diff.
+It returns a viewer URL, a PNG or PDF file, or both.
 
-`diffs` is an optional plugin tool with short built-in system guidance and a companion skill that turns change content into a read-only diff artifact for agents.
-
-It accepts either:
-
-- `before` and `after` text
-- a unified `patch`
-
-It can return:
-
-- a gateway viewer URL for canvas presentation
-- a rendered file path (PNG or PDF) for message delivery
-- both outputs in one call
-
-When enabled, the plugin prepends concise usage guidance into system-prompt space and also exposes a detailed skill for cases where the agent needs fuller instructions.
+The [Control UI](/web/control-ui) already shows tool and session diffs without this plugin. Install
+`diffs` when you need viewer links or attachments for other channels.
 
 ## Quick start
 
-1. Enable the plugin.
-2. Call `diffs` with `mode: "view"` for canvas-first flows.
-3. Call `diffs` with `mode: "file"` for chat file delivery flows.
-4. Call `diffs` with `mode: "both"` when you need both artifacts.
+<Steps>
+  <Step title="Install the plugin">
+    ```bash
+    openclaw plugins install @openclaw/diffs
+    ```
 
-## Enable the plugin
+    Installation applies to a running Gateway automatically; otherwise it takes effect
+    on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+    Use `npm:@openclaw/diffs` to install directly from npm.
 
-```json5
-{
-  plugins: {
-    entries: {
-      diffs: {
-        enabled: true,
+  </Step>
+  <Step title="Enable the plugin">
+    ```json5
+    {
+      plugins: {
+        entries: {
+          diffs: {
+            enabled: true,
+          },
+        },
       },
-    },
-  },
-}
-```
+    }
+    ```
+  </Step>
+  <Step title="Pick a mode">
+    <Tabs>
+      <Tab title="view">
+        Browser flows: agents call `diffs` with `mode: "view"` and open `details.viewerUrl` in a browser.
+      </Tab>
+      <Tab title="file">
+        Chat file delivery: agents call `diffs` with `mode: "file"` and send `details.filePath` with `message` using `path` or `filePath`.
+      </Tab>
+      <Tab title="both">
+        Combined (default): agents call `diffs` with `mode: "both"` to get both artifacts in one call.
+      </Tab>
+    </Tabs>
+  </Step>
+</Steps>
 
 ## Disable built-in system guidance
 
-If you want to keep the `diffs` tool enabled but disable its built-in system-prompt guidance, set `plugins.entries.diffs.hooks.allowPromptInjection` to `false`:
+The plugin adds a short instruction to the agent's system prompt. To keep the tool and skill without that
+instruction:
 
 ```json5
 {
@@ -56,7 +67,7 @@ If you want to keep the `diffs` tool enabled but disable its built-in system-pro
       diffs: {
         enabled: true,
         hooks: {
-          allowPromptInjection: false,
+          allowPromptModification: false,
         },
       },
     },
@@ -64,136 +75,140 @@ If you want to keep the `diffs` tool enabled but disable its built-in system-pro
 }
 ```
 
-This blocks the diffs plugin's `before_prompt_build` hook while keeping the plugin, tool, and companion skill available.
-
-If you want to disable both the guidance and the tool, disable the plugin instead.
-
-## Typical agent workflow
-
-1. Agent calls `diffs`.
-2. Agent reads `details` fields.
-3. Agent either:
-   - opens `details.viewerUrl` with `canvas present`
-   - sends `details.filePath` with `message` using `path` or `filePath`
-   - does both
-
-## Input examples
-
-Before and after:
-
-```json
-{
-  "before": "# Hello\n\nOne",
-  "after": "# Hello\n\nTwo",
-  "path": "docs/example.md",
-  "mode": "view"
-}
-```
-
-Patch:
-
-```json
-{
-  "patch": "diff --git a/src/example.ts b/src/example.ts\n--- a/src/example.ts\n+++ b/src/example.ts\n@@ -1 +1 @@\n-const x = 1;\n+const x = 2;\n",
-  "mode": "both"
-}
-```
-
 ## Tool input reference
 
-All fields are optional unless noted:
+All fields are optional unless noted.
 
-- `before` (`string`): original text. Required with `after` when `patch` is omitted.
-- `after` (`string`): updated text. Required with `before` when `patch` is omitted.
-- `patch` (`string`): unified diff text. Mutually exclusive with `before` and `after`.
-- `path` (`string`): display filename for before and after mode.
-- `lang` (`string`): language override hint for before and after mode. Unknown values fall back to plain text.
-- `title` (`string`): viewer title override.
-- `mode` (`"view" | "file" | "both"`): output mode. Defaults to plugin default `defaults.mode`.
-  Deprecated alias: `"image"` behaves like `"file"` and is still accepted for backward compatibility.
-- `theme` (`"light" | "dark"`): viewer theme. Defaults to plugin default `defaults.theme`.
-- `layout` (`"unified" | "split"`): diff layout. Defaults to plugin default `defaults.layout`.
-- `expandUnchanged` (`boolean`): expand unchanged sections when full context is available. Per-call option only (not a plugin default key).
-- `fileFormat` (`"png" | "pdf"`): rendered file format. Defaults to plugin default `defaults.fileFormat`.
-- `fileQuality` (`"standard" | "hq" | "print"`): quality preset for PNG or PDF rendering.
-- `fileScale` (`number`): device scale override (`1`-`4`).
-- `fileMaxWidth` (`number`): max render width in CSS pixels (`640`-`2400`).
-- `ttlSeconds` (`number`): artifact TTL in seconds for viewer and standalone file outputs. Default 1800, max 21600.
-- `baseUrl` (`string`): viewer URL origin override. Overrides plugin `viewerBaseUrl`. Must be `http` or `https`, no query/hash.
+<ParamField path="before" type="string">
+  Original text. Required with `after` when `patch` is omitted.
+</ParamField>
+<ParamField path="after" type="string">
+  Updated text. Required with `before` when `patch` is omitted.
+</ParamField>
+<ParamField path="patch" type="string">
+  Unified diff text. Mutually exclusive with `before` and `after`.
+</ParamField>
+<ParamField path="path" type="string">
+  Display filename for before/after mode.
+</ParamField>
+<ParamField path="lang" type="string">
+  Language override hint for before/after mode. Unknown values and languages outside the default viewer set fall back to plain text unless the
+  Diffs Language Pack plugin is installed.
+</ParamField>
+<ParamField path="title" type="string">
+  Viewer title override.
+</ParamField>
+<ParamField path="mode" type='"view" | "file" | "both"'>
+  Output mode. Defaults to plugin default `defaults.mode` (`both`). Deprecated alias: `"image"` behaves identically to `"file"`.
+</ParamField>
+<ParamField path="theme" type='"light" | "dark"'>
+  Viewer theme. Defaults to plugin default `defaults.theme`.
+</ParamField>
+<ParamField path="layout" type='"unified" | "split"'>
+  Diff layout. Defaults to plugin default `defaults.layout`.
+</ParamField>
+<ParamField path="expandUnchanged" type="boolean">
+  Expand unchanged sections when full context is available. Per-call option only (not a plugin default key).
+</ParamField>
+<ParamField path="fileFormat" type='"png" | "pdf"'>
+  Rendered file format. Defaults to plugin default `defaults.fileFormat`.
+</ParamField>
+<ParamField path="fileQuality" type='"standard" | "hq" | "print"'>
+  Quality preset for PNG/PDF rendering.
+</ParamField>
+<ParamField path="fileScale" type="number">
+  Device scale override (`1`-`4`).
+</ParamField>
+<ParamField path="fileMaxWidth" type="number">
+  Max render width in CSS pixels (`640`-`2400`).
+</ParamField>
+<ParamField path="ttlSeconds" type="number" default="1800">
+  Artifact TTL in seconds for viewer and standalone file outputs. Max `21600`.
+</ParamField>
+<ParamField path="baseUrl" type="string">
+  Viewer URL origin override. Overrides plugin `viewerBaseUrl`. Must be `http` or `https`, no query/hash.
+</ParamField>
 
-Legacy input aliases still accepted for backward compatibility:
+<AccordionGroup>
+  <Accordion title="Validation and limits">
+    - `before`/`after`: max 512 KiB each.
+    - `patch`: max 2 MiB.
+    - `path`: max 2048 bytes.
+    - `lang`: max 128 bytes.
+    - `title`: max 1024 bytes.
+    - Patch complexity cap: max 128 files and 120000 total lines.
+    - `patch` together with `before`/`after` is rejected.
+    - Rendered file safety limits (PNG and PDF):
+      - `fileQuality: "standard"`: max 8 MP (8,000,000 rendered pixels).
+      - `fileQuality: "hq"`: max 14 MP.
+      - `fileQuality: "print"`: max 24 MP.
+      - PDF also caps at 50 pages.
 
-- `format` -> `fileFormat`
-- `imageFormat` -> `fileFormat`
-- `imageQuality` -> `fileQuality`
-- `imageScale` -> `fileScale`
-- `imageMaxWidth` -> `fileMaxWidth`
+  </Accordion>
+</AccordionGroup>
 
-Validation and limits:
+## Syntax highlighting
 
-- `before` and `after` each max 512 KiB.
-- `patch` max 2 MiB.
-- `path` max 2048 bytes.
-- `lang` max 128 bytes.
-- `title` max 1024 bytes.
-- Patch complexity cap: max 128 files and 120000 total lines.
-- `patch` and `before` or `after` together are rejected.
-- Rendered file safety limits (apply to PNG and PDF):
-  - `fileQuality: "standard"`: max 8 MP (8,000,000 rendered pixels).
-  - `fileQuality: "hq"`: max 14 MP (14,000,000 rendered pixels).
-  - `fileQuality: "print"`: max 24 MP (24,000,000 rendered pixels).
-  - PDF also has a max of 50 pages.
+Built-in languages:
+
+`javascript`, `typescript`, `tsx`, `jsx`, `json`, `markdown`, `yaml`, `css`, `html`, `sh`, `python`, `go`, `rust`, `java`, `c`, `cpp`, `csharp`, `php`, `sql`, `docker`, `ruby`, `swift`, `kotlin`, `r`, `dart`, `lua`, `powershell`, `xml`, and `toml`.
+
+Install the Diffs Language Pack plugin for more languages (Astro, Vue, Svelte, MDX, GraphQL, Terraform/HCL, Nix, Clojure, Elixir, Haskell, OCaml, Scala, Zig, Solidity, Verilog/VHDL, Fortran, MATLAB, LaTeX, Mermaid, Sass/Less/SCSS, Nginx, Apache, CSV, dotenv, INI, diff, and more):
+
+```bash
+openclaw plugins install @openclaw/diffs-language-pack
+```
+
+Without the pack, other languages show as plain text. See [Diffs Language Pack plugin](/plugins/reference/diffs-language-pack).
 
 ## Output details contract
 
-The tool returns structured metadata under `details`.
+All results include `changed`. It is `false`, and no diff is created, when before and after are identical.
 
-Shared fields for modes that create a viewer:
+<AccordionGroup>
+  <Accordion title="Viewer fields (view and both modes)">
+    - `changed`
+    - `artifactId`
+    - `viewerUrl`
+    - `viewerPath`
+    - `title`
+    - `expiresAt`
+    - `inputKind`
+    - `fileCount`
+    - `mode`
+    - `context` (`agentId`, `sessionId`, `messageChannel`, `agentAccountId` when available)
 
-- `artifactId`
-- `viewerUrl`
-- `viewerPath`
-- `title`
-- `expiresAt`
-- `inputKind`
-- `fileCount`
-- `mode`
-- `context` (`agentId`, `sessionId`, `messageChannel`, `agentAccountId` when available)
+  </Accordion>
+  <Accordion title="File fields (file and both modes)">
+    - `changed`
+    - `artifactId`
+    - `expiresAt`
+    - `filePath`
+    - `path` (same value as `filePath`, for message tool compatibility)
+    - `fileBytes`
+    - `fileFormat`
+    - `fileQuality`
+    - `fileScale` (for PNG, the scale actually used, which can be lower than requested)
+    - `fileMaxWidth`
 
-File fields when PNG or PDF is rendered:
+  </Accordion>
+</AccordionGroup>
 
-- `artifactId`
-- `expiresAt`
-- `filePath`
-- `path` (same value as `filePath`, for message tool compatibility)
-- `fileBytes`
-- `fileFormat`
-- `fileQuality`
-- `fileScale`
-- `fileMaxWidth`
+| Mode     | Returns                                                                                                       |
+| -------- | ------------------------------------------------------------------------------------------------------------- |
+| `"view"` | Viewer fields only.                                                                                           |
+| `"file"` | File fields only, no viewer artifact.                                                                         |
+| `"both"` | Viewer fields plus file fields. If file rendering fails, the viewer still works and `fileError` explains why. |
 
-Compatibility aliases also returned for existing callers:
+### Collapsed unchanged sections
 
-- `format` (same value as `fileFormat`)
-- `imagePath` (same value as `filePath`)
-- `imageBytes` (same value as `fileBytes`)
-- `imageQuality` (same value as `fileQuality`)
-- `imageScale` (same value as `fileScale`)
-- `imageMaxWidth` (same value as `fileMaxWidth`)
+The viewer shows rows like `N unmodified lines`. You can expand them only when the input contains those
+lines, usually with before/after input. Many patches do not, so the row has no expand button.
 
-Mode behavior summary:
+### Multi-file navigation
 
-- `mode: "view"`: viewer fields only.
-- `mode: "file"`: file fields only, no viewer artifact.
-- `mode: "both"`: viewer fields plus file fields. If file rendering fails, viewer still returns with `fileError` and compatibility alias `imageError`.
-
-## Collapsed unchanged sections
-
-- The viewer can show rows like `N unmodified lines`.
-- Expand controls on those rows are conditional and not guaranteed for every input kind.
-- Expand controls appear when the rendered diff has expandable context data, which is typical for before and after input.
-- For many unified patch inputs, omitted context bodies are not available in the parsed patch hunks, so the row can appear without expand controls. This is expected behavior.
-- `expandUnchanged` applies only when expandable context exists.
+Patches with more than one file start with a summary of the changed files, with line counts and links to
+each file.
 
 ## Plugin defaults
 
@@ -221,6 +236,7 @@ Set plugin-wide defaults in `~/.openclaw/openclaw.json`:
             fileScale: 2,
             fileMaxWidth: 960,
             mode: "both",
+            ttlSeconds: 21600,
           },
         },
       },
@@ -229,32 +245,13 @@ Set plugin-wide defaults in `~/.openclaw/openclaw.json`:
 }
 ```
 
-Supported defaults:
+Tool call parameters override these defaults.
 
-- `fontFamily`
-- `fontSize`
-- `lineSpacing`
-- `layout`
-- `showLineNumbers`
-- `diffIndicators`
-- `wordWrap`
-- `background`
-- `theme`
-- `fileFormat`
-- `fileQuality`
-- `fileScale`
-- `fileMaxWidth`
-- `mode`
+### Persistent viewer URL config
 
-Explicit tool parameters override these defaults.
-
-Persistent viewer URL config:
-
-- `viewerBaseUrl` (`string`, optional)
-  - Plugin-owned fallback for returned viewer links when a tool call does not pass `baseUrl`.
-  - Must be `http` or `https`, no query/hash.
-
-Example:
+<ParamField path="viewerBaseUrl" type="string">
+  Address used in viewer links when a tool call does not pass `baseUrl`. Must be `http` or `https`, no query/hash.
+</ParamField>
 
 ```json5
 {
@@ -273,11 +270,9 @@ Example:
 
 ## Security config
 
-- `security.allowRemoteViewer` (`boolean`, default `false`)
-  - `false`: non-loopback requests to viewer routes are denied.
-  - `true`: remote viewers are allowed if tokenized path is valid.
-
-Example:
+<ParamField path="security.allowRemoteViewer" type="boolean" default="false">
+  `false`: only this machine can open viewer links. `true`: anyone with the full link can open the diff until it expires.
+</ParamField>
 
 ```json5
 {
@@ -298,137 +293,86 @@ Example:
 
 ## Artifact lifecycle and storage
 
-- Artifacts are stored under the temp subfolder: `$TMPDIR/openclaw-diffs`.
-- Viewer artifact metadata contains:
-  - random artifact ID (20 hex chars)
-  - random token (48 hex chars)
-  - `createdAt` and `expiresAt`
-  - stored `viewer.html` path
-- Default artifact TTL is 30 minutes when not specified.
-- Maximum accepted viewer TTL is 6 hours.
-- Cleanup runs opportunistically after artifact creation.
-- Expired artifacts are deleted.
-- Fallback cleanup removes stale folders older than 24 hours when metadata is missing.
+- Diffs expire after 30 minutes by default, and after 6 hours at most (`ttlSeconds`).
+- Viewer data is stored in `state/openclaw.sqlite`. PNG and PDF files are in `$TMPDIR/openclaw-diffs`.
+- Expired diffs are deleted when a new diff is created.
 
 ## Viewer URL and network behavior
 
-Viewer route:
+Viewer links have the form `/plugins/diffs/view/{artifactId}/{token}`. If you use a reverse proxy, also pass
+`/plugins/diffs/assets/*` and `/plugins/diffs-language-pack/assets/*` through.
 
-- `/plugins/diffs/view/{artifactId}/{token}`
-
-Viewer assets:
-
-- `/plugins/diffs/assets/viewer.js`
-- `/plugins/diffs/assets/viewer-runtime.js`
-
-The viewer document resolves those assets relative to the viewer URL, so an optional `baseUrl` path prefix is preserved for both asset requests too.
-
-URL construction behavior:
-
-- If tool-call `baseUrl` is provided, it is used after strict validation.
-- Else if plugin `viewerBaseUrl` is configured, it is used.
-- Without either override, viewer URL defaults to loopback `127.0.0.1`.
-- If gateway bind mode is `custom` and `gateway.customBindHost` is set, that host is used.
-
-`baseUrl` rules:
-
-- Must be `http://` or `https://`.
-- Query and hash are rejected.
-- Origin plus optional base path is allowed.
+The address comes from the first of these that is set: the tool call's `baseUrl`, the plugin's
+`viewerBaseUrl`, `gateway.publicOrigin`, then the Gateway's own address. `baseUrl` can include a base path,
+but no query string or hash.
 
 ## Security model
 
-Viewer hardening:
+<a id="viewer-hardening" />
+<a id="file-rendering-hardening" />
 
-- Loopback-only by default.
-- Tokenized viewer paths with strict ID and token validation.
-- Viewer response CSP:
-  - `default-src 'none'`
-  - scripts and assets only from self
-  - no outbound `connect-src`
-- Remote miss throttling when remote access is enabled:
-  - 40 failures per 60 seconds
-  - 60 second lockout (`429 Too Many Requests`)
-
-File rendering hardening:
-
-- Screenshot browser request routing is deny-by-default.
-- Only local viewer assets from `http://127.0.0.1/plugins/diffs/assets/*` are allowed.
-- External network requests are blocked.
+- Viewer links work only on the Gateway machine unless you enable `security.allowRemoteViewer`.
+- The viewer page loads only its own scripts and makes no outbound requests. File rendering blocks external
+  network requests.
+- With remote access, 40 failed lookups in 60 seconds cause a 60-second lockout
+  (`429 Too Many Requests`).
 
 ## Browser requirements for file mode
 
 `mode: "file"` and `mode: "both"` need a Chromium-compatible browser.
 
-Resolution order:
+OpenClaw looks for it in this order:
 
-1. `browser.executablePath` in OpenClaw config.
-2. Environment variables:
-   - `OPENCLAW_BROWSER_EXECUTABLE_PATH`
-   - `BROWSER_EXECUTABLE_PATH`
-   - `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`
-3. Platform command/path discovery fallback.
+<a id="config" />
+<a id="environment-variables" />
+<a id="platform-fallback" />
 
-Common failure text:
+1. `browser.executablePath` in the OpenClaw config
+2. `OPENCLAW_BROWSER_EXECUTABLE_PATH`, `BROWSER_EXECUTABLE_PATH`, then
+   `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`
+3. Common install paths and `PATH`, for Chrome, Chromium, Edge, and Brave
 
-- `Diff PNG/PDF rendering requires a Chromium-compatible browser...`
-
-Fix by installing Chrome, Chromium, Edge, or Brave, or setting one of the executable path options above.
+If you see `Diff PNG/PDF rendering requires a Chromium-compatible browser...`, install one of these browsers or
+set one of the paths above.
 
 ## Troubleshooting
 
-Input validation errors:
+<AccordionGroup>
+  <Accordion title="Input validation errors">
+    - `Provide patch or both before and after text.` -- include both `before` and `after`, or provide `patch`.
+    - `Provide either patch or before/after input, not both.` -- do not mix input modes.
+    - `Invalid baseUrl: ...` -- use an `http(s)` origin with optional path, no query/hash.
+    - `{field} exceeds maximum size (...)` -- reduce payload size.
+    - Large patch rejection -- reduce patch file count or total lines.
 
-- `Provide patch or both before and after text.`
-  - Include both `before` and `after`, or provide `patch`.
-- `Provide either patch or before/after input, not both.`
-  - Do not mix input modes.
-- `Invalid baseUrl: ...`
-  - Use `http(s)` origin with optional path, no query/hash.
-- `{field} exceeds maximum size (...)`
-  - Reduce payload size.
-- Large patch rejection
-  - Reduce patch file count or total lines.
+  </Accordion>
+  <Accordion title="Viewer accessibility">
+    - By default, the link points to `127.0.0.1` and works only on the Gateway machine.
+    - For remote access, enable `security.allowRemoteViewer`, and set `gateway.publicOrigin`, `viewerBaseUrl`, or `baseUrl`.
+    - If `gateway.trustedProxies` includes loopback, for example for Tailscale Serve, direct requests on the same machine are rejected too. Use `mode: "file"`, or enable the remote viewer.
 
-Viewer accessibility issues:
-
-- Viewer URL resolves to `127.0.0.1` by default.
-- For remote access scenarios, either:
-  - set plugin `viewerBaseUrl`, or
-  - pass `baseUrl` per tool call, or
-  - use `gateway.bind=custom` and `gateway.customBindHost`
-- If `gateway.trustedProxies` includes loopback for a same-host proxy (for example Tailscale Serve), raw loopback viewer requests without forwarded client-IP headers fail closed by design.
-- For that proxy topology:
-  - prefer `mode: "file"` or `mode: "both"` when you only need an attachment, or
-  - intentionally enable `security.allowRemoteViewer` and set plugin `viewerBaseUrl` or pass a proxy/public `baseUrl` when you need a shareable viewer URL
-- Enable `security.allowRemoteViewer` only when you intend external viewer access.
-
-Unmodified-lines row has no expand button:
-
-- This can happen for patch input when the patch does not carry expandable context.
-- This is expected and does not indicate a viewer failure.
-
-Artifact not found:
-
-- Artifact expired due TTL.
-- Token or path changed.
-- Cleanup removed stale data.
+  </Accordion>
+  <Accordion title="Unmodified-lines row has no expand button">
+    Expected when a patch does not contain the unchanged lines.
+  </Accordion>
+  <Accordion title="Artifact not found">
+    The diff expired, or the link is incomplete. Create it again.
+  </Accordion>
+</AccordionGroup>
 
 ## Operational guidance
 
-- Prefer `mode: "view"` for local interactive reviews in canvas.
-- Prefer `mode: "file"` for outbound chat channels that need an attachment.
-- Keep `allowRemoteViewer` disabled unless your deployment requires remote viewer URLs.
-- Set explicit short `ttlSeconds` for sensitive diffs.
-- Avoid sending secrets in diff input when not required.
-- If your channel compresses images aggressively (for example Telegram or WhatsApp), prefer PDF output (`fileFormat: "pdf"`).
+- Use `mode: "view"` for reviews in a browser, and `mode: "file"` for chat channels.
+- For channels that compress images, such as Telegram or WhatsApp, use `fileFormat: "pdf"`.
+- For sensitive diffs, set a short `ttlSeconds` and keep `allowRemoteViewer` off. Do not include secrets.
 
-Diff rendering engine:
+<Note>
+Diff rendering engine powered by [Diffs](https://diffs.com).
+</Note>
 
-- Powered by [Diffs](https://diffs.com).
+## Related
 
-## Related docs
-
-- [Tools overview](/tools)
-- [Plugins](/tools/plugin)
 - [Browser](/tools/browser)
+- [Plugins](/tools/plugin)
+- [Tools overview](/tools)
+- [`apply_patch`](/tools/apply-patch) — the tool that produces these edits

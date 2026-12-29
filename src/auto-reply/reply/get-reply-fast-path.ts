@@ -1,132 +1,70 @@
 import crypto from "node:crypto";
-import path from "node:path";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../../channels/chat-type.js";
-import { normalizeAnyChannelId } from "../../channels/registry.js";
+import { resolveSessionParentSessionKey } from "../../channels/plugins/session-conversation.js";
 import { applyMergePatch } from "../../config/merge-patch.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { resolveResetPreservedSelection } from "../../config/sessions/reset-preserved-selection.js";
+import { loadReplySessionInitializationSnapshot } from "../../config/sessions/session-accessor.js";
+import { buildSessionCreationStamp } from "../../config/sessions/session-entry-provenance.js";
+import { resolveSessionKey } from "../../config/sessions/session-key.js";
+import { DEFAULT_RESET_TRIGGERS, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isVitestRuntimeEnv } from "../../infra/env.js";
 import {
-  normalizeOptionalLowercaseString,
-  normalizeOptionalString,
-} from "../../shared/string-coerce.js";
-import { normalizeCommandBody } from "../commands-registry.js";
-import type { MsgContext, TemplateContext } from "../templating.js";
-import type { CommandContext } from "./commands-types.js";
-import { stripMentions, stripStructuralPrefixes } from "./mentions.js";
-import type { SessionInitResult } from "./session.js";
-
-const COMPLETE_REPLY_CONFIG_SYMBOL = Symbol.for("openclaw.reply.complete-config");
-const FULL_REPLY_RUNTIME_SYMBOL = Symbol.for("openclaw.reply.full-runtime");
-
-type ReplyConfigWithMarker = OpenClawConfig & {
-  [COMPLETE_REPLY_CONFIG_SYMBOL]?: true;
-  [FULL_REPLY_RUNTIME_SYMBOL]?: true;
-};
+  isModelSelectionLocked,
+  MODEL_SELECTION_LOCKED_RESET_MESSAGE,
+  ModelSelectionLockedError,
+} from "../../sessions/model-overrides.js";
+import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
+import type {
+  FinalizedRuntimeMsgContext as MsgContext,
+  FinalizedTemplateContext as TemplateContext,
+} from "../templating.js";
+import { isFormattedGoalContinuationPrompt } from "./commands-goal.js";
+import {
+  isCompleteReplyConfig,
+  markReplyConfigRuntimeMode,
+  usesFullReplyRuntime,
+} from "./reply-config-runtime-mode.js";
+import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
+import { createReplySessionEntryHandle } from "./session-entry-handle.js";
+import type { SessionInitResult } from "./session-init.types.js";
+import { resolveSessionResetCommand } from "./session-reset-command.js";
 
 function isSlowReplyTestAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
   return (
-    env.OPENCLAW_ALLOW_SLOW_REPLY_TESTS === "1" || env.OPENCLAW_STRICT_FAST_REPLY_CONFIG === "0"
+    (isVitestRuntimeEnv(env) && env.OPENCLAW_ALLOW_SLOW_REPLY_TESTS === "1") ||
+    env.OPENCLAW_STRICT_FAST_REPLY_CONFIG === "0"
   );
-}
-
-function resolveFastSessionKey(ctx: MsgContext): string {
-  const nativeCommandTarget =
-    ctx.CommandSource === "native" ? normalizeOptionalString(ctx.CommandTargetSessionKey) : "";
-  if (nativeCommandTarget) {
-    return nativeCommandTarget;
-  }
-  const existing = normalizeOptionalString(ctx.SessionKey);
-  if (existing) {
-    return existing;
-  }
-  const provider =
-    normalizeOptionalString(ctx.Provider) ?? normalizeOptionalString(ctx.Surface) ?? "main";
-  const destination =
-    normalizeOptionalString(ctx.To) ?? normalizeOptionalString(ctx.From) ?? "default";
-  return `agent:main:${provider}:${destination}`;
-}
-
-function markReplyConfigRuntimeMode(
-  config: ReplyConfigWithMarker,
-  runtimeMode: "fast" | "full" = "fast",
-): void {
-  Object.defineProperty(config, FULL_REPLY_RUNTIME_SYMBOL, {
-    value: runtimeMode === "full" ? true : undefined,
-    configurable: true,
-    enumerable: false,
-  });
-}
-
-export function markCompleteReplyConfig<T extends OpenClawConfig>(
-  config: T,
-  options?: { runtimeMode?: "fast" | "full" },
-): T {
-  Object.defineProperty(config as ReplyConfigWithMarker, COMPLETE_REPLY_CONFIG_SYMBOL, {
-    value: true,
-    configurable: true,
-    enumerable: false,
-  });
-  markReplyConfigRuntimeMode(config as ReplyConfigWithMarker, options?.runtimeMode ?? "fast");
-  return config;
-}
-
-export function withFastReplyConfig<T extends OpenClawConfig>(config: T): T {
-  return markCompleteReplyConfig(config, { runtimeMode: "fast" });
 }
 
 export function withFullRuntimeReplyConfig<T extends OpenClawConfig>(config: T): T {
-  return markCompleteReplyConfig(config, { runtimeMode: "full" });
-}
-
-export function isCompleteReplyConfig(config: unknown): config is OpenClawConfig {
-  return Boolean(
-    config &&
-    typeof config === "object" &&
-    (config as ReplyConfigWithMarker)[COMPLETE_REPLY_CONFIG_SYMBOL] === true,
-  );
-}
-
-export function usesFullReplyRuntime(config: unknown): boolean {
-  return Boolean(
-    config &&
-    typeof config === "object" &&
-    (config as ReplyConfigWithMarker)[FULL_REPLY_RUNTIME_SYMBOL] === true,
-  );
+  return markReplyConfigRuntimeMode(config, "full");
 }
 
 export function resolveGetReplyConfig(params: {
-  loadConfig: () => OpenClawConfig;
+  getRuntimeConfig: () => OpenClawConfig;
   isFastTestEnv: boolean;
   configOverride?: OpenClawConfig;
 }): OpenClawConfig {
   const { configOverride } = params;
   if (configOverride == null) {
-    return params.loadConfig();
+    return params.getRuntimeConfig();
   }
-  if (params.isFastTestEnv && !isCompleteReplyConfig(configOverride) && !isSlowReplyTestAllowed()) {
+  if (isCompleteReplyConfig(configOverride)) {
+    return configOverride;
+  }
+  if (params.isFastTestEnv && !isSlowReplyTestAllowed()) {
     throw new Error(
       "Fast reply tests must pass with withFastReplyConfig()/markCompleteReplyConfig(); set OPENCLAW_ALLOW_SLOW_REPLY_TESTS=1 to opt out.",
     );
   }
-  if (params.isFastTestEnv && isCompleteReplyConfig(configOverride)) {
-    return configOverride;
-  }
-  return applyMergePatch(params.loadConfig(), configOverride) as OpenClawConfig;
-}
-
-export function shouldUseReplyFastTestBootstrap(params: {
-  isFastTestEnv: boolean;
-  configOverride?: OpenClawConfig;
-}): boolean {
-  return (
-    params.isFastTestEnv &&
-    isCompleteReplyConfig(params.configOverride) &&
-    !usesFullReplyRuntime(params.configOverride)
-  );
+  return applyMergePatch(params.getRuntimeConfig(), configOverride) as OpenClawConfig;
 }
 
 export function shouldUseReplyFastTestRuntime(params: {
-  cfg: OpenClawConfig;
+  cfg?: OpenClawConfig;
   isFastTestEnv: boolean;
 }): boolean {
   return (
@@ -134,108 +72,127 @@ export function shouldUseReplyFastTestRuntime(params: {
   );
 }
 
-export function shouldUseReplyFastDirectiveExecution(params: {
-  isFastTestBootstrap: boolean;
-  isGroup: boolean;
-  isHeartbeat: boolean;
-  resetTriggered: boolean;
-  triggerBodyNormalized: string;
-}): boolean {
-  if (
-    !params.isFastTestBootstrap ||
-    params.isGroup ||
-    params.isHeartbeat ||
-    params.resetTriggered
-  ) {
-    return false;
-  }
-  return !params.triggerBodyNormalized.includes("/");
-}
-
-export function buildFastReplyCommandContext(params: {
-  ctx: MsgContext;
-  cfg: OpenClawConfig;
-  agentId?: string;
-  sessionKey?: string;
-  isGroup: boolean;
-  triggerBodyNormalized: string;
-  commandAuthorized: boolean;
-}): CommandContext {
-  const { ctx, cfg, agentId, sessionKey, isGroup, triggerBodyNormalized, commandAuthorized } =
-    params;
-  const surface = normalizeOptionalLowercaseString(ctx.Surface ?? ctx.Provider) ?? "";
-  const channel = normalizeOptionalLowercaseString(ctx.Provider ?? surface) ?? "";
-  const from = normalizeOptionalString(ctx.From);
-  const to = normalizeOptionalString(ctx.To);
-  return {
-    surface,
-    channel,
-    channelId: normalizeAnyChannelId(channel) ?? normalizeAnyChannelId(surface) ?? undefined,
-    ownerList: [],
-    senderIsOwner: false,
-    isAuthorizedSender: commandAuthorized,
-    senderId: from,
-    abortKey: sessionKey ?? from ?? to,
-    rawBodyNormalized: triggerBodyNormalized,
-    commandBodyNormalized: normalizeCommandBody(
-      isGroup ? stripMentions(triggerBodyNormalized, ctx, cfg, agentId) : triggerBodyNormalized,
-      { botUsername: ctx.BotUsername },
-    ),
-    from,
-    to,
-  };
-}
-
-export function shouldHandleFastReplyTextCommands(params: {
-  cfg: OpenClawConfig;
-  commandSource?: string;
-}): boolean {
-  return params.commandSource === "native" || params.cfg.commands?.text !== false;
-}
-
-export function initFastReplySessionState(params: {
+export async function initFastReplySessionState(params: {
   ctx: MsgContext;
   cfg: OpenClawConfig;
   agentId: string;
   commandAuthorized: boolean;
   workspaceDir: string;
-}): SessionInitResult {
-  const { ctx, cfg, agentId, commandAuthorized, workspaceDir } = params;
+}): Promise<SessionInitResult> {
+  const { ctx, cfg, agentId, commandAuthorized } = params;
   const sessionScope = cfg.session?.scope ?? "per-sender";
-  const sessionKey = resolveFastSessionKey(ctx);
-  const sessionId = crypto.randomUUID();
-  const commandSource = ctx.BodyForCommands ?? ctx.CommandBody ?? ctx.RawBody ?? ctx.Body ?? "";
-  const triggerBodyNormalized = stripStructuralPrefixes(commandSource).trim();
+  const sessionKey =
+    resolveCommandTurnTargetSessionKey(ctx) ||
+    resolveSessionKey(sessionScope, ctx, cfg.session?.mainKey, agentId);
+  const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
+  const relatedSessionKeys = [
+    ctx.ParentSessionKey,
+    ctx.ModelParentSessionKey,
+    ctx.CommandTargetSessionKey,
+    resolveSessionParentSessionKey(sessionKey),
+  ].filter((key): key is string => typeof key === "string");
+  const snapshot = await loadReplySessionInitializationSnapshot({
+    agentId,
+    storePath,
+    sessionKey,
+    relatedSessionKeys,
+  });
+  const existingEntry = snapshot.currentEntry;
+  const sessionStore: Record<string, SessionEntry> = {};
+  for (const key of [...relatedSessionKeys, existingEntry?.parentSessionKey]) {
+    const entry = key ? snapshot.readEntry(key) : undefined;
+    if (key && entry) {
+      sessionStore[key] = entry;
+    }
+  }
+  const commandSource = ctx.commandText;
   const normalizedChatType = normalizeChatType(ctx.ChatType);
   const isGroup = normalizedChatType != null && normalizedChatType !== "direct";
-  const strippedForReset = isGroup
-    ? stripMentions(triggerBodyNormalized, ctx, cfg, agentId)
-    : triggerBodyNormalized;
-  const resetMatch = strippedForReset.match(/^\/(new|reset)(?:\s|$)/i);
-  const resetTriggered = Boolean(resetMatch);
-  const bodyStripped = resetTriggered
-    ? strippedForReset.slice(resetMatch?.[0].length ?? 0).trimStart()
-    : (ctx.BodyForAgent ?? ctx.Body ?? "");
+  const resetCommand = resolveSessionResetCommand({
+    commandText: commandSource,
+    rawText: ctx.rawText,
+    resetTriggers: cfg.session?.resetTriggers?.length
+      ? cfg.session.resetTriggers
+      : DEFAULT_RESET_TRIGGERS,
+    ctx,
+    cfg,
+    agentId,
+    isGroup,
+    resetAuthorized: commandAuthorized,
+  });
+  const triggerBodyNormalized = isFormattedGoalContinuationPrompt(commandSource)
+    ? commandSource.trim()
+    : resetCommand.triggerBodyNormalized;
+  const resetTriggered = resetCommand.matchedResetTriggerLower !== undefined;
+  if (resetTriggered && isModelSelectionLocked(existingEntry)) {
+    throw new ModelSelectionLockedError(MODEL_SELECTION_LOCKED_RESET_MESSAGE);
+  }
+  const previousSessionEntry = resetTriggered && existingEntry ? { ...existingEntry } : undefined;
+  const sessionId =
+    !resetTriggered && existingEntry ? existingEntry.sessionId : crypto.randomUUID();
+  const bodyStripped = resetTriggered ? (resetCommand.payload ?? "") : ctx.agentText;
   const now = Date.now();
-  const sessionFile = path.join(workspaceDir, ".openclaw", "sessions", `${sessionId}.jsonl`);
+  const resetPreservedSelection = resetTriggered
+    ? resolveResetPreservedSelection({ entry: existingEntry })
+    : {};
+  const subject = normalizeOptionalString(ctx.GroupSubject);
+  const groupChannel = normalizeOptionalString(ctx.GroupChannel);
   const sessionEntry: SessionEntry = {
+    ...(!resetTriggered ? existingEntry : undefined),
     sessionId,
-    sessionFile,
+    ...(!existingEntry && ctx.SessionCreation
+      ? buildSessionCreationStamp(ctx.SessionCreation)
+      : {}),
+    ...(resetTriggered && existingEntry
+      ? {
+          previousSessionId: existingEntry.sessionId,
+          spawnedBy: existingEntry.spawnedBy,
+          spawnedBySenderIsOwner: existingEntry.spawnedBySenderIsOwner,
+          spawnedBySessionId: existingEntry.spawnedBySessionId,
+          spawnedWorkspaceDir: existingEntry.spawnedWorkspaceDir,
+          spawnedCwd: existingEntry.spawnedCwd,
+          parentSessionKey: existingEntry.parentSessionKey,
+          parentSessionId: existingEntry.parentSessionId,
+          parentSessionLifecycleRevision: existingEntry.parentSessionLifecycleRevision,
+          forkedFromParent: existingEntry.forkedFromParent,
+          forkSource: existingEntry.forkSource,
+          createdVia: existingEntry.createdVia,
+          createdSurface: existingEntry.createdSurface,
+          createdActor: existingEntry.createdActor,
+          createdAt: existingEntry.createdAt,
+          ...(existingEntry.sandbox === "required" ? { sandbox: "required" as const } : {}),
+          spawnDepth: existingEntry.spawnDepth,
+          subagentRole: existingEntry.subagentRole,
+          subagentControlScope: existingEntry.subagentControlScope,
+          blindPrompt: existingEntry.blindPrompt,
+        }
+      : {}),
+    ...resetPreservedSelection,
     updatedAt: now,
+    sessionStartedAt: resetTriggered ? now : (existingEntry?.sessionStartedAt ?? now),
+    lastInteractionAt: now,
+    agentStatus: undefined,
+    thinkingLevel: existingEntry?.thinkingLevel,
+    verboseLevel: existingEntry?.verboseLevel,
+    reasoningLevel: existingEntry?.reasoningLevel,
+    ttsAuto: existingEntry?.ttsAuto,
+    responseUsage: existingEntry?.responseUsage,
     ...(normalizedChatType ? { chatType: normalizedChatType } : {}),
-    ...(normalizeOptionalString(ctx.Provider)
-      ? { channel: normalizeOptionalString(ctx.Provider) }
-      : {}),
-    ...(normalizeOptionalString(ctx.GroupSubject)
-      ? { subject: normalizeOptionalString(ctx.GroupSubject) }
-      : {}),
-    ...(normalizeOptionalString(ctx.GroupChannel)
-      ? { groupChannel: normalizeOptionalString(ctx.GroupChannel) }
-      : {}),
+    ...(subject ? { subject } : {}),
+    ...(groupChannel ? { groupChannel } : {}),
+    topicName: normalizeOptionalString(ctx.TopicName) ?? existingEntry?.topicName,
   };
-  const sessionStore: Record<string, SessionEntry> = { [sessionKey]: sessionEntry };
+  sessionStore[sessionKey] = sessionEntry;
+  const sessionEntryHandle = createReplySessionEntryHandle({
+    sessionEntry,
+    sessionKey,
+    sessionStore,
+  });
   const sessionCtx: TemplateContext = {
     ...ctx,
+    commandText: ctx.commandText,
+    agentText: bodyStripped,
+    rawText: ctx.rawText,
     SessionKey: sessionKey,
     CommandAuthorized: commandAuthorized,
     BodyStripped: bodyStripped,
@@ -244,19 +201,23 @@ export function initFastReplySessionState(params: {
   return {
     sessionCtx,
     sessionEntry,
-    previousSessionEntry: undefined,
+    initialSessionEntry: existingEntry ? { ...existingEntry } : undefined,
+    sessionEntryHandle,
     sessionStore,
     sessionKey,
+    runtimePolicySessionKey:
+      resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey }) ?? sessionKey,
     sessionId,
-    isNewSession: resetTriggered || !ctx.SessionKey,
+    isNewSession: resetTriggered || !existingEntry,
     resetTriggered,
     systemSent: false,
     abortedLastRun: false,
-    storePath: normalizeOptionalString(cfg.session?.store) ?? "",
+    storePath,
     sessionScope,
     groupResolution: undefined,
     isGroup,
     bodyStripped,
     triggerBodyNormalized,
+    previousSessionEntry,
   };
 }

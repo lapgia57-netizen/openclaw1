@@ -1,5 +1,17 @@
+import { resolveGatewayPublicOrigin } from "./gateway-public-origin.js";
 import { DEFAULT_GATEWAY_PORT } from "./paths.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
+
+export function resolveControlUiAllowedOrigins(
+  config: Pick<OpenClawConfig, "gateway"> | undefined,
+): string[] {
+  const configured = config?.gateway?.controlUi?.allowedOrigins;
+  if (configured !== undefined) {
+    return configured;
+  }
+  const origin = resolveGatewayPublicOrigin(config);
+  return origin ? [origin] : [];
+}
 
 export type GatewayNonLoopbackBindMode = "lan" | "tailnet" | "custom" | "auto";
 
@@ -10,21 +22,23 @@ export function isGatewayNonLoopbackBindMode(bind: unknown): bind is GatewayNonL
 export function hasConfiguredControlUiAllowedOrigins(params: {
   allowedOrigins: unknown;
   dangerouslyAllowHostHeaderOriginFallback: unknown;
+  publicOrigin?: unknown;
 }): boolean {
   if (params.dangerouslyAllowHostHeaderOriginFallback === true) {
     return true;
   }
+  const allowedOrigins =
+    params.allowedOrigins === undefined && typeof params.publicOrigin === "string"
+      ? resolveControlUiAllowedOrigins({ gateway: { publicOrigin: params.publicOrigin } })
+      : params.allowedOrigins;
   return (
-    Array.isArray(params.allowedOrigins) &&
-    params.allowedOrigins.some((origin) => typeof origin === "string" && origin.trim().length > 0)
+    Array.isArray(allowedOrigins) &&
+    allowedOrigins.some((origin) => typeof origin === "string" && origin.trim().length > 0)
   );
 }
 
-export function resolveGatewayPortWithDefault(
-  port: unknown,
-  fallback = DEFAULT_GATEWAY_PORT,
-): number {
-  return typeof port === "number" && port > 0 ? port : fallback;
+export function resolveGatewayPortWithDefault(port: unknown): number {
+  return typeof port === "number" && port > 0 ? port : DEFAULT_GATEWAY_PORT;
 }
 
 export function buildDefaultControlUiAllowedOrigins(params: {
@@ -46,13 +60,9 @@ export function buildDefaultControlUiAllowedOrigins(params: {
 export function ensureControlUiAllowedOriginsForNonLoopbackBind(
   config: OpenClawConfig,
   opts?: {
-    defaultPort?: number;
     requireControlUiEnabled?: boolean;
-    /** Optional container-detection callback.  When provided and `gateway.bind`
-     *  is unset, the function is called to determine whether the runtime will
-     *  default to `"auto"` (container) so that origins can be seeded
-     *  proactively.  Keeping this as an injected callback avoids a hard
-     *  dependency from the config layer on the gateway runtime layer. */
+    runtimeBind?: unknown;
+    runtimePort?: unknown;
     isContainerEnvironment?: () => boolean;
   },
 ): {
@@ -60,11 +70,7 @@ export function ensureControlUiAllowedOriginsForNonLoopbackBind(
   seededOrigins: string[] | null;
   bind: GatewayNonLoopbackBindMode | null;
 } {
-  const bind = config.gateway?.bind;
-  // When bind is unset (undefined) and we are inside a container, the runtime
-  // will default to "auto" → 0.0.0.0 via defaultGatewayBindMode().  We must
-  // seed origins *before* resolveGatewayRuntimeConfig runs, otherwise the
-  // non-loopback Control UI origin check will hard-fail on startup.
+  const bind = opts?.runtimeBind ?? config.gateway?.bind;
   const effectiveBind: typeof bind =
     bind ?? (opts?.isContainerEnvironment?.() ? "auto" : undefined);
   if (!isGatewayNonLoopbackBindMode(effectiveBind)) {
@@ -76,6 +82,7 @@ export function ensureControlUiAllowedOriginsForNonLoopbackBind(
   if (
     hasConfiguredControlUiAllowedOrigins({
       allowedOrigins: config.gateway?.controlUi?.allowedOrigins,
+      publicOrigin: config.gateway?.publicOrigin,
       dangerouslyAllowHostHeaderOriginFallback:
         config.gateway?.controlUi?.dangerouslyAllowHostHeaderOriginFallback,
     })
@@ -83,7 +90,7 @@ export function ensureControlUiAllowedOriginsForNonLoopbackBind(
     return { config, seededOrigins: null, bind: effectiveBind };
   }
 
-  const port = resolveGatewayPortWithDefault(config.gateway?.port, opts?.defaultPort);
+  const port = resolveGatewayPortWithDefault(opts?.runtimePort ?? config.gateway?.port);
   const seededOrigins = buildDefaultControlUiAllowedOrigins({
     port,
     bind: effectiveBind,

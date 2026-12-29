@@ -1,28 +1,29 @@
 import type { NormalizedUsage } from "../agents/usage.js";
-import type {
-  SessionUsageTimePoint as SharedSessionUsageTimePoint,
-  SessionUsageTimeSeries as SharedSessionUsageTimeSeries,
+import type { Usage } from "../llm/types.js";
+export type {
+  SessionUsageTimePoint,
+  SessionUsageTimeSeries,
 } from "../shared/session-usage-timeseries-types.js";
 
-export type CostBreakdown = {
-  total?: number;
-  input?: number;
-  output?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-};
+export type CostBreakdown = Partial<Usage["cost"]>;
 
-export type ParsedUsageEntry = {
-  usage: NormalizedUsage;
-  costTotal?: number;
-  costBreakdown?: CostBreakdown;
-  provider?: string;
-  model?: string;
-  timestamp?: Date;
+export type UsageCostTranscriptFile = {
+  filePath: string;
+  sourcePath: string;
+  kind: "jsonl" | "sqlite";
+  size: number;
+  mtimeMs: number;
+  sessionId?: string;
+  device?: number;
+  inode?: number;
+  eventCount?: number;
+  maxSeq?: number;
+  generation?: string | null;
+  rewriteUpdatedAtMs?: number;
+  cold?: boolean;
 };
 
 export type ParsedTranscriptEntry = {
-  message: Record<string, unknown>;
   role?: "user" | "assistant";
   timestamp?: Date;
   durationMs?: number;
@@ -36,6 +37,11 @@ export type ParsedTranscriptEntry = {
   toolResultCounts: { total: number; errors: number };
 };
 
+export type UsageRollupTiming = {
+  userTimestamps: WeakMap<ParsedTranscriptEntry, number>;
+  activeUserTimestamp?: number;
+};
+
 export type CostUsageTotals = {
   input: number;
   output: number;
@@ -43,15 +49,16 @@ export type CostUsageTotals = {
   cacheWrite: number;
   totalTokens: number;
   totalCost: number;
-  // Cost breakdown by token type (from actual API data when available)
   inputCost: number;
   outputCost: number;
   cacheReadCost: number;
   cacheWriteCost: number;
   missingCostEntries: number;
+  cacheUnmeasuredInput: number;
+  missingCostByModel?: Record<string, number>;
 };
 
-export type CostUsageDailyEntry = CostUsageTotals & {
+type CostUsageDailyEntry = CostUsageTotals & {
   date: string;
 };
 
@@ -60,22 +67,49 @@ export type CostUsageSummary = {
   days: number;
   daily: CostUsageDailyEntry[];
   totals: CostUsageTotals;
+  cacheStatus?: {
+    status: "fresh" | "partial" | "stale" | "refreshing";
+    cachedFiles: number;
+    pendingFiles: number;
+    staleFiles: number;
+    refreshedAt?: number;
+    partial?: { reason: "aggregate-boundary"; message: string };
+  };
 };
 
-export type SessionDailyUsage = {
-  date: string; // YYYY-MM-DD
+export type UsageCacheStatus = NonNullable<CostUsageSummary["cacheStatus"]>;
+
+export type UsageCivilDays = { from: string; through: string };
+
+export type UsageDailyBucket =
+  | { mode: "utc-offset"; utcOffsetMinutes: number; civilDays?: never }
+  | { mode: "time-zone"; timeZone: string; civilDays?: UsageCivilDays };
+
+type SessionDailyUsage = CostUsageTotals & {
+  date: string;
   tokens: number;
   cost: number;
 };
 
-export type SessionDailyMessageCounts = {
-  date: string; // YYYY-MM-DD
-  total: number;
-  user: number;
-  assistant: number;
-  toolCalls: number;
-  toolResults: number;
-  errors: number;
+export type SessionDailyMessageCounts = SessionMessageCounts & {
+  date: string;
+};
+
+export type SessionUtcQuarterHourMessageCounts = SessionMessageCounts & {
+  date: string;
+  quarterIndex: number;
+};
+
+export type SessionUtcQuarterHourTokenUsage = {
+  date: string;
+  quarterIndex: number;
+  cacheUnmeasuredInput?: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  totalTokens: number;
+  totalCost: number;
 };
 
 export type SessionLatencyStats = {
@@ -84,14 +118,18 @@ export type SessionLatencyStats = {
   p95Ms: number;
   minMs: number;
   maxMs: number;
+  timedMs?: number;
+  timedTokens?: number;
+  timedCost?: number;
 };
 
-export type SessionDailyLatency = SessionLatencyStats & {
-  date: string; // YYYY-MM-DD
+export type SessionDailyLatency = Omit<SessionLatencyStats, "p95Ms"> & {
+  date: string;
+  p95Ms?: number;
 };
 
 export type SessionDailyModelUsage = {
-  date: string; // YYYY-MM-DD
+  date: string;
   provider?: string;
   model?: string;
   tokens: number;
@@ -122,14 +160,19 @@ export type SessionModelUsage = {
 };
 
 export type SessionCostSummary = CostUsageTotals & {
+  computedAt?: number;
+  staleSince?: number;
+  refreshing?: boolean;
   sessionId?: string;
   sessionFile?: string;
   firstActivity?: number;
   lastActivity?: number;
   durationMs?: number;
-  activityDates?: string[]; // YYYY-MM-DD dates when session had activity
-  dailyBreakdown?: SessionDailyUsage[]; // Per-day token/cost breakdown
+  activityDates?: string[];
+  dailyBreakdown?: SessionDailyUsage[];
   dailyMessageCounts?: SessionDailyMessageCounts[];
+  utcQuarterHourMessageCounts?: SessionUtcQuarterHourMessageCounts[];
+  utcQuarterHourTokenUsage?: SessionUtcQuarterHourTokenUsage[];
   dailyLatency?: SessionDailyLatency[];
   dailyModelUsage?: SessionDailyModelUsage[];
   messageCounts?: SessionMessageCounts;
@@ -142,12 +185,7 @@ export type DiscoveredSession = {
   sessionId: string;
   sessionFile: string;
   mtime: number;
-  firstUserMessage?: string;
 };
-
-export type SessionUsageTimePoint = SharedSessionUsageTimePoint;
-
-export type SessionUsageTimeSeries = SharedSessionUsageTimeSeries;
 
 export type SessionLogEntry = {
   timestamp: number;

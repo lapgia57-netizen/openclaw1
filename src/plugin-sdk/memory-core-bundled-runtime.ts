@@ -1,54 +1,64 @@
-// Manual facade. Keep loader boundary explicit.
-type ApiFacadeModule = typeof import("@openclaw/memory-core/api.js");
-type RuntimeFacadeModule = typeof import("@openclaw/memory-core/runtime-api.js");
-import { loadBundledPluginPublicSurfaceModuleSync } from "./facade-loader.js";
+import { createConfiguredProviderLocalServiceAcquirer } from "../agents/provider-local-service.js";
+import { getRuntimeConfig } from "../config/config.js";
+import { loadBundledPluginPublicSurfaceModuleSyncCore } from "./facade-loader.js";
+import type {
+  MemoryEmbeddingProvider,
+  MemoryEmbeddingProviderCreateOptions,
+  MemoryEmbeddingProviderRuntime,
+} from "./memory-core-host-engine-embeddings.js";
 
-function loadApiFacadeModule(): ApiFacadeModule {
-  return loadBundledPluginPublicSurfaceModuleSync<ApiFacadeModule>({
+type EmbeddingProviderResult = {
+  provider: MemoryEmbeddingProvider | null;
+  requestedProvider: string;
+  fallbackFrom?: string;
+  fallbackReason?: string;
+  providerUnavailableReason?: string;
+  runtime?: MemoryEmbeddingProviderRuntime;
+};
+
+type RuntimeFacadeModule = {
+  createEmbeddingProvider: (
+    options: Omit<MemoryEmbeddingProviderCreateOptions, "dimensions"> & {
+      provider: string;
+      fallback: string;
+      outputDimensionality?: number;
+    },
+  ) => Promise<EmbeddingProviderResult>;
+};
+type ApiFacadeModule = {
+  MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE: string;
+};
+
+type FacadeModules = {
+  "api.js": ApiFacadeModule;
+  "runtime-api.js": RuntimeFacadeModule;
+};
+
+function loadFacadeModule<Artifact extends keyof FacadeModules>(
+  artifactBasename: Artifact,
+): FacadeModules[Artifact] {
+  const module = loadBundledPluginPublicSurfaceModuleSyncCore<FacadeModules[Artifact]>({
     dirName: "memory-core",
-    artifactBasename: "api.js",
+    artifactBasename,
   });
+  return module;
 }
 
-function loadRuntimeFacadeModule(): RuntimeFacadeModule {
-  return loadBundledPluginPublicSurfaceModuleSync<RuntimeFacadeModule>({
-    dirName: "memory-core",
-    artifactBasename: "runtime-api.js",
-  });
+const loadApiFacadeModule = () => loadFacadeModule("api.js");
+const loadRuntimeFacadeModule = () => loadFacadeModule("runtime-api.js");
+
+export function getMissingLocalMemoryEmbeddingProviderMessage(): string {
+  return loadApiFacadeModule().MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE;
 }
 
-export const createEmbeddingProvider: RuntimeFacadeModule["createEmbeddingProvider"] = ((...args) =>
-  loadRuntimeFacadeModule().createEmbeddingProvider(
-    ...args,
-  )) as RuntimeFacadeModule["createEmbeddingProvider"];
+const acquireLocalService = createConfiguredProviderLocalServiceAcquirer(getRuntimeConfig);
 
-export const registerBuiltInMemoryEmbeddingProviders: RuntimeFacadeModule["registerBuiltInMemoryEmbeddingProviders"] =
-  ((...args) =>
-    loadRuntimeFacadeModule().registerBuiltInMemoryEmbeddingProviders(
-      ...args,
-    )) as RuntimeFacadeModule["registerBuiltInMemoryEmbeddingProviders"];
-
-export const removeGroundedShortTermCandidates: RuntimeFacadeModule["removeGroundedShortTermCandidates"] =
-  ((...args) =>
-    loadRuntimeFacadeModule().removeGroundedShortTermCandidates(
-      ...args,
-    )) as RuntimeFacadeModule["removeGroundedShortTermCandidates"];
-
-export const previewGroundedRemMarkdown: ApiFacadeModule["previewGroundedRemMarkdown"] = ((
-  ...args
-) =>
-  loadApiFacadeModule().previewGroundedRemMarkdown(
-    ...args,
-  )) as ApiFacadeModule["previewGroundedRemMarkdown"];
-
-export const writeBackfillDiaryEntries: ApiFacadeModule["writeBackfillDiaryEntries"] = ((...args) =>
-  loadApiFacadeModule().writeBackfillDiaryEntries(
-    ...args,
-  )) as ApiFacadeModule["writeBackfillDiaryEntries"];
-
-export const removeBackfillDiaryEntries: ApiFacadeModule["removeBackfillDiaryEntries"] = ((
-  ...args
-) =>
-  loadApiFacadeModule().removeBackfillDiaryEntries(
-    ...args,
-  )) as ApiFacadeModule["removeBackfillDiaryEntries"];
+export const createEmbeddingProvider: RuntimeFacadeModule["createEmbeddingProvider"] = (
+  options,
+) => {
+  const createOptions = {
+    ...options,
+    acquireLocalService,
+  };
+  return loadRuntimeFacadeModule().createEmbeddingProvider(createOptions);
+};

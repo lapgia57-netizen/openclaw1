@@ -3,24 +3,36 @@ summary: "Run agent turns from the CLI and optionally deliver replies to channel
 read_when:
   - You want to trigger agent runs from scripts or the command line
   - You need to deliver agent replies to a chat channel programmatically
-title: "Agent Send"
+title: "Agent send"
 ---
 
-# Agent Send
+`openclaw agent` runs one agent turn from the command line. For every flag, see the
+[Agent CLI reference](/cli/agent). For one-off CI or coding jobs, use [`openclaw agent exec`](/cli/agent#agent-exec).
 
-`openclaw agent` runs a single agent turn from the command line without needing
-an inbound chat message. Use it for scripted workflows, testing, and
-programmatic delivery.
+<a id="examples" />
 
 ## Quick start
 
 <Steps>
   <Step title="Run a simple agent turn">
     ```bash
-    openclaw agent --message "What is the weather today?"
+    openclaw agent --agent main --message "What is the weather today?"
     ```
 
-    This sends the message through the Gateway and prints the reply.
+    Sends the message through the Gateway and prints the reply.
+
+  </Step>
+
+  <Step title="Send a multiline prompt from a file">
+    ```bash
+    openclaw agent --agent ops --message-file ./task.md
+    ```
+
+    To pipe a prompt:
+
+    ```bash
+    cat task.md | openclaw agent --agent ops --message-file -
+    ```
 
   </Step>
 
@@ -34,6 +46,9 @@ programmatic delivery.
 
     # Reuse an existing session
     openclaw agent --session-id abc123 --message "Continue the task"
+
+    # Target an exact session key
+    openclaw agent --session-key agent:ops:incident-42 --message "Summarize status"
     ```
 
   </Step>
@@ -53,48 +68,56 @@ programmatic delivery.
 
 ## Flags
 
-| Flag                          | Description                                                 |
-| ----------------------------- | ----------------------------------------------------------- |
-| `--message \<text\>`          | Message to send (required)                                  |
-| `--to \<dest\>`               | Derive session key from a target (phone, chat id)           |
-| `--agent \<id\>`              | Target a configured agent (uses its `main` session)         |
-| `--session-id \<id\>`         | Reuse an existing session by id                             |
-| `--local`                     | Force local embedded runtime (skip Gateway)                 |
-| `--deliver`                   | Send the reply to a chat channel                            |
-| `--channel \<name\>`          | Delivery channel (whatsapp, telegram, discord, slack, etc.) |
-| `--reply-to \<target\>`       | Delivery target override                                    |
-| `--reply-channel \<name\>`    | Delivery channel override                                   |
-| `--reply-account \<id\>`      | Delivery account id override                                |
-| `--thinking \<level\>`        | Set thinking level (off, minimal, low, medium, high, xhigh) |
-| `--verbose \<on\|full\|off\>` | Set verbose level                                           |
-| `--timeout \<seconds\>`       | Override agent timeout                                      |
-| `--json`                      | Output structured JSON                                      |
+| Flag                        | Description                                                          |
+| --------------------------- | -------------------------------------------------------------------- |
+| `--message <text>`          | Inline message to send                                               |
+| `--message-file <path>`     | Read valid UTF-8 from a file, or `-` for stdin (max 4 MiB)           |
+| `--to <dest>`               | Derive session key from a target (phone, chat id)                    |
+| `--session-key <key>`       | Use an explicit session key                                          |
+| `--agent <id>`              | Target a configured agent (uses its `main` session)                  |
+| `--session-id <id>`         | Reuse an existing session by id                                      |
+| `--model <id>`              | Model override for this run (`provider/model` or model id)           |
+| `--local`                   | Force local embedded runtime (skip Gateway)                          |
+| `--deliver`                 | Send the reply to a chat channel                                     |
+| `--channel <name>`          | Delivery channel; with `--agent` + `--to`, also applies DM scope     |
+| `--reply-to <target>`       | Delivery target override                                             |
+| `--reply-channel <name>`    | Delivery channel override                                            |
+| `--reply-account <id>`      | Delivery account id override                                         |
+| `--thinking <level>`        | Set thinking level for the selected model profile                    |
+| `--verbose <on\|full\|off>` | Persist verbose level for the session (`full` also logs tool output) |
+| `--timeout <seconds>`       | Per-attempt deadline (default `agents.defaults.timeoutSeconds`)      |
+| `--json`                    | Output structured JSON                                               |
 
 ## Behavior
 
-- By default, the CLI goes **through the Gateway**. Add `--local` to force the
-  embedded runtime on the current machine.
-- If the Gateway is unreachable, the CLI **falls back** to the local embedded run.
-- Session selection: `--to` derives the session key (group/channel targets
-  preserve isolation; direct chats collapse to `main`).
-- Thinking and verbose flags persist into the session store.
-- Output: plain text by default, or `--json` for structured payload + metadata.
-
-## Examples
-
-```bash
-# Simple turn with JSON output
-openclaw agent --to +15555550123 --message "Trace logs" --verbose on --json
-
-# Turn with thinking level
-openclaw agent --session-id 1234 --message "Summarize inbox" --thinking medium
-
-# Deliver to a different channel than the session
-openclaw agent --agent ops --message "Alert" --deliver --reply-channel telegram --reply-to "@admin"
-```
+- The CLI sends the turn **through the Gateway**. `--local` runs it on this machine instead.
+- Pass exactly one of `--message` or `--message-file`. For a file named `-`, use `./-`.
+- **If the Gateway times out or disconnects, the turn may still finish.** Check the session before you retry or rerun with `--local`.
+- `--to` uses the agent's `main` session for direct chats, and a separate session for groups and channels. With `--agent` and `--channel`, it follows `session.dmScope`.
+- `--session-key` takes a full `agent:<agent-id>:<session-key>`, which must match `--agent` if you pass both. A bare key belongs to `--agent`, or to the default agent: `--agent ops --session-key incident-42` means `agent:ops:incident-42`.
+- `--thinking` and `--verbose` are saved to the session.
+- If the agent waits for sub-agents, the command returns after they finish. See [JSON follow-up payloads](/cli/agent#json-follow-up-payloads).
+- With `--json --deliver`, the output includes the [delivery status](/cli/agent#json-delivery-status).
 
 ## Related
 
-- [Agent CLI reference](/cli/agent)
-- [Sub-agents](/tools/subagents) — background sub-agent spawning
-- [Sessions](/concepts/session) — how session keys work
+<CardGroup cols={2}>
+  <Card title="Agent CLI reference" href="/cli/agent" icon="terminal">
+    Full `openclaw agent` flag and option reference.
+  </Card>
+  <Card title="Sub-agents" href="/tools/subagents" icon="users">
+    Background sub-agent spawning.
+  </Card>
+  <Card title="Sessions" href="/concepts/session" icon="comments">
+    How session keys work and how `--to`, `--agent`, and `--session-id` resolve them.
+  </Card>
+  <Card title="Reactions" href="/tools/reactions" icon="thumbs-up">
+    Emoji reaction semantics for the `react` action, per channel.
+  </Card>
+  <Card title="Slash commands" href="/tools/slash-commands" icon="slash">
+    Native command catalog used inside agent sessions.
+  </Card>
+  <Card title="ACP agents" href="/tools/acp-agents" icon="robot">
+    External agents reachable over ACP.
+  </Card>
+</CardGroup>

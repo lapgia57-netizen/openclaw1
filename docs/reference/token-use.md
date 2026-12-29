@@ -1,125 +1,121 @@
 ---
-summary: "How OpenClaw builds prompt context and reports token usage + costs"
+summary: "What fills the context window, how to see token usage, and how costs are estimated"
 read_when:
   - Explaining token usage, costs, or context windows
   - Debugging context growth or compaction behavior
-title: "Token Use and Costs"
+title: "Token use and costs"
 ---
 
-# Token use & costs
-
-OpenClaw tracks **tokens**, not characters. Tokens are model-specific, but most
-OpenAI-style models average ~4 characters per token for English text.
+Models count **tokens**, not characters. Most OpenAI-style models average about 4 characters per token for English text.
 
 ## How the system prompt is built
 
-OpenClaw assembles its own system prompt on every run. It includes:
+OpenClaw builds its own system prompt on every run. It includes:
 
-- Tool list + short descriptions
-- Skills list (only metadata; instructions are loaded on demand with `read`)
-- Self-update instructions
-- Workspace + bootstrap files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `IDENTITY.md`, `USER.md`, `HEARTBEAT.md`, `BOOTSTRAP.md` when new, plus `MEMORY.md` when present or `memory.md` as a lowercase fallback). Large files are truncated by `agents.defaults.bootstrapMaxChars` (default: 20000), and total bootstrap injection is capped by `agents.defaults.bootstrapTotalMaxChars` (default: 150000). `memory/*.md` daily files are not part of the normal bootstrap prompt; they remain on-demand via memory tools on ordinary turns, but bare `/new` and `/reset` can prepend a one-shot startup-context block with recent daily memory for that first turn. That startup prelude is controlled by `agents.defaults.startupContext`.
-- Time (UTC + user timezone)
-- Reply tags + heartbeat behavior
-- Runtime metadata (host/OS/model/thinking)
+- the tool list with short descriptions
+- the skills list. Only names and descriptions are included; the agent reads the instructions when it needs them.
+- workspace files: `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md` when new, and `MEMORY.md` when present
+- the time, runtime details, reply rules, and self-update instructions
 
-See the full breakdown in [System Prompt](/concepts/system-prompt).
+| Key                                      | Default | Limits                                                                                                 |
+| ---------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------ |
+| `agents.defaults.bootstrapMaxChars`      | `20000` | Characters per workspace file.                                                                         |
+| `agents.defaults.bootstrapTotalMaxChars` | `60000` | Characters for all workspace files together.                                                           |
+| `skills.limits.maxSkillsPromptChars`     | `18000` | Size of the skills list. Override per agent with `agents.entries.*.skillsLimits.maxSkillsPromptChars`. |
+
+Daily notes in `memory/*.md` are not included. The agent reads them with memory tools. The first turn after a reset or start can include recent daily notes, controlled by `agents.defaults.startupContext`.
+
+Native Codex turns get a short pointer to `MEMORY.md` instead of its text when memory tools are available.
+
+See [System prompt](/concepts/system-prompt) for the full breakdown.
 
 ## What counts in the context window
 
-Everything the model receives counts toward the context limit:
+Everything the model receives counts toward its limit:
 
-- System prompt (all sections listed above)
-- Conversation history (user + assistant messages)
-- Tool calls and tool results
-- Attachments/transcripts (images, audio, files)
-- Compaction summaries and pruning artifacts
-- Provider wrappers or safety headers (not visible, but still counted)
+- the system prompt
+- conversation history
+- tool calls and tool results
+- images, audio, and files
+- compaction summaries
+- text that the provider adds, which you cannot see
 
-For images, OpenClaw downscales transcript/tool image payloads before provider calls.
-Use `agents.defaults.imageMaxDimensionPx` (default: `1200`) to tune this:
+To see the size of each workspace file, tool, and skill, use `/context list` or `/context detail`. See [Context](/concepts/context).
 
-- Lower values usually reduce vision-token usage and payload size.
-- Higher values preserve more visual detail for OCR/UI-heavy screenshots.
+### Limits on tool results and images
 
-For a practical breakdown (per injected file, tools, skills, and system prompt size), use `/context list` or `/context detail`. See [Context](/concepts/context).
+A single tool result is limited to 30% of the context window, and to:
+
+| Context window      | Maximum characters |
+| ------------------- | ------------------ |
+| Below 100K tokens   | `16000`            |
+| 100K tokens or more | `32000`            |
+| 200K tokens or more | `64000`            |
+
+`agents.defaults.contextLimits.memoryGetMaxChars` (default `12000`) limits what `memory_get` returns. Override it per agent under `agents.entries.*.contextLimits`.
+
+`agents.defaults.imageMaxDimensionPx` (default `1200`) sets the largest side of an image. Lower values use fewer tokens. Higher values keep more detail in screenshots.
+
+### Large context windows
+
+OpenClaw does not turn on a large window when it changes cost or latency. For example, direct OpenAI GPT-5.5 and GPT-5.6 have a `1050000` token window, but OpenClaw uses `272000` by default. You can opt in to `922000` input tokens. OpenAI then charges a higher price for the whole request once input exceeds `272000` tokens. See [OpenAI context window defaults](/providers/openai/setup#context-window-defaults-and-long-context-opt-in).
 
 ## How to see current token usage
 
-Use these in chat:
+| Where                     | What it shows                                                                                              |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `/status`                 | Model, context usage, tokens of the last response, and cost.                                               |
+| `/usage tokens`           | Adds token and cache details to every reply in this session.                                               |
+| `/usage full`             | Adds model, context, and cost to every reply. Change the layout with `messages.usageTemplate`.             |
+| `/usage off`              | Removes the footer. `/usage reset` (also `inherit`, `clear`, `default`) returns to the configured default. |
+| `/usage cost`             | Cost summary from local session logs.                                                                      |
+| Control UI                | Output tokens for the current run, across all its model calls. Input tokens are not included.              |
+| `openclaw status --usage` | How much of your provider quota is left (`X% left`). Also in `openclaw channels list`.                     |
 
-- `/status` → **emoji‑rich status card** with the session model, context usage,
-  last response input/output tokens, and **estimated cost** (API key only).
-- `/usage off|tokens|full` → appends a **per-response usage footer** to every reply.
-  - Persists per session (stored as `responseUsage`).
-  - OAuth auth **hides cost** (tokens only).
-- `/usage cost` → shows a local cost summary from OpenClaw session logs.
+Quota is available for Claude (Anthropic), ClawRouter, Copilot (GitHub), DeepSeek, MiniMax, OpenAI, OpenRouter, Venice, xAI, Xiaomi, Xiaomi Token Plan, and z.ai. Plugins can add more. OpenClaw signs in with the provider's own method, then with matching credentials from auth profiles, env, or config.
 
-Other surfaces:
+If a response is interrupted before the provider reports usage, its tokens and cost are unknown. `/status` clears the old numbers, and cost summaries are marked incomplete.
 
-- **TUI/Web TUI:** `/status` + `/usage` are supported.
-- **CLI:** `openclaw status --usage` and `openclaw channels list` show
-  normalized provider quota windows (`X% left`, not per-response costs).
-  Current usage-window providers: Anthropic, GitHub Copilot, Gemini CLI,
-  OpenAI Codex, MiniMax, Xiaomi, and z.ai.
-
-Usage surfaces normalize common provider-native field aliases before display.
-For OpenAI-family Responses traffic, that includes both `input_tokens` /
-`output_tokens` and `prompt_tokens` / `completion_tokens`, so transport-specific
-field names do not change `/status`, `/usage`, or session summaries.
-Gemini CLI JSON usage is normalized too: reply text comes from `response`, and
-`stats.cached` maps to `cacheRead` with `stats.input_tokens - stats.cached`
-used when the CLI omits an explicit `stats.input` field.
-For native OpenAI-family Responses traffic, WebSocket/SSE usage aliases are
-normalized the same way, and totals fall back to normalized input + output when
-`total_tokens` is missing or `0`.
-When the current session snapshot is sparse, `/status` and `session_status` can
-also recover token/cache counters and the active runtime model label from the
-most recent transcript usage log. Existing nonzero live values still take
-precedence over transcript fallback values, and larger prompt-oriented
-transcript totals can win when stored totals are missing or smaller.
-Usage auth for provider quota windows comes from provider-specific hooks when
-available; otherwise OpenClaw falls back to matching OAuth/API-key credentials
-from auth profiles, env, or config.
+Context usage is the size of the latest request, not the total for the run. A run with many tool calls can use far more tokens than its context size.
 
 ## Cost estimation (when shown)
 
-Costs are estimated from your model pricing config:
+If the provider reports a billed amount, OpenClaw shows that. Otherwise it estimates cost from the model's price:
 
-```
+```text
 models.providers.<provider>.models[].cost
 ```
 
-These are **USD per 1M tokens** for `input`, `output`, `cacheRead`, and
-`cacheWrite`. If pricing is missing, OpenClaw shows tokens only. OAuth tokens
-never show dollar cost.
+Prices are **USD per 1M tokens** for `input`, `output`, `cacheRead`, and `cacheWrite`. Without a billed amount or a price, `/usage full` leaves cost out.
+
+OpenClaw uses the first price it finds:
+
+1. Agent-local `models.json`.
+2. `models.providers.*.models[].cost` in your config, including explicit zero prices.
+3. The model catalog.
+
+- Leave `cost` out, or set it to `{}`, to use the catalog price.
+- An explicit flat price, including all zeros, turns off the catalog's tiered prices. Rates you leave out can still come from the catalog.
+- A custom proxy without its own price uses the price of the vendor that publishes the same model id. The id must match exactly. Private and loopback endpoints never get a published price.
+- OpenRouter `:nitro` and `:floor` use the base model's price if they have none of their own.
+- Priority and flex billing can differ from the estimate.
+
+**Tiered prices.** With `tieredPricing`, the prompt size of each request (uncached input, cache reads, and cache writes) selects one tier. That tier's rates apply to every token in the request. Ranges are `[start, end)`, and `[start]` for the last one. If a runtime reports only totals for several requests, a tiered cost cannot be calculated and is left out.
+
+**Price updates.** The hosted model catalog delivers new prices without a restart. New prices do not change costs that were already recorded. To stop this traffic on an offline or restricted network, set `models.catalogRefresh.enabled: false`. Prices that ship with OpenClaw still work.
 
 ## Cache TTL and pruning impact
 
-Provider prompt caching only applies within the cache TTL window. OpenClaw can
-optionally run **cache-ttl pruning**: it prunes the session once the cache TTL
-has expired, then resets the cache window so subsequent requests can re-use the
-freshly cached context instead of re-caching the full history. This keeps cache
-write costs lower when a session goes idle past the TTL.
+A provider's prompt cache lasts only for its TTL. Cache reads cost much less than input tokens, and cache writes can cost more. See [Anthropic's prompt caching prices](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
 
-Configure it in [Gateway configuration](/gateway/configuration) and see the
-behavior details in [Session pruning](/concepts/session-pruning).
+- **Cache-TTL pruning** trims old tool results after the cache expires, so the next request writes less to the cache. See [Session pruning](/concepts/session-pruning).
+- **Cache retention** can be set per agent with `agents.entries.*.params.cacheRetention`.
 
-Heartbeat can keep the cache **warm** across idle gaps. If your model cache TTL
-is `1h`, setting the heartbeat interval just under that (e.g., `55m`) can avoid
-re-caching the full prompt, reducing cache write costs.
+For every setting, see [Prompt caching](/reference/prompt-caching).
 
-In multi-agent setups, you can keep one shared model config and tune cache behavior
-per agent with `agents.list[].params.cacheRetention`.
+<a id="example-keep-1h-cache-warm-with-heartbeat" />
 
-For a full knob-by-knob guide, see [Prompt Caching](/reference/prompt-caching).
-
-For Anthropic API pricing, cache reads are significantly cheaper than input
-tokens, while cache writes are billed at a higher multiplier. See Anthropic’s
-prompt caching pricing for the latest rates and TTL multipliers:
-[https://docs.anthropic.com/docs/build-with-claude/prompt-caching](https://docs.anthropic.com/docs/build-with-claude/prompt-caching)
-
-### Example: keep 1h cache warm with heartbeat
+### Example: reuse a one-hour cache
 
 ```yaml
 agents:
@@ -130,9 +126,9 @@ agents:
       "anthropic/claude-opus-4-6":
         params:
           cacheRetention: "long"
-    heartbeat:
-      every: "55m"
 ```
+
+An automation that runs in the same session every 55 minutes keeps this cache in use: `openclaw automations edit <job-id> --every 55m`. An isolated job does not. Every turn costs tokens, so do this only for checks you need.
 
 ### Example: mixed traffic with per-agent cache strategy
 
@@ -145,51 +141,32 @@ agents:
       "anthropic/claude-opus-4-6":
         params:
           cacheRetention: "long" # default baseline for most agents
-  list:
-    - id: "research"
+  entries:
+    research:
       default: true
-      heartbeat:
-        every: "55m" # keep long cache warm for deep sessions
-    - id: "alerts"
+    alerts:
       params:
         cacheRetention: "none" # avoid cache writes for bursty notifications
 ```
 
-`agents.list[].params` merges on top of the selected model's `params`, so you can
-override only `cacheRetention` and inherit other model defaults unchanged.
+`agents.entries.*.params` merges over the model's `params`, so other model settings stay the same.
 
-### Example: enable Anthropic 1M context beta header
+### Anthropic 1M context
 
-Anthropic's 1M context window is currently beta-gated. OpenClaw can inject the
-required `anthropic-beta` value when you enable `context1m` on supported Opus
-or Sonnet models.
+OpenClaw uses the 1M context window for Claude 4.x models that support it, such as Opus 4.8, Opus 4.7, Opus 4.6, and Sonnet 4.6. You do not need `params.context1m: true`. That setting does not give older Claude models a 1M window.
 
-```yaml
-agents:
-  defaults:
-    models:
-      "anthropic/claude-opus-4-6":
-        params:
-          context1m: true
-```
-
-This maps to Anthropic's `context-1m-2025-08-07` beta header.
-
-This only applies when `context1m: true` is set on that model entry.
-
-Requirement: the credential must be eligible for long-context usage. If not,
-Anthropic responds with a provider-side rate limit error for that request.
-
-If you authenticate Anthropic with OAuth/subscription tokens (`sk-ant-oat-*`),
-OpenClaw skips the `context-1m-*` beta header because Anthropic currently
-rejects that combination with HTTP 401.
+Your credential must be eligible for long-context usage. If it is not, Anthropic returns a rate limit error.
 
 ## Tips for reducing token pressure
 
 - Use `/compact` to summarize long sessions.
 - Trim large tool outputs in your workflows.
 - Lower `agents.defaults.imageMaxDimensionPx` for screenshot-heavy sessions.
-- Keep skill descriptions short (skill list is injected into the prompt).
+- Keep skill descriptions short, because the list is in every prompt. See [Skills](/tools/skills) for the size formula.
 - Prefer smaller models for verbose, exploratory work.
 
-See [Skills](/tools/skills) for the exact skill list overhead formula.
+## Related
+
+- [API usage and costs](/reference/api-usage-costs)
+- [Prompt caching](/reference/prompt-caching)
+- [Usage tracking](/concepts/usage-tracking)

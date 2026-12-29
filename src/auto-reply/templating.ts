@@ -1,15 +1,35 @@
 import type {
   MediaUnderstandingDecision,
   MediaUnderstandingOutput,
-} from "../media-understanding/types.js";
+} from "../../packages/media-understanding-common/src/types.js";
+import type { TurnGrant } from "../agents/admitted-run-operator-authority.types.js";
+import type { InboundEventKind } from "../channels/inbound-event/kind.js";
+import type { ExternalReplyReference } from "../chat/external-reply.js";
+import type { DmScope, ReplyToMode } from "../config/types.base.js";
+import type { GroupToolPolicyConfig } from "../config/types.tools.js";
+import type { GatewayUiCommandTarget } from "../gateway/ui-command-target.types.js";
+import type { LegacyMediaContextKey, MediaFact } from "../media/media-facts.js";
+import type { PluginHookChannelContext } from "../plugins/hook-channel-context.types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import type { CommandTurnContext } from "./command-turn-context.js";
 import type { CommandArgs } from "./commands-args.types.js";
+import type { GroupThreadMentionFacts } from "./group-thread.types.js";
+import type { HistoryEntry, HistoryStructuredContextEntry } from "./reply/history.types.js";
 import type { ReplyThreadingPolicy } from "./types.js";
 
-/** Valid message channels for routing. */
 export type OriginatingChannelType = string & { readonly __originatingChannelBrand?: never };
 
-export type StickerContextMetadata = {
+export type MentionSource =
+  | "explicit_bot"
+  | "subteam"
+  | "mention_pattern"
+  | "implicit_thread"
+  | "command_bypass"
+  | "none";
+
+export type InboundSourceModality = "text" | "voice" | "audio" | "image" | "video" | "document";
+
+type StickerContextMetadata = {
   cachedDescription?: string;
   emoji?: string;
   setName?: string;
@@ -21,63 +41,131 @@ export type StickerContextMetadata = {
   isVideo?: boolean;
 } & Record<string, unknown>;
 
-export type MsgContext = {
+export type ChannelStructuredContextEntry = HistoryStructuredContextEntry & {
+  sessionTranscriptMode?: "preserve";
+  sessionTranscriptDedupeMessageIds?: string[];
+  sessionTranscriptAssistantTextDedupeKeys?: string[];
+};
+
+export type SessionTranscriptContext = {
+  chatWindow?: boolean;
+  deliveryOnly?: boolean;
+  historyLimit: number;
+  historyKind?: "pending" | "recent";
+  beforeTimestampMs?: number;
+  minTimestampMs?: number;
+  senderLabels?: { assistant: string; user: string };
+};
+
+/** @deprecated Use ChannelStructuredContextEntry. Removal: after 2026-09-08 (see sdk-untrusted-context-identifier-aliases). */
+export type UntrustedStructuredContextEntry = ChannelStructuredContextEntry;
+
+export type SupplementalContextFacts = {
+  quote?: {
+    id?: string;
+    fullId?: string;
+    body?: string;
+    sender?: string;
+    senderAllowed?: boolean;
+    isExternal?: boolean;
+    isQuote?: boolean;
+    structuredContext?: ChannelStructuredContextEntry[];
+  };
+  forwarded?: {
+    from?: string;
+    fromType?: string;
+    fromId?: string;
+    date?: number;
+    senderAllowed?: boolean;
+  };
+  thread?: {
+    id?: string;
+    starterBody?: string;
+    historyBody?: string;
+    label?: string;
+    parentSessionKey?: string;
+    modelParentSessionKey?: string;
+    senderAllowed?: boolean;
+  };
+  channelStructuredContext?: ChannelStructuredContextEntry[];
+  /** @deprecated Use channelStructuredContext. Removal: after 2026-09-08 (see sdk-untrusted-context-identifier-aliases). */
+  untrustedContext?: ChannelStructuredContextEntry[];
+  groupSystemPrompt?: string;
+  untrustedGroupSystemPrompt?: string;
+};
+
+export type CanonicalInboundText = {
+  commandText: string;
+  agentText: string;
+  rawText: string;
+};
+
+export type MsgContext = Partial<CanonicalInboundText> & {
   Body?: string;
-  /**
-   * Agent prompt body (may include envelope/history/context). Prefer this for prompt shaping.
-   * Should use real newlines (`\n`), not escaped `\\n`.
-   */
+  InboundEventKind?: InboundEventKind;
   BodyForAgent?: string;
+  InboundHistory?: HistoryEntry[];
+  SessionTranscriptContext?: SessionTranscriptContext;
   /**
-   * Recent chat history for context (untrusted user content). Prefer passing this
-   * as structured context blocks in the user prompt rather than rendering plaintext envelopes.
-   */
-  InboundHistory?: Array<{
-    sender: string;
-    body: string;
-    timestamp?: number;
-  }>;
-  /**
+   * @deprecated Use CommandBody.
+   *
    * Raw message body without structural context (history, sender labels).
    * Legacy alias for CommandBody. Falls back to Body if not set.
    */
   RawBody?: string;
-  /**
-   * Prefer for command detection; RawBody is treated as legacy alias.
-   */
   CommandBody?: string;
-  /**
-   * Command parsing body. Prefer this over CommandBody/RawBody when set.
-   * Should be the "clean" text (no history/sender context).
-   */
   BodyForCommands?: string;
   CommandArgs?: CommandArgs;
   From?: string;
   To?: string;
   SessionKey?: string;
-  /** Provider account id (multi-account). */
+  AgentId?: string;
+  GroupThread?: GroupThreadMentionFacts;
+  DmScope?: DmScope;
+  RuntimePolicySessionKey?: string;
   AccountId?: string;
   ParentSessionKey?: string;
+  ModelParentSessionKey?: string;
   MessageSid?: string;
-  /** Provider-specific full message id when MessageSid is a shortened alias. */
   MessageSidFull?: string;
   MessageSids?: string[];
   MessageSidFirst?: string;
   MessageSidLast?: string;
-  /** Per-turn reply-threading overrides. */
+  AmbientTranscriptWatermarkKey?: string;
+  AmbientTranscriptBody?: string;
+  AmbientTranscriptMessageId?: string;
+  AmbientTranscriptTimestampMs?: number;
+  AmbientTranscriptPreviousMessageId?: string;
+  AmbientTranscriptPreviousTimestampMs?: number;
   ReplyThreading?: ReplyThreadingPolicy;
+  ReplyToMode?: ReplyToMode;
   ReplyToId?: string;
-  /**
-   * Root message id for thread reconstruction (used by Feishu for root_id).
-   * When a message is part of a thread, this is the id of the first message.
-   */
   RootMessageId?: string;
-  /** Provider-specific full reply-to id when ReplyToId is a shortened alias. */
   ReplyToIdFull?: string;
   ReplyToBody?: string;
+  ReplyToQuoteText?: string;
   ReplyToSender?: string;
+  ReplyToStructuredContext?: ChannelStructuredContextEntry[];
+  ExternalReply?: ExternalReplyReference;
+  ReplyChain?: Array<{
+    messageId?: string;
+    threadId?: string;
+    sender?: string;
+    senderId?: string;
+    senderUsername?: string;
+    timestamp?: number;
+    body?: string;
+    isQuote?: boolean;
+    mediaType?: string;
+    mediaPath?: string;
+    mediaRef?: string;
+    replyToId?: string;
+    forwardedFrom?: string;
+    forwardedFromId?: string;
+    forwardedFromUsername?: string;
+    forwardedDate?: number;
+  }>;
   ReplyToIsQuote?: boolean;
-  /** Forward origin from the reply target (when reply_to_message is a forwarded message). */
   ReplyToForwardedFrom?: string;
   ReplyToForwardedFromType?: string;
   ReplyToForwardedFromId?: string;
@@ -94,164 +182,210 @@ export type MsgContext = {
   ForwardedFromMessageId?: number;
   ForwardedDate?: number;
   ThreadStarterBody?: string;
-  /** Full thread history when starting a new thread session. */
   ThreadHistoryBody?: string;
+  ThreadHistoryBodyForReusedSession?: { sessionKey: string; body: string };
   IsFirstThreadTurn?: boolean;
   ThreadLabel?: string;
+  /** @deprecated Use `media?.[0]?.path`. */
   MediaPath?: string;
+  /** @deprecated Use `media?.[0]?.url`. */
   MediaUrl?: string;
+  /** @deprecated Use `media?.[0]?.contentType` or `.kind`. */
   MediaType?: string;
+  /** @deprecated Derive the directory from `media?.[0]?.path` at the consuming boundary. */
   MediaDir?: string;
+  /** @deprecated Use `media?.map((entry) => entry.path)`. */
   MediaPaths?: string[];
+  /** @deprecated Use `media?.map((entry) => entry.url)`. */
   MediaUrls?: string[];
+  /** @deprecated Use `media?.map((entry) => entry.contentType ?? entry.kind)`. */
   MediaTypes?: string[];
-  /** Telegram sticker metadata (emoji, set name, file IDs, cached description). */
+  media?: MediaFact[];
+  SourceModality?: InboundSourceModality;
+  /** @deprecated Use each media fact's `workspaceDir`. */
+  MediaWorkspaceDir?: string;
+  /** @deprecated Use each media fact's `transcribed` field. */
+  MediaTranscribedIndexes?: number[];
+  /** @deprecated Use each media fact's `workspaceDir` or `staged` proof. */
+  MediaStaged?: boolean;
   Sticker?: StickerContextMetadata;
-  /** True when current-turn sticker media is present in MediaPaths (false for cached-description path). */
   StickerMediaIncluded?: boolean;
+  SkipStickerMediaUnderstanding?: boolean;
   OutputDir?: string;
   OutputBase?: string;
-  /** Remote host for SCP when media lives on a different machine (e.g., openclaw@192.168.64.3). */
   MediaRemoteHost?: string;
   Transcript?: string;
   MediaUnderstanding?: MediaUnderstandingOutput[];
   MediaUnderstandingDecisions?: MediaUnderstandingDecision[];
+  MediaUnderstandingTranscriptText?: string;
   LinkUnderstanding?: string[];
   Prompt?: string;
   MaxChars?: number;
   ChatType?: string;
-  /** Human label for envelope headers (conversation label, not sender). */
+  /** @deprecated Channel-configured snapshot for the original external request. Use the channel policy resolver; retained until a later stable release after an announced deprecation window and explicit maintainer approval. No removal date is set. */
+  ConversationToolPolicy?: GroupToolPolicyConfig;
   ConversationLabel?: string;
   GroupSubject?: string;
-  /** Human label for channel-like group conversations (e.g. #general, #support). */
   GroupChannel?: string;
   GroupSpace?: string;
+  MemberRoleIds?: string[];
   GroupMembers?: string;
   GroupSystemPrompt?: string;
-  /** Untrusted metadata that must not be treated as system instructions. */
+  SupplementalContext?: SupplementalContextFacts;
+  ChannelPromptContext?: string[];
+  /** @deprecated Use ChannelPromptContext. Removal: after 2026-09-08 (see sdk-untrusted-context-identifier-aliases). */
   UntrustedContext?: string[];
-  /** System-attached provenance for the current inbound message. */
+  ChannelStructuredContext?: ChannelStructuredContextEntry[];
+  /** @deprecated Use ChannelStructuredContext. Removal: after 2026-09-08 (see sdk-untrusted-context-identifier-aliases). */
+  UntrustedStructuredContext?: UntrustedStructuredContextEntry[];
   InputProvenance?: InputProvenance;
-  /** Explicit owner allowlist overrides (trusted, configuration-derived). */
+  InternalTurnSource?: "heartbeat" | "cron" | "exec" | "event" | "progress-card-refresh";
   OwnerAllowFrom?: Array<string | number>;
   SenderName?: string;
   SenderId?: string;
+  SenderAliases?: string[];
+  SenderTimeZone?: string | null;
+  SessionCreation?: {
+    skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];
+    via: import("../config/sessions/session-entry-provenance.js").SessionCreatedVia;
+    actor?: import("../config/sessions/session-entry-provenance.js").SessionCreatedActor;
+    sandbox?: "required";
+  };
   SenderUsername?: string;
   SenderTag?: string;
   SenderE164?: string;
+  SenderIsBot?: boolean;
+  SenderIsSelf?: boolean;
   Timestamp?: number;
-  /** Provider label (e.g. whatsapp, telegram). */
+  LocationLat?: number;
+  LocationLon?: number;
+  LocationAccuracy?: number;
+  LocationName?: string;
+  LocationAddress?: string;
+  LocationSource?: string;
+  LocationIsLive?: boolean;
+  LocationLivePeriodSeconds?: number;
+  LocationCaption?: string;
+  ProviderUpdateId?: string;
+  ProviderUpdateKind?: string;
+  ProviderMessageTimestamp?: number;
+  ProviderEditTimestamp?: number;
   Provider?: string;
-  /** Provider surface label (e.g. discord, slack). Prefer this over `Provider` when available. */
   Surface?: string;
-  /** Platform bot username when command mentions should be normalized. */
   BotUsername?: string;
   WasMentioned?: boolean;
+  GroupRequireMention?: boolean;
+  ExplicitlyMentionedBot?: boolean;
+  MentionedUserIds?: string[];
+  MentionedSubteamIds?: string[];
+  ImplicitMentionKinds?: string[];
+  MentionSource?: MentionSource;
   CommandAuthorized?: boolean;
+  CommandTurn?: CommandTurnContext;
   CommandSource?: "text" | "native";
+  CommandInterpretationSuppressed?: boolean;
   CommandTargetSessionKey?: string;
-  /**
-   * Internal flag: command handling prepared trailing prompt text for ACP dispatch.
-   * Used for `/new <prompt>` and `/reset <prompt>` on ACP-bound sessions.
-   */
+  CommandCancelledQueuedCount?: number;
   AcpDispatchTailAfterReset?: boolean;
-  /** Gateway client scopes when the message originates from the gateway. */
   GatewayClientScopes?: string[];
-  /** Trusted system override for contexts that must never inherit owner semantics. */
-  ForceSenderIsOwnerFalse?: boolean;
-  /** Thread identifier (Telegram topic id or Matrix thread event id). */
+  TurnGrant?: TurnGrant;
+  GatewayClientCaps?: string[];
+  GatewayUiCommandTarget?: GatewayUiCommandTarget;
+  GatewayRunToolBindings?: Readonly<Record<string, unknown>>;
+  ApprovalReviewerDeviceId?: string;
   MessageThreadId?: string | number;
-  /** Platform-native channel/conversation id (e.g. Slack DM channel "D…" id). */
+  TransportThreadId?: string | number;
   NativeChannelId?: string;
-  /** Stable provider-native direct-peer id when a DM room/user mapping must survive later writes. */
+  ConversationAvatar?: string;
+  ChannelContext?: PluginHookChannelContext;
+  ChatId?: string;
   NativeDirectUserId?: string;
-  /** Telegram forum supergroup marker. */
   IsForum?: boolean;
-  /** Warning: DM has topics enabled but this message is not in a topic. */
+  TopicName?: string;
   TopicRequiredButMissing?: boolean;
-  /**
-   * Originating channel for reply routing.
-   * When set, replies should be routed back to this provider
-   * instead of using lastChannel from the session.
-   */
   OriginatingChannel?: OriginatingChannelType;
-  /**
-   * Originating destination for reply routing.
-   * The chat/channel/user ID where the reply should be sent.
-   */
   OriginatingTo?: string;
-  /**
-   * True when the current turn intentionally requested external delivery to
-   * OriginatingChannel/OriginatingTo, rather than inheriting stale session route metadata.
-   */
   ExplicitDeliverRoute?: boolean;
-  /**
-   * Provider-specific parent conversation id for threaded contexts.
-   * For Discord threads, this is the parent channel id.
-   */
+  InboundAccessAuthorized?: boolean;
+  ConversationRouteContextObserved?: boolean;
+  ConversationRoutePeerId?: string;
+  SuppressMessageReceivedHooks?: boolean;
   ThreadParentId?: string;
-  /**
-   * Messages from hooks to be included in the response.
-   * Used for hook confirmation messages like "Session context saved to memory".
-   */
   HookMessages?: string[];
 };
 
 export type FinalizedMsgContext = Omit<MsgContext, "CommandAuthorized"> & {
-  /**
-   * Always set by finalizeInboundContext().
-   * Default-deny: missing/undefined becomes false.
-   */
   CommandAuthorized: boolean;
+  CommandTurn?: CommandTurnContext;
 };
 
-export type TemplateContext = MsgContext & {
+export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey> & {
+  TypedInChatWindow?: true;
+};
+
+export type FinalizedRuntimeMsgContext = Omit<
+  RuntimeMsgContext,
+  "CommandAuthorized" | keyof CanonicalInboundText
+> &
+  CanonicalInboundText & {
+    CommandAuthorized: boolean;
+    CommandTurn: CommandTurnContext;
+  };
+
+type NonTemplateContextKey = "ConversationAvatar";
+
+export type TemplateContext = Omit<RuntimeMsgContext, NonTemplateContextKey> & {
   BodyStripped?: string;
   SessionId?: string;
   IsNewSession?: string;
+  AttachmentPath?: string;
+  AttachmentUrl?: string;
+  AttachmentContentType?: string;
+  AttachmentDir?: string;
+  AttachmentIndex?: number;
+  /** @deprecated Use AttachmentPath. */
+  MediaPath?: string;
+  /** @deprecated Use AttachmentUrl. */
+  MediaUrl?: string;
+  /** @deprecated Use AttachmentContentType. */
+  MediaType?: string;
+  /** @deprecated Use AttachmentDir. */
+  MediaDir?: string;
 };
 
+export type FinalizedTemplateContext = Omit<TemplateContext, keyof CanonicalInboundText> &
+  CanonicalInboundText;
+
+function formatTemplateScalar(value: unknown): string | undefined {
+  return typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint"
+    ? String(value)
+    : undefined;
+}
+
 function formatTemplateValue(value: unknown): string {
-  if (value == null) {
-    return "";
-  }
-  if (typeof value === "string") {
-    return value;
-  }
-  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
-    return String(value);
+  if (Array.isArray(value)) {
+    return value
+      .map(formatTemplateScalar)
+      .filter((entry) => entry !== undefined)
+      .join(",");
   }
   if (typeof value === "symbol" || typeof value === "function") {
     return value.toString();
   }
-  if (Array.isArray(value)) {
-    return value
-      .flatMap((entry) => {
-        if (entry == null) {
-          return [];
-        }
-        if (typeof entry === "string") {
-          return [entry];
-        }
-        if (typeof entry === "number" || typeof entry === "boolean" || typeof entry === "bigint") {
-          return [String(entry)];
-        }
-        return [];
-      })
-      .join(",");
-  }
-  if (typeof value === "object") {
-    return "";
-  }
-  return "";
+  return formatTemplateScalar(value) ?? "";
 }
 
-// Simple {{Placeholder}} interpolation using inbound message context.
 export function applyTemplate(str: string | undefined, ctx: TemplateContext) {
   if (!str) {
     return "";
   }
   return str.replace(/{{\s*(\w+)\s*}}/g, (_, key) => {
+    if (key === "ConversationAvatar") {
+      return "";
+    }
     const value = ctx[key as keyof TemplateContext];
     return formatTemplateValue(value);
   });

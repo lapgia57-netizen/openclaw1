@@ -1,61 +1,119 @@
-import type { SessionEntry } from "../config/sessions.js";
-import { normalizeOptionalString } from "../shared/string-coerce.js";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { SessionEntry } from "../config/sessions/types.js";
+import {
+  MODEL_SELECTION_LOCKED_MESSAGE,
+  ModelSelectionLockedError,
+} from "./model-selection-error.js";
 
-export type ModelOverrideSelection = {
-  provider: string;
-  model: string;
-  isDefault?: boolean;
-};
+export {
+  MODEL_SELECTION_LOCKED_MESSAGE,
+  ModelSelectionLockedError,
+} from "./model-selection-error.js";
+
+export type ModelOverrideSelection =
+  | { provider: string; model: string; isDefault?: boolean }
+  | { provider?: undefined; model?: undefined; isDefault: true };
+
+export const MODEL_SELECTION_LOCKED_RESET_MESSAGE =
+  "This session cannot be reset while model selection is locked.";
+export const MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE =
+  "Model-selection-locked sessions cannot create child sessions from parent context.";
+
+export function isModelSelectionLocked(entry: SessionEntry | undefined): boolean {
+  return entry?.modelSelectionLocked === true;
+}
+
+export function assertModelSelectionUnlocked(
+  entry: SessionEntry,
+  message = MODEL_SELECTION_LOCKED_MESSAGE,
+): void {
+  if (isModelSelectionLocked(entry)) {
+    throw new ModelSelectionLockedError(message);
+  }
+}
+
+function clearDefinedFields(entry: SessionEntry, ...keys: (keyof SessionEntry)[]): boolean {
+  let updated = false;
+  for (const key of keys) {
+    if (entry[key] !== undefined) {
+      delete entry[key];
+      updated = true;
+    }
+  }
+  return updated;
+}
+
+function setField<K extends keyof SessionEntry>(
+  entry: SessionEntry,
+  key: K,
+  value: SessionEntry[K],
+): boolean {
+  if (entry[key] === value) {
+    return false;
+  }
+  entry[key] = value;
+  return true;
+}
+
+export function applyAuthProfileOverrideToSessionEntry(params: {
+  entry: SessionEntry;
+  profileOverride: string | undefined;
+  profileOverrideSource?: "auto" | "user";
+  markLiveSwitchPending?: boolean;
+}): boolean {
+  const { entry, profileOverride } = params;
+  assertModelSelectionUnlocked(entry);
+  let changed: boolean;
+  if (profileOverride) {
+    changed = setField(entry, "authProfileOverride", profileOverride);
+    changed =
+      setField(entry, "authProfileOverrideSource", params.profileOverrideSource ?? "user") ||
+      changed;
+  } else {
+    changed = clearDefinedFields(entry, "authProfileOverride", "authProfileOverrideSource");
+  }
+  if (changed && params.markLiveSwitchPending) {
+    entry.liveModelSwitchPending = true;
+  }
+  return clearDefinedFields(entry, "authProfileOverrideCompactionCount") || changed;
+}
 
 export function applyModelOverrideToSessionEntry(params: {
   entry: SessionEntry;
   selection: ModelOverrideSelection;
   profileOverride?: string;
   profileOverrideSource?: "auto" | "user";
+  preserveAuthProfileOverride?: boolean;
   selectionSource?: "auto" | "user";
+  explicitDefaultSelection?: boolean;
   markLiveSwitchPending?: boolean;
 }): { updated: boolean } {
   const { entry, selection, profileOverride } = params;
-  const profileOverrideSource = params.profileOverrideSource ?? "user";
+  assertModelSelectionUnlocked(entry);
   const selectionSource = params.selectionSource ?? "user";
-  let updated = false;
-  let selectionUpdated = false;
+  let updated: boolean;
+  let selectionUpdated: boolean;
 
   if (selection.isDefault) {
-    if (entry.providerOverride) {
-      delete entry.providerOverride;
-      updated = true;
-      selectionUpdated = true;
-    }
-    if (entry.modelOverride) {
-      delete entry.modelOverride;
-      updated = true;
-      selectionUpdated = true;
-    }
-    if (entry.modelOverrideSource) {
-      delete entry.modelOverrideSource;
-      updated = true;
-    }
+    selectionUpdated = params.explicitDefaultSelection
+      ? setField(entry, "modelOverrideSource", "default")
+      : clearDefinedFields(entry, "modelOverrideSource");
+    selectionUpdated =
+      clearDefinedFields(entry, "providerOverride", "modelOverride") || selectionUpdated;
+    updated = clearDefinedFields(entry, "modelOverrideRouteResolution") || selectionUpdated;
   } else {
-    if (entry.providerOverride !== selection.provider) {
-      entry.providerOverride = selection.provider;
-      updated = true;
-      selectionUpdated = true;
-    }
-    if (entry.modelOverride !== selection.model) {
-      entry.modelOverride = selection.model;
-      updated = true;
-      selectionUpdated = true;
-    }
-    if (entry.modelOverrideSource !== selectionSource) {
-      entry.modelOverrideSource = selectionSource;
-      updated = true;
-    }
+    selectionUpdated = setField(entry, "providerOverride", selection.provider);
+    selectionUpdated = setField(entry, "modelOverride", selection.model) || selectionUpdated;
+    updated = setField(entry, "modelOverrideSource", selectionSource) || selectionUpdated;
+    updated = setField(entry, "modelOverrideRouteResolution", "resolved") || updated;
   }
+  updated =
+    clearDefinedFields(
+      entry,
+      "modelOverrideFallbackOriginProvider",
+      "modelOverrideFallbackOriginModel",
+    ) || updated;
 
-  // Model overrides supersede previously recorded runtime model identity.
-  // If runtime fields are stale (or the override changed), clear them so status
-  // surfaces reflect the selected model immediately.
   const runtimeModel = normalizeOptionalString(entry.model) ?? "";
   const runtimeProvider = normalizeOptionalString(entry.modelProvider) ?? "";
   const runtimePresent = runtimeModel.length > 0 || runtimeProvider.length > 0;
@@ -63,65 +121,87 @@ export function applyModelOverrideToSessionEntry(params: {
     runtimeModel === selection.model &&
     (runtimeProvider.length === 0 || runtimeProvider === selection.provider);
   if (runtimePresent && (selectionUpdated || !runtimeAligned)) {
-    if (entry.model !== undefined) {
-      delete entry.model;
-      updated = true;
-    }
-    if (entry.modelProvider !== undefined) {
-      delete entry.modelProvider;
-      updated = true;
-    }
+    updated = clearDefinedFields(entry, "model", "modelProvider") || updated;
   }
 
-  // contextTokens are derived from the active session model. When the selected
-  // model changes (or runtime model is already stale), the cached window can
-  // pin the session to an older/smaller limit until another run refreshes it.
-  if (
-    entry.contextTokens !== undefined &&
-    (selectionUpdated || (runtimePresent && !runtimeAligned))
-  ) {
-    delete entry.contextTokens;
-    updated = true;
+  if (selection.isDefault && runtimePresent && !runtimeAligned) {
+    selectionUpdated = true;
   }
 
-  if (profileOverride) {
-    if (entry.authProfileOverride !== profileOverride) {
-      entry.authProfileOverride = profileOverride;
-      updated = true;
-    }
-    if (entry.authProfileOverrideSource !== profileOverrideSource) {
-      entry.authProfileOverrideSource = profileOverrideSource;
-      updated = true;
-    }
-    if (entry.authProfileOverrideCompactionCount !== undefined) {
-      delete entry.authProfileOverrideCompactionCount;
-      updated = true;
-    }
-  } else {
-    if (entry.authProfileOverride) {
-      delete entry.authProfileOverride;
-      updated = true;
-    }
-    if (entry.authProfileOverrideSource) {
-      delete entry.authProfileOverrideSource;
-      updated = true;
-    }
-    if (entry.authProfileOverrideCompactionCount !== undefined) {
-      delete entry.authProfileOverrideCompactionCount;
-      updated = true;
-    }
+  const shouldClearModelDerivedState = selectionUpdated || (runtimePresent && !runtimeAligned);
+  if (shouldClearModelDerivedState) {
+    updated =
+      clearDefinedFields(
+        entry,
+        "contextTokens",
+        "contextTokensSource",
+        "contextBudgetStatus",
+        "promptCacheExpiresAt",
+      ) || updated;
   }
 
-  // Clear stale fallback notice when the user explicitly switches models.
+  if (profileOverride || !params.preserveAuthProfileOverride) {
+    updated =
+      applyAuthProfileOverrideToSessionEntry({
+        entry,
+        profileOverride,
+        profileOverrideSource: params.profileOverrideSource,
+        markLiveSwitchPending: params.markLiveSwitchPending,
+      }) || updated;
+  }
+
   if (updated) {
     if (selectionUpdated && params.markLiveSwitchPending) {
       entry.liveModelSwitchPending = true;
     }
-    delete entry.fallbackNoticeSelectedModel;
-    delete entry.fallbackNoticeActiveModel;
-    delete entry.fallbackNoticeReason;
+    delete entry.fallbackNotice;
     entry.updatedAt = Date.now();
   }
 
   return { updated };
+}
+
+export function repairProviderWrappedModelOverride(params: {
+  entry: SessionEntry;
+  defaultProvider: string;
+  defaultModel?: string;
+  isKnownRoute: (ref: { provider: string; model: string }) => boolean;
+}): { updated: boolean } {
+  const overrideProvider = normalizeOptionalString(params.entry.providerOverride);
+  const overrideModel = normalizeOptionalString(params.entry.modelOverride);
+  if (!overrideProvider || !overrideModel) {
+    return { updated: false };
+  }
+  if (params.isKnownRoute({ provider: overrideProvider, model: overrideModel })) {
+    return { updated: false };
+  }
+
+  const wrappedModel = `${overrideProvider}/${overrideModel}`;
+  const runtimeProvider = normalizeOptionalString(params.entry.modelProvider);
+  const runtimeModel = normalizeOptionalString(params.entry.model);
+  if (runtimeProvider && runtimeModel === wrappedModel && runtimeProvider !== overrideProvider) {
+    return applyModelOverrideToSessionEntry({
+      entry: params.entry,
+      selection: {
+        provider: runtimeProvider,
+        model: runtimeModel,
+        isDefault:
+          runtimeProvider === params.defaultProvider && runtimeModel === params.defaultModel,
+      },
+      selectionSource: params.entry.modelOverrideSource === "auto" ? "auto" : "user",
+    });
+  }
+
+  if (params.defaultProvider !== overrideProvider && params.defaultModel === wrappedModel) {
+    return applyModelOverrideToSessionEntry({
+      entry: params.entry,
+      selection: {
+        provider: params.defaultProvider,
+        model: params.defaultModel,
+        isDefault: true,
+      },
+    });
+  }
+
+  return { updated: false };
 }

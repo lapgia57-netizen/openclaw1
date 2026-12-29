@@ -1,12 +1,28 @@
 import {
   buildChannelOutboundSessionRoute,
-  resolveThreadSessionKeys,
+  buildThreadAwareOutboundSessionRoute,
   stripChannelTargetPrefix,
   stripTargetKindPrefix,
   type ChannelOutboundSessionRouteParams,
 } from "openclaw/plugin-sdk/core";
-import { normalizeOutboundThreadId } from "openclaw/plugin-sdk/routing";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/text-runtime";
+import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+
+function mattermostSessionKeyPeerKind(
+  sessionKey: string | null | undefined,
+  peerId: string,
+): "direct" | "group" | "channel" | undefined {
+  if (!sessionKey || !peerId) {
+    return undefined;
+  }
+  const match = /^agent:[^:]+:mattermost:(direct|group|channel):([^:]+)(?::thread:[^:]+)?$/i.exec(
+    sessionKey,
+  );
+  const kind = match?.[1]?.toLowerCase();
+  if (!kind || match?.[2] !== peerId) {
+    return undefined;
+  }
+  return kind as "direct" | "group" | "channel";
+}
 
 export function resolveMattermostOutboundSessionRoute(params: ChannelOutboundSessionRouteParams) {
   let trimmed = stripChannelTargetPrefix(params.target, "mattermost");
@@ -27,27 +43,35 @@ export function resolveMattermostOutboundSessionRoute(params: ChannelOutboundSes
   if (!rawId) {
     return null;
   }
+  const hasExplicitUserKind = resolvedKind === "user" || lower.startsWith("user:");
+  const recipientSessionExact = isUser && hasExplicitUserKind && /^[a-z0-9]{26}$/.test(rawId);
+  const isGroup =
+    !isUser &&
+    (resolvedKind === "group" ||
+      (resolvedKind !== "channel" &&
+        (lower.startsWith("group:") ||
+          mattermostSessionKeyPeerKind(params.currentSessionKey, rawId) === "group")));
+  const kind: "direct" | "group" | "channel" = isUser ? "direct" : isGroup ? "group" : "channel";
   const baseRoute = buildChannelOutboundSessionRoute({
     cfg: params.cfg,
     agentId: params.agentId,
     channel: "mattermost",
     accountId: params.accountId,
+    recipientSessionExact,
     peer: {
-      kind: isUser ? "direct" : "channel",
+      kind,
       id: rawId,
     },
-    chatType: isUser ? "direct" : "channel",
-    from: isUser ? `mattermost:${rawId}` : `mattermost:channel:${rawId}`,
+    chatType: kind,
+    from: isUser ? `mattermost:${rawId}` : `mattermost:${kind}:${rawId}`,
     to: isUser ? `user:${rawId}` : `channel:${rawId}`,
   });
-  const threadId = normalizeOutboundThreadId(params.replyToId ?? params.threadId);
-  const threadKeys = resolveThreadSessionKeys({
-    baseSessionKey: baseRoute.baseSessionKey,
-    threadId,
+  return buildThreadAwareOutboundSessionRoute({
+    route: baseRoute,
+    replyToId: params.replyToId,
+    threadId: params.threadId,
+    currentSessionKey: params.currentSessionKey,
+    canRecoverCurrentThread: ({ route }) =>
+      route.chatType !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main",
   });
-  return {
-    ...baseRoute,
-    sessionKey: threadKeys.sessionKey,
-    ...(threadId !== undefined ? { threadId } : {}),
-  };
 }

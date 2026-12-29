@@ -6,138 +6,133 @@ read_when:
 title: "Vydra"
 ---
 
-# Vydra
+The official Vydra plugin adds:
 
-The bundled Vydra plugin adds:
+- Image generation via `vydra/grok-imagine`
+- Video generation via `vydra/veo3` (text-to-video) and `vydra/kling` (motion control)
+- Speech synthesis via Vydra's ElevenLabs-backed TTS route
 
-- image generation via `vydra/grok-imagine`
-- video generation via `vydra/veo3` and `vydra/kling`
-- speech synthesis via Vydra's ElevenLabs-backed TTS route
-
-OpenClaw uses the same `VYDRA_API_KEY` for all three capabilities.
-
-## Important base URL
-
-Use `https://www.vydra.ai/api/v1`.
-
-Vydra's apex host (`https://vydra.ai/api/v1`) currently redirects to `www`. Some HTTP clients drop `Authorization` on that cross-host redirect, which turns a valid API key into a misleading auth failure. The bundled plugin uses the `www` base URL directly to avoid that.
+| Property        | Value                                              |
+| --------------- | -------------------------------------------------- |
+| Provider id     | `vydra`                                            |
+| Plugin          | `@openclaw/vydra-provider`                         |
+| Auth env var    | `VYDRA_API_KEY`                                    |
+| Onboarding flag | `--auth-choice vydra-api-key`                      |
+| Direct CLI flag | `--vydra-api-key <key>`                            |
+| Base URL        | `https://www.vydra.ai/api/v1` (use the `www` host) |
 
 ## Setup
 
-Interactive onboarding:
+<Steps>
+  <Step title="Install the plugin">
+    ```bash
+    openclaw plugins install @openclaw/vydra-provider
+    ```
 
-```bash
-openclaw onboard --auth-choice vydra-api-key
-```
+    Installation applies to a running Gateway automatically; otherwise it takes effect
+    on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
-Or set the env var directly:
+  </Step>
+  <Step title="Run interactive onboarding">
+    ```bash
+    openclaw onboard --auth-choice vydra-api-key
+    ```
 
-```bash
-export VYDRA_API_KEY="vydra_live_..."
-```
+    Or set the env var directly:
 
-## Image generation
+    ```bash
+    export VYDRA_API_KEY="vydra_live_..."
+    ```
 
-Default image model:
+  </Step>
+</Steps>
 
-- `vydra/grok-imagine`
+## Capabilities
 
-Set it as the default image provider:
+<AccordionGroup>
+  <Accordion title="Image generation">
+    `vydra/grok-imagine` is the only image model. To make it the default:
 
-```json5
-{
-  agents: {
-    defaults: {
-      imageGenerationModel: {
-        primary: "vydra/grok-imagine",
-      },
-    },
-  },
-}
-```
-
-Current bundled support is text-to-image only. Vydra's hosted edit routes expect remote image URLs, and OpenClaw does not add a Vydra-specific upload bridge in the bundled plugin yet.
-
-See [Image Generation](/tools/image-generation) for shared tool behavior.
-
-## Video generation
-
-Registered video models:
-
-- `vydra/veo3` for text-to-video
-- `vydra/kling` for image-to-video
-
-Set Vydra as the default video provider:
-
-```json5
-{
-  agents: {
-    defaults: {
-      videoGenerationModel: {
-        primary: "vydra/veo3",
-      },
-    },
-  },
-}
-```
-
-Notes:
-
-- `vydra/veo3` is bundled as text-to-video only.
-- `vydra/kling` currently requires a remote image URL reference. Local file uploads are rejected up front.
-- Vydra's current `kling` HTTP route has been inconsistent about whether it requires `image_url` or `video_url`; the bundled provider maps the same remote image URL into both fields.
-- The bundled plugin stays conservative and does not forward undocumented style knobs such as aspect ratio, resolution, watermark, or generated audio.
-
-Provider-specific live coverage:
-
-```bash
-OPENCLAW_LIVE_TEST=1 \
-OPENCLAW_LIVE_VYDRA_VIDEO=1 \
-pnpm test:live -- extensions/vydra/vydra.live.test.ts
-```
-
-The bundled Vydra live file now covers:
-
-- `vydra/veo3` text-to-video
-- `vydra/kling` image-to-video using a remote image URL
-
-Override the remote image fixture when needed:
-
-```bash
-export OPENCLAW_LIVE_VYDRA_KLING_IMAGE_URL="https://example.com/reference.png"
-```
-
-See [Video Generation](/tools/video-generation) for shared tool behavior.
-
-## Speech synthesis
-
-Set Vydra as the speech provider:
-
-```json5
-{
-  messages: {
-    tts: {
-      provider: "vydra",
-      providers: {
-        vydra: {
-          apiKey: "${VYDRA_API_KEY}",
-          voiceId: "21m00Tcm4TlvDq8ikWAM",
+    ```json5
+    {
+      agents: {
+        defaults: {
+          mediaModels: {
+            image: {
+              primary: "vydra/grok-imagine",
+            },
+          },
         },
       },
-    },
-  },
-}
-```
+    }
+    ```
 
-Defaults:
+    Vydra generates one image per request from text only. It cannot edit images. See [Image generation](/tools/image-generation) for shared tool parameters.
 
-- model: `elevenlabs/tts`
-- voice id: `21m00Tcm4TlvDq8ikWAM`
+  </Accordion>
 
-The bundled plugin currently exposes one known-good default voice and returns MP3 audio files.
+  <Accordion title="Video generation">
+    - `vydra/veo3` generates video from text. It does not accept reference images or videos.
+    - `vydra/kling` applies the motion from a video to a character image. It requires one of each.
+
+    To make Vydra the default video provider:
+
+    ```json5
+    {
+      agents: {
+        defaults: {
+          mediaModels: {
+            video: {
+              primary: "vydra/veo3",
+            },
+          },
+        },
+      },
+    }
+    ```
+
+    - `vydra/kling` needs remote HTTPS URLs for the image and the motion video. Local files are not uploaded. See the [Kling API](https://www.vydra.ai/docs/models/kling).
+    - Aspect ratio, resolution, watermark, and generated-audio options are not sent to Vydra.
+
+    See [Video generation](/tools/video-generation) for shared tool parameters.
+
+  </Accordion>
+
+  <Accordion title="Speech synthesis">
+    Set Vydra as the speech provider:
+
+    ```json5
+    {
+      tts: {
+        provider: "vydra",
+        providers: {
+          vydra: {
+            apiKey: "${VYDRA_API_KEY}",
+            voiceId: "21m00Tcm4TlvDq8ikWAM",
+          },
+        },
+      },
+    }
+    ```
+
+    The model defaults to `elevenlabs/tts`. The voice above ("Rachel") is the default and the only listed voice. Output is MP3.
+
+  </Accordion>
+</AccordionGroup>
 
 ## Related
 
-- [Provider Directory](/providers/index)
-- [Image Generation](/tools/image-generation)
-- [Video Generation](/tools/video-generation)
+<CardGroup cols={2}>
+  <Card title="Provider directory" href="/providers/index" icon="list">
+    Browse all available providers.
+  </Card>
+  <Card title="Image generation" href="/tools/image-generation" icon="image">
+    Shared image tool parameters and provider selection.
+  </Card>
+  <Card title="Video generation" href="/tools/video-generation" icon="video">
+    Shared video tool parameters and provider selection.
+  </Card>
+  <Card title="Configuration reference" href="/gateway/config-agents#agent-defaults" icon="gear">
+    Agent defaults and model configuration.
+  </Card>
+</CardGroup>

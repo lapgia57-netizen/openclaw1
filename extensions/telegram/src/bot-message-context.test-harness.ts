@@ -1,64 +1,103 @@
-import type { BuildTelegramMessageContextParams, TelegramMediaRef } from "./bot-message-context.js";
+import { createHash } from "node:crypto";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { recordInboundSession } from "openclaw/plugin-sdk/conversation-runtime";
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
+import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
+import {
+  readAmbientTranscriptWatermarkAsync,
+  readSessionUpdatedAtAsync,
+  resolveAmbientTranscriptWatermarkKey,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
+import type {
+  BuildTelegramMessageContextParams,
+  TelegramMediaRef,
+  TelegramMessageContext,
+} from "./bot-message-context.js";
+import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
+import { getOptionalTelegramRuntime } from "./runtime.js";
 
-export const baseTelegramMessageContextConfig = {
+const baseTelegramMessageContextConfig = {
   agents: { defaults: { model: "anthropic/claude-opus-4-5", workspace: "/tmp/openclaw" } },
-  channels: { telegram: {} },
+  channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
   messages: { groupChat: { mentionPatterns: [] } },
 } as never;
 
 type TelegramTestSessionRuntime = NonNullable<BuildTelegramMessageContextParams["sessionRuntime"]>;
-const finalizeInboundContextForTest = ((ctx) => {
-  const next = ctx as Record<string, unknown>;
-  const body = typeof next.Body === "string" ? next.Body : "";
-  next.Body = body;
-  next.BodyForAgent =
-    typeof next.BodyForAgent === "string"
-      ? next.BodyForAgent
-      : typeof next.RawBody === "string"
-        ? next.RawBody
-        : body;
-  next.BodyForCommands =
-    typeof next.BodyForCommands === "string"
-      ? next.BodyForCommands
-      : typeof next.CommandBody === "string"
-        ? next.CommandBody
-        : typeof next.RawBody === "string"
-          ? next.RawBody
-          : body;
-  next.CommandAuthorized = Boolean(next.CommandAuthorized);
-  return next;
-}) as NonNullable<TelegramTestSessionRuntime["finalizeInboundContext"]>;
 
 type BuildTelegramMessageContextForTestParams = {
   message: Record<string, unknown>;
   allMedia?: TelegramMediaRef[];
+  replyChain?: BuildTelegramMessageContextParams["replyChain"];
+  promptContext?: BuildTelegramMessageContextParams["promptContext"];
   options?: BuildTelegramMessageContextParams["options"];
   cfg?: Record<string, unknown>;
   accountId?: string;
-  runtime?: BuildTelegramMessageContextParams["runtime"];
-  sessionRuntime?: BuildTelegramMessageContextParams["sessionRuntime"];
+  buildContext?: TelegramTestSessionRuntime["buildChannelInboundEventContext"];
+  historyLimit?: number;
+  botApi?: Record<string, unknown>;
+  sendChatActionHandler?: BuildTelegramMessageContextParams["sendChatActionHandler"];
+  sessionRuntime?: null;
   resolveGroupActivation?: BuildTelegramMessageContextParams["resolveGroupActivation"];
-  resolveGroupRequireMention?: BuildTelegramMessageContextParams["resolveGroupRequireMention"];
   resolveTelegramGroupConfig?: BuildTelegramMessageContextParams["resolveTelegramGroupConfig"];
 };
 
-const telegramMessageContextSessionRuntimeForTest = {
-  finalizeInboundContext: finalizeInboundContextForTest,
-  readSessionUpdatedAt: () => undefined,
-  recordInboundSession: async () => undefined,
-  resolveInboundLastRouteSessionKey: ({ route, sessionKey }) =>
-    route.lastRoutePolicy === "main" ? route.mainSessionKey : sessionKey,
-  resolvePinnedMainDmOwnerFromAllowlist: () => null,
-  resolveStorePath: () => "/tmp/openclaw/session-store.json",
-} satisfies NonNullable<BuildTelegramMessageContextParams["sessionRuntime"]>;
+function resolveSessionStorePathForTest(testName: string | undefined): string {
+  const hash = createHash("sha256")
+    .update(`${process.pid}:${testName ?? "unknown"}`)
+    .digest("hex")
+    .slice(0, 16);
+  return `/tmp/openclaw/session-store-${hash}.json`;
+}
+
+function createTelegramMessageContextSessionRuntimeForTest(
+  storePath: string,
+  buildContext = buildChannelInboundEventContext,
+): TelegramTestSessionRuntime {
+  return {
+    buildChannelInboundEventContext: buildContext,
+    readAmbientTranscriptWatermarkAsync: async () => undefined,
+    readSessionUpdatedAtAsync: async () => undefined,
+    recordInboundSession: async () => undefined,
+    resolveAmbientTranscriptWatermarkKey: ({ channel, accountId, conversationId, threadId }) =>
+      JSON.stringify([
+        channel,
+        accountId ?? "",
+        conversationId,
+        threadId === undefined ? "" : String(threadId),
+      ]),
+    resolveInboundLastRouteSessionKey: ({ route, sessionKey }) =>
+      route.lastRoutePolicy === "main" ? route.mainSessionKey : sessionKey,
+    resolvePinnedMainDmOwnerFromAllowlist: () => null,
+    resolveStorePath: () => storePath,
+  };
+}
 
 export async function buildTelegramMessageContextForTest(
   params: BuildTelegramMessageContextForTestParams,
-): Promise<
-  Awaited<ReturnType<typeof import("./bot-message-context.js").buildTelegramMessageContext>>
-> {
-  const { vi } = await loadVitestModule();
+): Promise<TelegramMessageContext | null> {
+  const { expect, vi } = await loadVitestModule();
+  if (!getOptionalTelegramRuntime()) {
+    setTelegramPluginStateRuntimeForTests();
+  }
   const buildTelegramMessageContext = await loadBuildTelegramMessageContext();
+  const sessionRuntime =
+    params.sessionRuntime === null
+      ? {
+          readAmbientTranscriptWatermarkAsync,
+          readSessionUpdatedAtAsync,
+          resolveAmbientTranscriptWatermarkKey,
+          resolveStorePath,
+          recordInboundSession,
+          resolveInboundLastRouteSessionKey,
+          resolvePinnedMainDmOwnerFromAllowlist,
+          buildChannelInboundEventContext: params.buildContext ?? buildChannelInboundEventContext,
+        }
+      : createTelegramMessageContextSessionRuntimeForTest(
+          resolveSessionStorePathForTest(expect.getState().currentTestName),
+          params.buildContext,
+        );
   return await buildTelegramMessageContext({
     primaryCtx: {
       message: {
@@ -71,52 +110,47 @@ export async function buildTelegramMessageContextForTest(
       me: { id: 7, username: "bot" },
     } as never,
     allMedia: params.allMedia ?? [],
+    replyChain: params.replyChain ?? [],
+    promptContext: params.promptContext ?? [],
     storeAllowFrom: [],
     options: params.options ?? {},
     bot: {
       api: {
         sendChatAction: vi.fn(),
         setMessageReaction: vi.fn(),
+        ...params.botApi,
       },
     } as never,
     cfg: (params.cfg ?? baseTelegramMessageContextConfig) as never,
-    loadFreshConfig: () => (params.cfg ?? baseTelegramMessageContextConfig) as never,
     runtime: {
       recordChannelActivity: () => undefined,
-      ...params.runtime,
     },
-    sessionRuntime: {
-      ...telegramMessageContextSessionRuntimeForTest,
-      ...params.sessionRuntime,
-    },
+    sessionRuntime,
     account: { accountId: params.accountId ?? "default" } as never,
-    historyLimit: 0,
-    groupHistories: new Map(),
+    historyLimit: params.historyLimit ?? 0,
+    dmHistoryLimit: 10,
     dmPolicy: "open",
-    allowFrom: [],
+    allowFrom: ["*"],
     groupAllowFrom: [],
     ackReactionScope: "off",
     logger: { info: vi.fn() },
     resolveGroupActivation: params.resolveGroupActivation ?? (() => undefined),
-    resolveGroupRequireMention: params.resolveGroupRequireMention ?? (() => false),
+    resolveGroupRequireMention: () => false,
     resolveTelegramGroupConfig:
       params.resolveTelegramGroupConfig ??
       (() => ({
         groupConfig: { requireMention: false },
         topicConfig: undefined,
       })),
-    sendChatActionHandler: { sendChatAction: vi.fn() } as never,
+    sendChatActionHandler: params.sendChatActionHandler ?? ({ sendChatAction: vi.fn() } as never),
   });
 }
 
 let buildTelegramMessageContextLoader:
   | typeof import("./bot-message-context.js").buildTelegramMessageContext
   | undefined;
-let vitestModuleLoader: Promise<typeof import("vitest")> | undefined;
-let messageContextMocksInstalled = false;
 
 async function loadBuildTelegramMessageContext() {
-  await installMessageContextTestMocks();
   if (!buildTelegramMessageContextLoader) {
     ({ buildTelegramMessageContext: buildTelegramMessageContextLoader } =
       await import("./bot-message-context.js"));
@@ -124,14 +158,4 @@ async function loadBuildTelegramMessageContext() {
   return buildTelegramMessageContextLoader;
 }
 
-async function loadVitestModule() {
-  vitestModuleLoader ??= import("vitest");
-  return await vitestModuleLoader;
-}
-
-async function installMessageContextTestMocks() {
-  if (messageContextMocksInstalled) {
-    return;
-  }
-  messageContextMocksInstalled = true;
-}
+const loadVitestModule = createLazyRuntimeModule(() => import("vitest"));

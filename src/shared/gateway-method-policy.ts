@@ -1,20 +1,16 @@
-export const RESERVED_ADMIN_GATEWAY_METHOD_PREFIXES = [
+const RESERVED_ADMIN_GATEWAY_METHOD_PREFIXES = [
   "exec.approvals.",
   "config.",
   "wizard.",
   "update.",
 ] as const;
 
-export const RESERVED_ADMIN_GATEWAY_METHOD_SCOPE = "operator.admin" as const;
-
-export function isReservedAdminGatewayMethod(method: string): boolean {
-  return RESERVED_ADMIN_GATEWAY_METHOD_PREFIXES.some((prefix) => method.startsWith(prefix));
-}
+const RESERVED_ADMIN_GATEWAY_METHOD_SCOPE = "operator.admin" as const;
 
 export function resolveReservedGatewayMethodScope(
   method: string,
 ): typeof RESERVED_ADMIN_GATEWAY_METHOD_SCOPE | undefined {
-  if (!isReservedAdminGatewayMethod(method)) {
+  if (!RESERVED_ADMIN_GATEWAY_METHOD_PREFIXES.some((prefix) => method.startsWith(prefix))) {
     return undefined;
   }
   return RESERVED_ADMIN_GATEWAY_METHOD_SCOPE;

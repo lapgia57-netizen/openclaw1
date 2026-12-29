@@ -1,20 +1,23 @@
-import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
+import type { ChannelApprovalKind } from "../infra/approval-types.js";
 import {
-  buildApprovalInteractiveReply,
+  buildApprovalButtonPresentation,
+  buildTypedApprovalPresentation,
   type ExecApprovalReplyDecision,
 } from "../infra/exec-approval-reply.js";
+import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
 import {
   buildPluginApprovalRequestMessage,
   buildPluginApprovalResolvedMessage,
+  resolvePluginApprovalRequestAllowedDecisions,
   type PluginApprovalRequest,
   type PluginApprovalResolved,
 } from "../infra/plugin-approvals.js";
-import { normalizeOptionalString } from "../shared/string-coerce.js";
+import type { ReplyPayload } from "./reply-payload.js";
 
 const DEFAULT_ALLOWED_DECISIONS = ["allow-once", "allow-always", "deny"] as const;
 
-export function buildApprovalPendingReplyPayload(params: {
-  approvalKind?: "exec" | "plugin";
+type BuildApprovalPendingReplyPayloadParams = {
   approvalId: string;
   approvalSlug: string;
   text: string;
@@ -22,11 +25,15 @@ export function buildApprovalPendingReplyPayload(params: {
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
   sessionKey?: string | null;
   channelData?: Record<string, unknown>;
-}): ReplyPayload {
+};
+
+export function buildApprovalPendingReplyPayload(
+  params: BuildApprovalPendingReplyPayloadParams & { approvalKind?: ChannelApprovalKind },
+): ReplyPayload {
   const allowedDecisions = params.allowedDecisions ?? DEFAULT_ALLOWED_DECISIONS;
   return {
     text: params.text,
-    interactive: buildApprovalInteractiveReply({
+    presentation: buildApprovalButtonPresentation({
       approvalId: params.approvalId,
       allowedDecisions,
     }),
@@ -42,6 +49,20 @@ export function buildApprovalPendingReplyPayload(params: {
       },
       ...params.channelData,
     },
+  };
+}
+
+export function buildTypedApprovalPendingReplyPayload(
+  params: BuildApprovalPendingReplyPayloadParams & { approvalKind: ChannelApprovalKind },
+): ReplyPayload {
+  const payload = buildApprovalPendingReplyPayload(params);
+  return {
+    ...payload,
+    presentation: buildTypedApprovalPresentation({
+      approvalId: params.approvalId,
+      approvalKind: params.approvalKind,
+      allowedDecisions: params.allowedDecisions ?? DEFAULT_ALLOWED_DECISIONS,
+    }),
   };
 }
 
@@ -64,20 +85,41 @@ export function buildApprovalResolvedReplyPayload(params: {
   };
 }
 
-export function buildPluginApprovalPendingReplyPayload(params: {
+type BuildPluginApprovalPendingReplyPayloadParams = {
   request: PluginApprovalRequest;
   nowMs: number;
   text?: string;
   approvalSlug?: string;
   allowedDecisions?: readonly ExecApprovalReplyDecision[];
   channelData?: Record<string, unknown>;
-}): ReplyPayload {
+};
+
+export function buildPluginApprovalPendingReplyPayload(
+  params: BuildPluginApprovalPendingReplyPayloadParams,
+): ReplyPayload {
   return buildApprovalPendingReplyPayload({
     approvalKind: "plugin",
     approvalId: params.request.id,
     approvalSlug: params.approvalSlug ?? params.request.id.slice(0, 8),
     text: params.text ?? buildPluginApprovalRequestMessage(params.request, params.nowMs),
-    allowedDecisions: params.allowedDecisions,
+    allowedDecisions:
+      params.allowedDecisions ??
+      resolvePluginApprovalRequestAllowedDecisions(params.request.request),
+    channelData: params.channelData,
+  });
+}
+
+export function buildTypedPluginApprovalPendingReplyPayload(
+  params: BuildPluginApprovalPendingReplyPayloadParams,
+): ReplyPayload {
+  return buildTypedApprovalPendingReplyPayload({
+    approvalKind: "plugin",
+    approvalId: params.request.id,
+    approvalSlug: params.approvalSlug ?? params.request.id.slice(0, 8),
+    text: params.text ?? buildPluginApprovalRequestMessage(params.request, params.nowMs),
+    allowedDecisions: resolveCanonicalPluginApprovalRequestAllowedDecisions({
+      allowedDecisions: params.allowedDecisions ?? params.request.request.allowedDecisions,
+    }),
     channelData: params.channelData,
   });
 }

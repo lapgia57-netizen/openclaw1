@@ -1,297 +1,518 @@
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { URL } from "node:url";
-import { resolveDebugProxySettings, type DebugProxySettings } from "./env.js";
+import { hasRegisteredSecretValuesForRedaction } from "../logging/secret-redaction-registry.js";
+import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { resolveEnabledDebugProxySettings, type DebugProxySettings } from "./env.js";
 import {
-  closeDebugProxyCaptureStore,
-  getDebugProxyCaptureStore,
-  persistEventPayload,
-  safeJsonString,
-} from "./store.sqlite.js";
-import type { CaptureProtocol } from "./types.js";
+  type CaptureHeaderValueRedactor,
+  prepareCaptureRequestHeaders,
+  redactCaptureText,
+  redactedCaptureHeaders,
+} from "./header-redaction.js";
+import { isDebugProxyCaptureDeferred } from "./runtime-deferral.js";
+import { installDebugProxyGlobalFetchPatch } from "./runtime-fetch-patch.js";
+import {
+  reportCapturePersistenceFailure,
+  observeCaptureWrite,
+  getAsyncCaptureStore,
+  recordCaptureEventAsync,
+  sequenceCaptureWrite,
+  runCaptureOperation,
+  resolveCaptureOwner,
+  resolveCaptureOwnerForTransport,
+  resolveRuntimeDeps,
+  type CaptureOwner,
+  type DebugProxyCaptureAsyncRuntimeDeps,
+  type DebugProxyCaptureRuntimeDeps,
+} from "./runtime-owner.js";
+import {
+  readCapturedResponseBodyBounded,
+  type CapturedResponseBodyResult,
+  type HttpCaptureErrorParams,
+  type HttpCaptureParams,
+} from "./runtime-response-body.js";
+import { safeJsonString } from "./store.sqlite.js";
+import type { AsyncDebugProxyCaptureWriter } from "./store.types.js";
+import type {
+  CaptureDirection,
+  CaptureEventKind,
+  CaptureEventRecord,
+  CaptureProtocol,
+} from "./types.js";
 
-const DEBUG_PROXY_FETCH_PATCH_KEY = Symbol.for("openclaw.debugProxy.fetchPatch");
+export {
+  finalizeDebugProxyCapture,
+  finalizeDebugProxyCaptureAsync,
+  isDebugProxyGlobalFetchPatchInstalled,
+  resolveDebugProxyFetchTransport,
+  type DebugProxyCaptureRuntimeDeps,
+} from "./runtime-owner.js";
 
-type GlobalFetchPatchedState = {
-  originalFetch: typeof globalThis.fetch;
-};
+const REDACTED_CAPTURE_BINARY_PAYLOAD = Buffer.from("[REDACTED BINARY PAYLOAD]", "utf8");
 
-type GlobalFetchPatchTarget = typeof globalThis & {
-  [DEBUG_PROXY_FETCH_PATCH_KEY]?: GlobalFetchPatchedState;
-};
+function protocolFromUrl(url: URL): CaptureProtocol {
+  switch (url.protocol) {
+    case "https:":
+      return "https";
+    case "wss:":
+      return "wss";
+    case "ws:":
+      return "ws";
+    default:
+      return "http";
+  }
+}
 
-function protocolFromUrl(rawUrl: string): CaptureProtocol {
+function redactCaptureUrl(rawUrl: string): URL {
+  let url: URL;
   try {
-    const url = new URL(rawUrl);
-    switch (url.protocol) {
-      case "https:":
-        return "https";
-      case "wss:":
-        return "wss";
-      case "ws:":
-        return "ws";
-      default:
-        return "http";
-    }
+    url = new URL(rawUrl);
   } catch {
-    return "http";
+    return new URL("https://redacted.invalid/%5BREDACTED%5D");
   }
-}
-
-function resolveUrlString(input: RequestInfo | URL): string | null {
-  if (input instanceof URL) {
-    return input.toString();
+  if (!hasRegisteredSecretValuesForRedaction()) {
+    return url;
   }
-  if (typeof input === "string") {
-    return input;
-  }
-  if (typeof Request !== "undefined" && input instanceof Request) {
-    return input.url;
-  }
-  return null;
-}
-
-function installDebugProxyGlobalFetchPatch(settings: DebugProxySettings): void {
-  if (typeof globalThis.fetch !== "function") {
-    return;
-  }
-  const patched = globalThis as GlobalFetchPatchTarget;
-  if (patched[DEBUG_PROXY_FETCH_PATCH_KEY]) {
-    return;
-  }
-  const originalFetch = globalThis.fetch.bind(globalThis);
-  patched[DEBUG_PROXY_FETCH_PATCH_KEY] = { originalFetch };
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = resolveUrlString(input);
+  const decodeComponent = (value: string) => {
     try {
-      const response = await originalFetch(input, init);
-      if (url && /^https?:/i.test(url)) {
-        captureHttpExchange({
-          url,
-          method:
-            (typeof Request !== "undefined" && input instanceof Request
-              ? input.method
-              : undefined) ??
-            init?.method ??
-            "GET",
-          requestHeaders:
-            (typeof Request !== "undefined" && input instanceof Request
-              ? input.headers
-              : undefined) ?? (init?.headers as Headers | Record<string, string> | undefined),
-          requestBody:
-            (typeof Request !== "undefined" && input instanceof Request
-              ? (input as Request & { body?: BodyInit | null }).body
-              : undefined) ??
-            (init as (RequestInit & { body?: BodyInit | null }) | undefined)?.body ??
-            null,
-          response,
-          transport: "http",
-          meta: {
-            captureOrigin: "global-fetch",
-            source: settings.sourceProcess,
-          },
-        });
-      }
-      return response;
-    } catch (error) {
-      if (url && /^https?:/i.test(url)) {
-        const store = getDebugProxyCaptureStore(settings.dbPath, settings.blobDir);
-        const parsed = new URL(url);
-        store.recordEvent({
-          sessionId: settings.sessionId,
-          ts: Date.now(),
-          sourceScope: "openclaw",
-          sourceProcess: settings.sourceProcess,
-          protocol: protocolFromUrl(url),
-          direction: "local",
-          kind: "error",
-          flowId: randomUUID(),
-          method:
-            (typeof Request !== "undefined" && input instanceof Request
-              ? input.method
-              : undefined) ??
-            init?.method ??
-            "GET",
-          host: parsed.host,
-          path: `${parsed.pathname}${parsed.search}`,
-          errorText: error instanceof Error ? error.message : String(error),
-          metaJson: safeJsonString({ captureOrigin: "global-fetch" }),
-        });
-      }
-      throw error;
+      return decodeURIComponent(value);
+    } catch {
+      return value;
     }
-  }) as typeof globalThis.fetch;
+  };
+  if (redactCaptureText(url.hostname) !== url.hostname) {
+    url.hostname = "redacted.invalid";
+  }
+  for (const key of ["username", "password"] as const) {
+    const decoded = decodeComponent(url[key]);
+    const redacted = redactCaptureText(decoded);
+    if (redacted !== decoded) {
+      url[key] = redacted;
+    }
+  }
+  url.pathname = url.pathname
+    .split("/")
+    .map((segment) => {
+      try {
+        const decoded = decodeURIComponent(segment);
+        const redacted = redactCaptureText(decoded);
+        return redacted === decoded ? segment : encodeURIComponent(redacted);
+      } catch {
+        return segment;
+      }
+    })
+    .join("/");
+  const searchParams = new URLSearchParams();
+  let searchChanged = false;
+  for (const [name, value] of url.searchParams.entries()) {
+    const redactedName = redactCaptureText(name);
+    const redactedValue = redactCaptureText(value);
+    searchParams.append(redactedName, redactedValue);
+    if (redactedName !== name || redactedValue !== value) {
+      searchChanged = true;
+    }
+  }
+  if (searchChanged) {
+    url.search = searchParams.toString();
+  }
+  const decodedHash = decodeComponent(url.hash.slice(1));
+  const redactedHash = redactCaptureText(decodedHash);
+  if (redactedHash !== decodedHash) {
+    url.hash = redactedHash;
+  }
+  const serialized = url.toString();
+  return redactCaptureText(serialized) === serialized
+    ? url
+    : new URL(`${url.protocol}//redacted.invalid/%5BREDACTED%5D`);
 }
 
-function uninstallDebugProxyGlobalFetchPatch(): void {
-  const patched = globalThis as GlobalFetchPatchTarget;
-  const state = patched[DEBUG_PROXY_FETCH_PATCH_KEY];
-  if (!state) {
+function captureUrlFields(rawUrl: string, redactHeaderValues?: CaptureHeaderValueRedactor) {
+  const url = redactCaptureUrl(rawUrl);
+  const path = url.pathname + url.search;
+  return {
+    protocol: protocolFromUrl(url),
+    host: redactHeaderValues?.(url.host, false) ?? url.host,
+    path: redactHeaderValues?.(path, false) ?? path,
+  };
+}
+
+function redactCapturePayload(
+  value: string | Buffer | null | undefined,
+  redactHeaderValues?: CaptureHeaderValueRedactor,
+  truncated = false,
+): string | Buffer | null {
+  if (value == null) {
+    return null;
+  }
+  if (Buffer.isBuffer(value) && !isUtf8(value)) {
+    return redactHeaderValues || hasRegisteredSecretValuesForRedaction()
+      ? REDACTED_CAPTURE_BINARY_PAYLOAD
+      : value;
+  }
+  const text = typeof value === "string" ? value : value.toString("utf8");
+  const redacted = redactCaptureText(text, redactHeaderValues, truncated);
+  if (redacted === text) {
+    return value;
+  }
+  return typeof value === "string" ? redacted : Buffer.from(redacted, "utf8");
+}
+
+function redactedCaptureJson(
+  value: unknown,
+  stringify: typeof safeJsonString = safeJsonString,
+  redactHeaderValues?: CaptureHeaderValueRedactor,
+): string | undefined {
+  const serialized = stringify(value);
+  if (!serialized || (!redactHeaderValues && !hasRegisteredSecretValuesForRedaction())) {
+    return serialized;
+  }
+  return serialized.replace(/"(?:\\.|[^"\\])*"/gu, (token) => {
+    const content: string = JSON.parse(token);
+    const redacted = redactCaptureText(content, redactHeaderValues);
+    return redacted === content ? token : JSON.stringify(redacted);
+  });
+}
+
+function createHttpCaptureEventBase(params: {
+  settings: DebugProxySettings;
+  url: ReturnType<typeof captureUrlFields>;
+  transport?: "http" | "sse";
+  direction: CaptureDirection;
+  kind: CaptureEventKind;
+  flowId: string;
+  method: string;
+}): CaptureEventRecord {
+  return {
+    sessionId: params.settings.sessionId,
+    ts: Date.now(),
+    sourceScope: "openclaw",
+    sourceProcess: params.settings.sourceProcess,
+    protocol: params.transport ?? params.url.protocol,
+    direction: params.direction,
+    kind: params.kind,
+    flowId: params.flowId,
+    method: params.method,
+    host: params.url.host,
+    path: params.url.path,
+  };
+}
+
+/** @deprecated Use initializeDebugProxyCaptureAsync for worker-backed capture. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+export function initializeDebugProxyCapture(
+  mode: string,
+  resolved?: DebugProxySettings,
+  deps: DebugProxyCaptureRuntimeDeps = {},
+): void {
+  warnPluginSdkDeprecation({
+    family: "proxy-capture-runtime",
+    method: "initializeDebugProxyCapture",
+    replacement: "await initializeDebugProxyCaptureAsync()",
+  });
+  const settings = resolveEnabledDebugProxySettings(resolved);
+  if (!settings) {
     return;
   }
-  globalThis.fetch = state.originalFetch;
-  delete patched[DEBUG_PROXY_FETCH_PATCH_KEY];
-}
-
-export function isDebugProxyGlobalFetchPatchInstalled(): boolean {
-  return Boolean((globalThis as GlobalFetchPatchTarget)[DEBUG_PROXY_FETCH_PATCH_KEY]);
-}
-
-export function initializeDebugProxyCapture(mode: string, resolved?: DebugProxySettings): void {
-  const settings = resolved ?? resolveDebugProxySettings();
-  if (!settings.enabled) {
+  const owner = resolveCaptureOwner(settings, resolveRuntimeDeps(deps), {
+    initialize: true,
+    explicit: resolved !== undefined,
+  });
+  if (!owner) {
     return;
   }
-  getDebugProxyCaptureStore(settings.dbPath, settings.blobDir).upsertSession({
+  owner.store.upsertSession({
     id: settings.sessionId,
     startedAt: Date.now(),
     mode,
     sourceScope: "openclaw",
     sourceProcess: settings.sourceProcess,
     proxyUrl: settings.proxyUrl,
-    dbPath: settings.dbPath,
-    blobDir: settings.blobDir,
   });
-  installDebugProxyGlobalFetchPatch(settings);
+  installDebugProxyGlobalFetchPatch(owner, captureInstalledFetch, deps);
 }
 
-export function finalizeDebugProxyCapture(resolved?: DebugProxySettings): void {
-  const settings = resolved ?? resolveDebugProxySettings();
-  if (!settings.enabled) {
+/** @deprecated Use captureHttpExchangeAsync and await capture finalization at shutdown. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+export function captureHttpExchange(
+  params: HttpCaptureParams,
+  resolved?: DebugProxySettings,
+  deps: DebugProxyCaptureRuntimeDeps = {},
+): void {
+  warnPluginSdkDeprecation({
+    family: "proxy-capture-runtime",
+    method: "captureHttpExchange",
+    replacement:
+      "await captureHttpExchangeAsync() and await finalizeDebugProxyCaptureAsync() at shutdown",
+  });
+  const settings = resolveEnabledDebugProxySettings(resolved);
+  if (!settings) {
     return;
   }
-  getDebugProxyCaptureStore(settings.dbPath, settings.blobDir).endSession(settings.sessionId);
-  uninstallDebugProxyGlobalFetchPatch();
-  closeDebugProxyCaptureStore();
+  const owner = resolveCaptureOwner(settings, resolveRuntimeDeps(deps), {
+    explicit: resolved !== undefined,
+  });
+  if (owner) {
+    void captureInstalledFetch(owner, params);
+  }
 }
 
-export function captureHttpExchange(params: {
-  url: string;
-  method: string;
-  requestHeaders?: Headers | Record<string, string> | undefined;
-  requestBody?: BodyInit | Buffer | string | null;
-  response: Response;
-  transport?: "http" | "sse";
-  flowId?: string;
-  meta?: Record<string, unknown>;
-}): void {
-  const settings = resolveDebugProxySettings();
-  if (!settings.enabled) {
+function captureInstalledFetch(
+  owner: CaptureOwner,
+  params: HttpCaptureParams | HttpCaptureErrorParams,
+) {
+  return runOwnedCapture(owner, owner.asynchronous, (execution) =>
+    "response" in params
+      ? captureOwnedHttpExchange(params, owner, execution)
+      : captureOwnedHttpError(params, owner, execution),
+  );
+}
+
+type CaptureExecution =
+  | { asynchronous: false }
+  | { asynchronous: true; store: AsyncDebugProxyCaptureWriter };
+
+function runOwnedCapture(
+  owner: CaptureOwner,
+  asynchronous: boolean,
+  capture: (execution: CaptureExecution) => void | Promise<void>,
+): void | Promise<void> {
+  if (isDebugProxyCaptureDeferred()) {
     return;
   }
-  const store = getDebugProxyCaptureStore(settings.dbPath, settings.blobDir);
+  if (!asynchronous) {
+    try {
+      owner.maintenanceScope?.assertAdmission();
+    } catch (error) {
+      reportCapturePersistenceFailure(owner, error);
+      return;
+    }
+    return capture({ asynchronous: false });
+  }
+  try {
+    owner.maintenanceScope?.assertAdmission();
+    return observeCaptureWrite(
+      owner,
+      runCaptureOperation(owner, async (store) => {
+        await capture({ asynchronous: true, store });
+      }),
+    );
+  } catch (error) {
+    const failed = createDeferredCore();
+    failed.reject(error);
+    return observeCaptureWrite(owner, failed.promise);
+  }
+}
+
+function writeCaptureEvent(
+  owner: CaptureOwner,
+  event: CaptureEventRecord,
+  payload: Parameters<typeof recordCaptureEventAsync>[2],
+  execution: CaptureExecution,
+): void | Promise<void> {
+  if (execution.asynchronous) {
+    return recordCaptureEventAsync(owner, event, payload, execution.store);
+  }
+  const store = owner.store;
+  const fields = payload === undefined ? {} : owner.runtime.persistEventPayload(store, payload);
+  store.recordEvent({ ...event, ...fields });
+}
+
+function prepareHttpCaptureHeaders(params: HttpCaptureParams | HttpCaptureErrorParams) {
+  return prepareCaptureRequestHeaders(
+    params.requestHeaders,
+    Array.isArray(params.meta?.sensitiveRequestHeaderNames)
+      ? params.meta.sensitiveRequestHeaderNames.filter(
+          (name): name is string => typeof name === "string",
+        )
+      : undefined,
+  );
+}
+
+function captureOwnedHttpError(
+  params: HttpCaptureErrorParams,
+  owner: CaptureOwner,
+  execution: CaptureExecution = { asynchronous: false },
+): void | Promise<void> {
+  const asynchronous = execution.asynchronous;
+  try {
+    const { redactHeaderValues } = prepareHttpCaptureHeaders(params);
+    return writeCaptureEvent(
+      owner,
+      {
+        ...createHttpCaptureEventBase({
+          settings: owner.settings,
+          url: captureUrlFields(params.url, redactHeaderValues),
+          transport: params.transport,
+          direction: "local",
+          kind: "error",
+          flowId: params.flowId ?? randomUUID(),
+          method: params.method,
+        }),
+        errorText: redactCaptureText(
+          params.error instanceof Error ? params.error.message : String(params.error),
+          redactHeaderValues,
+        ),
+        metaJson: redactedCaptureJson(
+          params.meta,
+          owner.runtime.safeJsonString,
+          redactHeaderValues,
+        ),
+      },
+      undefined,
+      execution,
+    );
+  } catch (error) {
+    if (asynchronous) {
+      throw error;
+    }
+    reportCapturePersistenceFailure(owner, error);
+  }
+}
+
+function captureOwnedHttpExchange(
+  params: HttpCaptureParams,
+  owner: CaptureOwner,
+  execution: CaptureExecution = { asynchronous: false },
+): void | Promise<void> {
+  const asynchronous = execution.asynchronous;
+  const { settings, runtime } = owner;
   const flowId = params.flowId ?? randomUUID();
-  const url = new URL(params.url);
-  const requestBody =
-    typeof params.requestBody === "string" || Buffer.isBuffer(params.requestBody)
-      ? params.requestBody
-      : null;
-  const requestPayload = persistEventPayload(store, {
-    data: requestBody,
-    contentType:
-      params.requestHeaders instanceof Headers
-        ? (params.requestHeaders.get("content-type") ?? undefined)
-        : params.requestHeaders?.["content-type"],
-  });
-  store.recordEvent({
-    sessionId: settings.sessionId,
-    ts: Date.now(),
-    sourceScope: "openclaw",
-    sourceProcess: settings.sourceProcess,
-    protocol: params.transport ?? protocolFromUrl(params.url),
-    direction: "outbound",
-    kind: "request",
-    flowId,
-    method: params.method,
-    host: url.host,
-    path: `${url.pathname}${url.search}`,
-    contentType:
-      params.requestHeaders instanceof Headers
-        ? (params.requestHeaders.get("content-type") ?? undefined)
-        : params.requestHeaders?.["content-type"],
-    headersJson: safeJsonString(
-      params.requestHeaders instanceof Headers
-        ? Object.fromEntries(params.requestHeaders.entries())
-        : params.requestHeaders,
-    ),
-    metaJson: safeJsonString(params.meta),
-    ...requestPayload,
-  });
-  const cloneable =
-    params.response &&
-    typeof params.response.clone === "function" &&
-    typeof params.response.arrayBuffer === "function";
-  if (!cloneable) {
-    store.recordEvent({
-      sessionId: settings.sessionId,
-      ts: Date.now(),
-      sourceScope: "openclaw",
-      sourceProcess: settings.sourceProcess,
-      protocol: params.transport ?? protocolFromUrl(params.url),
-      direction: "inbound",
-      kind: "response",
-      flowId,
-      method: params.method,
-      host: url.host,
-      path: `${url.pathname}${url.search}`,
-      status: params.response.status,
-      contentType:
-        typeof params.response.headers?.get === "function"
-          ? (params.response.headers.get("content-type") ?? undefined)
-          : undefined,
-      headersJson:
-        params.response.headers && typeof params.response.headers.entries === "function"
-          ? safeJsonString(Object.fromEntries(params.response.headers.entries()))
-          : undefined,
-      metaJson: safeJsonString({ ...params.meta, bodyCapture: "unavailable" }),
-    });
+  let url: ReturnType<typeof captureUrlFields>;
+  const method = params.method;
+  const transport = params.transport;
+  const responseStatus = params.response.status;
+  let responseContentType: string | undefined;
+  let responseHeadersJson: string | undefined;
+  let metaJson: string | undefined;
+  let meta: unknown;
+  let requestWrite: void | Promise<void>;
+  let redactHeaderValues: CaptureHeaderValueRedactor | undefined;
+  try {
+    const body = params.requestBody;
+    const requestBody =
+      typeof body === "string" || Buffer.isBuffer(body)
+        ? body
+        : body instanceof Uint8Array
+          ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+          : null;
+    const request = prepareHttpCaptureHeaders(params);
+    redactHeaderValues = request.redactHeaderValues;
+    url = captureUrlFields(params.url, redactHeaderValues);
+    metaJson = redactedCaptureJson(params.meta, runtime.safeJsonString, redactHeaderValues);
+    meta = metaJson === undefined ? undefined : JSON.parse(metaJson);
+    const headers = params.response.headers;
+    responseHeadersJson =
+      typeof headers?.entries === "function"
+        ? runtime.safeJsonString(redactedCaptureHeaders(headers, redactHeaderValues))
+        : undefined;
+    const contentType =
+      typeof headers?.get === "function" ? headers.get("content-type") : undefined;
+    responseContentType =
+      contentType == null ? undefined : redactCaptureText(contentType, redactHeaderValues);
+    requestWrite = writeCaptureEvent(
+      owner,
+      {
+        ...createHttpCaptureEventBase({
+          settings,
+          url,
+          transport,
+          direction: "outbound",
+          kind: "request",
+          flowId,
+          method,
+        }),
+        contentType: request.contentType,
+        headersJson: runtime.safeJsonString(request.headers),
+        metaJson,
+      },
+      {
+        data: redactCapturePayload(requestBody, redactHeaderValues),
+        contentType: request.contentType,
+      },
+      execution,
+    );
+  } catch (error) {
+    if (asynchronous) {
+      throw error;
+    }
+    reportCapturePersistenceFailure(owner, error);
     return;
   }
-  void params.response
-    .clone()
-    .arrayBuffer()
-    .then((buffer) => {
-      const responsePayload = persistEventPayload(store, {
-        data: Buffer.from(buffer),
-        contentType: params.response.headers.get("content-type") ?? undefined,
-      });
-      store.recordEvent({
-        sessionId: settings.sessionId,
-        ts: Date.now(),
-        sourceScope: "openclaw",
-        sourceProcess: settings.sourceProcess,
-        protocol: params.transport ?? protocolFromUrl(params.url),
-        direction: "inbound",
-        kind: "response",
-        flowId,
-        method: params.method,
-        host: url.host,
-        path: `${url.pathname}${url.search}`,
-        status: params.response.status,
-        contentType: params.response.headers.get("content-type") ?? undefined,
-        headersJson: safeJsonString(Object.fromEntries(params.response.headers.entries())),
-        metaJson: safeJsonString(params.meta),
-        ...responsePayload,
-      });
-    })
-    .catch((error) => {
-      store.recordEvent({
-        sessionId: settings.sessionId,
-        ts: Date.now(),
-        sourceScope: "openclaw",
-        sourceProcess: settings.sourceProcess,
-        protocol: params.transport ?? protocolFromUrl(params.url),
-        direction: "local",
-        kind: "error",
-        flowId,
-        method: params.method,
-        host: url.host,
-        path: `${url.pathname}${url.search}`,
-        errorText: error instanceof Error ? error.message : String(error),
-      });
-    });
+  const completion = asynchronous ? createDeferredCore() : undefined;
+  const requestSettled = asynchronous ? Promise.resolve(requestWrite) : undefined;
+  if (completion && requestSettled) {
+    void requestSettled.catch(completion.reject);
+  }
+  const recordTerminal = (result: CapturedResponseBodyResult) => {
+    try {
+      const failed = result.status === "failed";
+      const event: CaptureEventRecord = {
+        ...createHttpCaptureEventBase({
+          settings,
+          url,
+          transport,
+          direction: failed ? "local" : "inbound",
+          kind: failed ? "error" : "response",
+          flowId,
+          method,
+        }),
+        status: responseStatus,
+        contentType: responseContentType,
+        headersJson: responseHeadersJson,
+        errorText: failed
+          ? redactCaptureText(
+              result.error instanceof Error ? result.error.message : String(result.error),
+              redactHeaderValues,
+            )
+          : undefined,
+        metaJson:
+          result.status === "captured"
+            ? metaJson
+            : redactedCaptureJson(
+                Object.assign({}, meta, {
+                  bodyCapture: result.status,
+                  ...(failed ? { stage: "response-body" } : {}),
+                }),
+                runtime.safeJsonString,
+              ),
+      };
+      const payload =
+        "buffer" in result
+          ? {
+              data: redactCapturePayload(
+                result.buffer,
+                redactHeaderValues,
+                result.status !== "captured",
+              ),
+              contentType: responseContentType,
+            }
+          : undefined;
+      if (completion && requestSettled) {
+        void requestSettled
+          .then(() => writeCaptureEvent(owner, event, payload, execution))
+          .then(completion.resolve, completion.reject);
+      } else {
+        void writeCaptureEvent(owner, event, payload, execution);
+      }
+    } catch (error) {
+      if (completion) {
+        completion.reject(error);
+      } else {
+        throw error;
+      }
+    }
+  };
+  readCapturedResponseBodyBounded(
+    params.response,
+    owner,
+    recordTerminal,
+    params.signal,
+    asynchronous,
+  );
+  return completion?.promise;
 }
 
-export function captureWsEvent(params: {
+type WsCaptureParams = {
   url: string;
   direction: "outbound" | "inbound" | "local";
   kind: "ws-open" | "ws-frame" | "ws-close" | "error";
@@ -300,31 +521,160 @@ export function captureWsEvent(params: {
   closeCode?: number;
   errorText?: string;
   meta?: Record<string, unknown>;
-}): void {
-  const settings = resolveDebugProxySettings();
-  if (!settings.enabled) {
+};
+
+function captureOwnedWsEvent(
+  params: WsCaptureParams,
+  owner: CaptureOwner,
+  execution: CaptureExecution,
+): void | Promise<void> {
+  const { settings, runtime } = owner;
+  const url = captureUrlFields(params.url);
+  return writeCaptureEvent(
+    owner,
+    {
+      sessionId: settings.sessionId,
+      ts: Date.now(),
+      sourceScope: "openclaw",
+      sourceProcess: settings.sourceProcess,
+      ...url,
+      direction: params.direction,
+      kind: params.kind,
+      flowId: params.flowId,
+      closeCode: params.closeCode,
+      errorText: params.errorText === undefined ? undefined : redactCaptureText(params.errorText),
+      metaJson: redactedCaptureJson(params.meta, runtime.safeJsonString),
+    },
+    { data: redactCapturePayload(params.payload), contentType: "application/json" },
+    execution,
+  );
+}
+
+/** @deprecated Use captureWsEventAsync and await capture finalization at shutdown. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+export function captureWsEvent(
+  params: WsCaptureParams,
+  resolved?: DebugProxySettings,
+  deps: DebugProxyCaptureRuntimeDeps = {},
+): void {
+  warnPluginSdkDeprecation({
+    family: "proxy-capture-runtime",
+    method: "captureWsEvent",
+    replacement:
+      "await captureWsEventAsync() and await finalizeDebugProxyCaptureAsync() at shutdown",
+  });
+  const settings = resolveEnabledDebugProxySettings(resolved);
+  if (!settings) {
     return;
   }
-  const store = getDebugProxyCaptureStore(settings.dbPath, settings.blobDir);
-  const url = new URL(params.url);
-  const payload = persistEventPayload(store, {
-    data: params.payload,
-    contentType: "application/json",
+  const owner = resolveCaptureOwner(settings, resolveRuntimeDeps(deps), {
+    explicit: resolved !== undefined,
   });
-  store.recordEvent({
-    sessionId: settings.sessionId,
-    ts: Date.now(),
-    sourceScope: "openclaw",
+  if (owner) {
+    void captureOwnedWsEvent(params, owner, { asynchronous: false });
+  }
+}
+
+function runAsyncCapture(
+  resolved: DebugProxySettings | undefined,
+  deps: DebugProxyCaptureAsyncRuntimeDeps,
+  capture: (owner: CaptureOwner, execution: CaptureExecution) => void | Promise<void>,
+): Promise<void> {
+  try {
+    const settings = resolveEnabledDebugProxySettings(resolved);
+    if (!settings) {
+      return Promise.resolve();
+    }
+    const owner = resolveCaptureOwner(settings, resolveRuntimeDeps(deps), {
+      explicit: resolved !== undefined,
+      asynchronous: true,
+    });
+    return owner
+      ? Promise.resolve(runOwnedCapture(owner, true, (execution) => capture(owner, execution)))
+      : Promise.resolve();
+  } catch (error) {
+    const failure = createDeferredCore();
+    failure.reject(error);
+    void failure.promise.catch(() => undefined);
+    return failure.promise;
+  }
+}
+
+export function captureWsEventAsync(
+  params: WsCaptureParams,
+  resolved?: DebugProxySettings,
+  deps: DebugProxyCaptureAsyncRuntimeDeps = {},
+): Promise<void> {
+  return runAsyncCapture(resolved, deps, (owner, execution) =>
+    captureOwnedWsEvent(params, owner, execution),
+  );
+}
+
+export function captureHttpExchangeAsync(
+  params: HttpCaptureParams,
+  resolved?: DebugProxySettings,
+  deps: DebugProxyCaptureAsyncRuntimeDeps = {},
+): Promise<void> {
+  return runAsyncCapture(resolved, deps, (owner, execution) =>
+    captureOwnedHttpExchange(params, owner, execution),
+  );
+}
+
+export async function initializeDebugProxyCaptureAsync(
+  mode: string,
+  resolved?: DebugProxySettings,
+  deps: DebugProxyCaptureAsyncRuntimeDeps = {},
+): Promise<void> {
+  const settings = resolveEnabledDebugProxySettings(resolved);
+  if (!settings) {
+    return;
+  }
+  const owner = resolveCaptureOwner(settings, resolveRuntimeDeps(deps), {
+    initialize: true,
+    explicit: resolved !== undefined,
+    asynchronous: true,
+  });
+  if (!owner) {
+    return;
+  }
+  owner.maintenanceScope?.assertAdmission();
+  const session = {
+    id: settings.sessionId,
+    startedAt: Date.now(),
+    mode,
+    sourceScope: "openclaw" as const,
     sourceProcess: settings.sourceProcess,
-    protocol: protocolFromUrl(params.url),
-    direction: params.direction,
-    kind: params.kind,
-    flowId: params.flowId,
-    host: url.host,
-    path: `${url.pathname}${url.search}`,
-    closeCode: params.closeCode,
-    errorText: params.errorText,
-    metaJson: safeJsonString(params.meta),
-    ...payload,
-  });
+    proxyUrl: settings.proxyUrl,
+  };
+  await observeCaptureWrite(
+    owner,
+    runCaptureOperation(owner, (store) =>
+      sequenceCaptureWrite(owner, store, () => store.upsertSession(session)),
+    ),
+  );
+  if (owner.active) {
+    installDebugProxyGlobalFetchPatch(owner, captureInstalledFetch, deps);
+  }
+}
+
+export function prepareHttpCaptureForTransport() {
+  const owner = resolveCaptureOwnerForTransport(undefined, {}, { asynchronous: true });
+  if (!owner) {
+    return undefined;
+  }
+  const admission = owner.admission;
+  const ready = observeCaptureWrite(
+    owner,
+    getAsyncCaptureStore(owner).then(() => undefined),
+  );
+  const reserved = owner.asyncLease !== undefined;
+  return (params: HttpCaptureParams | HttpCaptureErrorParams): Promise<void> => {
+    const current = admission.current;
+    if (!current) {
+      return Promise.resolve();
+    }
+    if (!reserved) {
+      return ready;
+    }
+    return Promise.resolve(captureInstalledFetch(current, params));
+  };
 }

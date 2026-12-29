@@ -1,129 +1,254 @@
 ---
+summary: "Google Gemini setup (Gemini API key, Vertex AI, optional CLI runtime, and multimodal tools)"
 title: "Google (Gemini)"
-summary: "Google Gemini setup (API key + OAuth, image generation, media understanding, web search)"
 read_when:
   - You want to use Google Gemini models with OpenClaw
-  - You need the API key or OAuth auth flow
+  - You need Google AI Studio, Vertex AI, or Gemini CLI runtime guidance
 ---
 
-# Google (Gemini)
+The Google plugin provides Gemini models through Google AI Studio, plus image,
+video, and music generation, media understanding, text-to-speech, realtime voice,
+and web search via Gemini Grounding.
 
-The Google plugin provides access to Gemini models through Google AI Studio, plus
-image generation, media understanding (image/audio/video), and web search via
-Gemini Grounding.
+| Property         | Value                                                                                       |
+| ---------------- | ------------------------------------------------------------------------------------------- |
+| Provider         | `google`                                                                                    |
+| Auth             | Google AI Ultra plan sign-in, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`                        |
+| API              | Google Gemini API                                                                           |
+| Default model    | `google/gemini-4-carbon`                                                                    |
+| Utility model    | `google/gemini-3.5-flash-lite` unless you set [`utilityModel`](/concepts/models)            |
+| Managed cloud    | `google-vertex` with Application Default Credentials ([setup](/providers/google-vertex))    |
+| Optional runtime | `agentRuntime.id: "google-gemini-cli"` runs a configured model through the local Gemini CLI |
 
-- Provider: `google`
-- Auth: `GEMINI_API_KEY` or `GOOGLE_API_KEY`
-- API: Google Gemini API
-- Alternative provider: `google-gemini-cli` (OAuth)
+## Getting started
 
-## Quick start
+<Tabs>
+  <Tab title="Gemini API key">
+    <Steps>
+      <Step title="Get an API key">
+        Create a key in [Google AI Studio](https://aistudio.google.com/apikey). Carbon requires a paid API project.
+      </Step>
+      <Step title="Run onboarding">
+        ```bash
+        openclaw onboard --auth-choice gemini-api-key
+        ```
 
-1. Set the API key:
+        Or non-interactively:
 
-```bash
-openclaw onboard --auth-choice gemini-api-key
-```
+        ```bash
+        openclaw onboard --non-interactive --accept-risk --skip-health \
+          --mode local \
+          --auth-choice gemini-api-key \
+          --gemini-api-key "$GEMINI_API_KEY"
+        ```
+      </Step>
+      <Step title="Set a default model">
+        ```json5
+        {
+          agents: {
+            defaults: {
+              model: { primary: "google/gemini-4-carbon" },
+            },
+          },
+        }
+        ```
+      </Step>
+      <Step title="Verify the model is available">
+        ```bash
+        openclaw models list --provider google
+        ```
+      </Step>
+    </Steps>
 
-2. Set a default model:
+    `GEMINI_API_KEY` and `GOOGLE_API_KEY` are both accepted. If the Gateway runs as a daemon, make the key available to that process (for example in `~/.openclaw/.env` or via `env.shellEnv`).
 
-```json5
-{
-  agents: {
-    defaults: {
-      model: { primary: "google/gemini-3.1-pro-preview" },
-    },
-  },
-}
-```
+    With an API key, OpenClaw refreshes the text-model catalog from Gemini's `models.list` API, so new Gemini models appear without an OpenClaw release. A failed refresh keeps the last successful list.
 
-## Non-interactive example
+  </Tab>
 
-```bash
-openclaw onboard --non-interactive \
-  --mode local \
-  --auth-choice gemini-api-key \
-  --gemini-api-key "$GEMINI_API_KEY"
-```
+  <Tab title="Vertex AI (ADC)">
+    Use `google-vertex` for Google Cloud project billing and Application Default Credentials. See [Google (Vertex AI)](/providers/google-vertex).
+  </Tab>
 
-## OAuth (Gemini CLI)
+  <Tab title="Gemini CLI runtime">
+    **Advanced:** run a `google/*` model through an installed Gemini CLI using your Gemini API key profile.
 
-An alternative provider `google-gemini-cli` uses PKCE OAuth instead of an API
-key. This is an unofficial integration; some users report account
-restrictions. Use at your own risk.
+    OpenClaw does not offer Gemini CLI OAuth or Antigravity OAuth setup: [Google ended consumer Gemini CLI Login with Google access](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals), and the [Antigravity terms](https://antigravity.google/terms) prohibit third-party access.
 
-- Default model: `google-gemini-cli/gemini-3-flash-preview`
-- Alias: `gemini-cli`
-- Install prerequisite: local Gemini CLI available as `gemini`
-  - Homebrew: `brew install gemini-cli`
-  - npm: `npm install -g @google/gemini-cli`
-- Login:
+    <Steps>
+      <Step title="Configure a Gemini API key">
+        Complete the API-key setup first.
+      </Step>
+      <Step title="Install Gemini CLI">
+        ```bash
+        brew install gemini-cli
+        # or
+        npm install -g @google/gemini-cli
+        ```
 
-```bash
-openclaw models auth login --provider google-gemini-cli --set-default
-```
+        The `gemini` command must be on `PATH`.
+      </Step>
+      <Step title="Select the CLI runtime">
+        ```json5
+        {
+          agents: {
+            defaults: {
+              model: { primary: "google/gemini-3.1-pro-preview" },
+              models: {
+                "google/gemini-3.1-pro-preview": {
+                  agentRuntime: { id: "google-gemini-cli" },
+                },
+              },
+            },
+          },
+        }
+        ```
+      </Step>
+    </Steps>
 
-Environment variables:
+    See [CLI backends](/gateway/cli-backends). An existing Gemini CLI OAuth profile still works, but you cannot create or repair one. Use an API key instead. `google-gemini-cli/*` is a legacy alias for `google/*` with this runtime.
 
-- `OPENCLAW_GEMINI_OAUTH_CLIENT_ID`
-- `OPENCLAW_GEMINI_OAUTH_CLIENT_SECRET`
+  </Tab>
+</Tabs>
 
-(Or the `GEMINI_CLI_*` variants.)
+`google/gemini-3-pro-preview` is retired; use `google/gemini-4-carbon`. Re-running
+API key setup sets the primary model to `google/gemini-4-carbon`.
 
-If Gemini CLI OAuth requests fail after login, set
-`GOOGLE_CLOUD_PROJECT` or `GOOGLE_CLOUD_PROJECT_ID` on the gateway host and
-retry.
+## Google AI Ultra plan
 
-If login fails before the browser flow starts, make sure the local `gemini`
-command is installed and on `PATH`. OpenClaw supports both Homebrew installs
-and global npm installs, including common Windows/npm layouts.
+You can sign in with your Google Account to use Gemini through your Google AI
+Ultra plan, within one monthly token allowance shared by all plan models. The
+plan and a Gemini API key use the same `google/<model>` refs. Run
+`openclaw models auth login --provider google` to sign in.
 
-Gemini CLI JSON usage notes:
+OpenClaw prefers the plan when both methods are configured and never moves a
+plan request to API-key billing unless your auth order lists both. Image, video,
+and music generation, memory embeddings, audio transcription, video
+understanding, and text-to-speech need a Gemini API key.
 
-- Reply text comes from the CLI JSON `response` field.
-- Usage falls back to `stats` when the CLI leaves `usage` empty.
-- `stats.cached` is normalized into OpenClaw `cacheRead`.
-- If `stats.input` is missing, OpenClaw derives input tokens from
-  `stats.input_tokens - stats.cached`.
+- <a id="sign-in-again-every-week"></a>**Staying signed in:** see [Staying signed in](/providers/google-ai-ultra-plan#staying-signed-in).
+- <a id="sign-in-from-another-computer"></a>**Another computer:** see [Signing in from another computer](/providers/google-ai-ultra-plan#signing-in-from-another-computer).
+- <a id="sign-out-and-disconnect"></a>**Sign out and disconnect:** see [Sign out or disconnect](/providers/google-ai-ultra-plan#sign-out-or-disconnect).
+
+See the [Google AI Ultra plan guide](/providers/google-ai-ultra-plan) for setup,
+models, allowance, and troubleshooting.
+
+## Models
+
+Google names current models without the generation number, for example
+Gemini Carbon and Gemini Helium. Existing model ids such as
+`google/gemini-4-carbon` do not change.
+
+<a id="gemini-4-argon"></a>
+<a id="gemini-4-carbon"></a>
+
+### Gemini Carbon
+
+`google/gemini-4-carbon` is the default. API key setup, the `gemini` alias, and
+the `google/gemini-4` shorthand select it; on Vertex AI use
+`google-vertex/gemini-4-carbon` or `google-vertex/gemini-4`. It costs $4 input,
+$20 output, and $0.20 cached per million tokens.
+
+If you pinned `google/gemini-4-argon`, switch to Carbon.
+[Google deprecated Argon](https://ai.google.dev/gemini-api/docs/changelog#12-15-2026)
+on December 15, 2026. New projects cannot call it, and requests from existing projects run on Carbon at Carbon rates.
+
+### Other models
+
+| Model                                              | Notes                                                                                                                                                                                 |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `google/gemini-helium`                             | Gemini Helium. 1,048,576-token context, 65,536 output tokens; implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens. `google/gemini-4-helium` selects it |
+| `google/gemini-4-hydrogen`                         | 1,048,576-token context, 65,536 output tokens; implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens                                                     |
+| `google/gemini-4-neon`                             | $3 input, $15 output, $0.15 cached per million tokens                                                                                                                                 |
+| `google/gemini-3.8-flash`                          | 1,048,576-token context, 65,536 output tokens; alias `gemini-flash`                                                                                                                   |
+| `google/gemini-3.5-flash-lite`                     | Alias `gemini-flash-lite`                                                                                                                                                             |
+| `google/gemini-2.5-pro`, `google/gemini-2.5-flash` | Deprecated. Google serves them with `gemini-3.8-flash` and `gemini-3.5-flash-lite`, billed at the new rate. Configured refs are not changed                                           |
+
+See [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
 ## Capabilities
 
-| Capability             | Supported         |
-| ---------------------- | ----------------- |
-| Chat completions       | Yes               |
-| Image generation       | Yes               |
-| Music generation       | Yes               |
-| Image understanding    | Yes               |
-| Audio transcription    | Yes               |
-| Video understanding    | Yes               |
-| Web search (Grounding) | Yes               |
-| Thinking/reasoning     | Yes (Gemini 3.1+) |
-| Gemma 4 models         | Yes               |
+| Capability             | Supported                     |
+| ---------------------- | ----------------------------- |
+| Chat completions       | Yes                           |
+| Decision models        | Yes (Gemini Decision)         |
+| Image generation       | Yes                           |
+| Video generation       | Yes                           |
+| Music generation       | Yes                           |
+| Text-to-speech         | Yes                           |
+| Realtime voice         | Yes (Google Live API)         |
+| Image understanding    | Yes                           |
+| Audio transcription    | Yes (batch and streaming)     |
+| Video understanding    | Yes                           |
+| Web search (Grounding) | Yes                           |
+| Thinking/reasoning     | Yes (Gemini 2.5+ / Gemini 3+) |
+| Gemma 4 models         | Yes                           |
 
-Gemma 4 models (for example `gemma-4-26b-a4b-it`) support thinking mode. OpenClaw rewrites `thinkingBudget` to a supported Google `thinkingLevel` for Gemma 4. Setting thinking to `off` preserves thinking disabled instead of mapping to `MINIMAL`.
+<a id="mid-conversation-instructions" />
 
-## Direct Gemini cache reuse
+## Thinking
 
-For direct Gemini API runs (`api: "google-generative-ai"`), OpenClaw now
-passes a configured `cachedContent` handle through to Gemini requests.
+| Model      | Default  | Notes                                                                                                                           |
+| ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Helium     | `high`   | `minimal`, `low`, `medium`, `high`, `xhigh`. `off` sends `minimal`.                                                             |
+| Hydrogen   | `high`   | `low`, `medium`, `high`. For `xhigh`, add `thinkingLevelMap: { xhigh: "xhigh" }` to a custom `models.providers.*.models` entry. |
+| Neon       | `medium` |                                                                                                                                 |
+| Carbon     | `medium` | `low`, `medium`, `high`. Thinking cannot be disabled: `minimal` and `off` send `low`.                                           |
+| Gemini 2.5 |          | Also supports `/think adaptive`. On 2.5 Pro, thinking cannot be fully disabled.                                                 |
+| Gemma 4    |          | `off` disables thinking.                                                                                                        |
 
-- Configure per-model or global params with either
-  `cachedContent` or legacy `cached_content`
-- If both are present, `cachedContent` wins
-- Example value: `cachedContents/prebuilt-context`
-- Gemini cache-hit usage is normalized into OpenClaw `cacheRead` from
-  upstream `cachedContentTokenCount`
+If you saved `adaptive` for a Gemini 3, Gemini 4, Helium, or Gemma 4 model, `openclaw doctor --fix`
+and upgrades change it to a fixed level.
 
-Example:
+See [Thinking](/tools/thinking).
+
+## Decision models
+
+With a Gemini API key, choose Gemini Decision 1 or 2 in the
+[Decision picker](/concepts/decision-models) or set `decisionModel`:
 
 ```json5
 {
-  agents: {
-    defaults: {
-      models: {
-        "google/gemini-2.5-pro": {
-          params: {
-            cachedContent: "cachedContents/prebuilt-context",
+  agents: { defaults: { decisionModel: "google/gemini-decision-2" } },
+}
+```
+
+Switching from `google/gemini-decision-1`? [Recheck thresholds](https://ai.google.dev/gemini-api/docs/decisions-api#calibration-migration)
+on representative batches: Decision 2 uses the full 0–1 Boolean probability
+range and accounts for rating spread in Score confidence.
+
+Both models stay out of chat model pickers and run only on the Gemini Developer
+API, not Vertex AI.
+
+| Rule          | Value                                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------ |
+| Input         | Text, JSON (sent as text), or one inline PNG, JPEG, or WebP image up to 4 MiB                                |
+| Questions     | Boolean, Choice, and Score with 2 to 255 options                                                             |
+| Question keys | `[A-Za-z0-9_-]`, up to 64 characters                                                                         |
+| Instructions  | Boolean needs instructions or true/false criteria; Choice and Score default to asking which option fits best |
+| Rejections    | HTTP 400 limit and safety rejections return `unsupported-input`                                              |
+| Price         | $0.10 per million input tokens; no output charge                                                             |
+
+Decision 2 also accepts one inline audio clip, video clip, or PDF up to 4 MiB decoded.
+Pass `contractVersion: 2` with state type `audio`, `video`, or `document`.
+Use a matching base64 data URI, such as `data:audio/wav;base64,...`,
+`data:video/mp4;base64,...`, or `data:application/pdf;base64,...`.
+[Supported audio and video formats](https://aistudio.google.com/docs/decisions-api#input)
+
+## Web search
+
+The bundled `gemini` web-search provider uses Google Search grounding:
+
+```json5
+{
+  plugins: {
+    entries: {
+      google: {
+        config: {
+          webSearch: {
+            apiKey: "AIza...", // optional if GEMINI_API_KEY or models.providers.google.apiKey is set
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta", // falls back to models.providers.google.baseUrl
+            model: "gemini-3.6-flash",
           },
         },
       },
@@ -132,95 +257,359 @@ Example:
 }
 ```
 
+Key precedence: `webSearch.apiKey`, then `GEMINI_API_KEY`, then
+`models.providers.google.apiKey`. See [Gemini search](/tools/gemini-search).
+
 ## Image generation
 
-The bundled `google` image-generation provider defaults to
-`google/gemini-3.1-flash-image-preview`.
-
-- Also supports `google/gemini-3-pro-image-preview`
-- Generate: up to 4 images per request
-- Edit mode: enabled, up to 5 input images
-- Geometry controls: `size`, `aspectRatio`, and `resolution`
-
-The OAuth-only `google-gemini-cli` provider is a separate text-inference
-surface. Image generation, media understanding, and Gemini Grounding stay on
-the `google` provider id.
-
-To use Google as the default image provider:
+| Setting  | Value                                                                                                             |
+| -------- | ----------------------------------------------------------------------------------------------------------------- |
+| Default  | `google/gemini-nano-banana-2.1`                                                                                   |
+| Also     | `google/gemini-nano-banana-3`, `google/gemini-3.1-flash-image`, `google/gemini-3-pro-image`                       |
+| Generate | Up to 4 images per request                                                                                        |
+| Edit     | Up to 5 input images (14 on Nano Banana 2.1 and 3)                                                                |
+| Geometry | `size`, `aspectRatio` (plus `1:4`, `4:1`, `1:8`, `8:1` on Nano Banana 2.1 and 3), `resolution` (`1K`, `2K`, `4K`) |
 
 ```json5
 {
   agents: {
     defaults: {
-      imageGenerationModel: {
-        primary: "google/gemini-3.1-flash-image-preview",
+      mediaModels: {
+        image: {
+          primary: "google/gemini-nano-banana-2.1",
+        },
       },
     },
   },
 }
 ```
 
-See [Image Generation](/tools/image-generation) for the shared tool
-parameters, provider selection, and failover behavior.
+See [Image generation](/tools/image-generation).
 
 ## Video generation
 
-The bundled `google` plugin also registers video generation through the shared
-`video_generate` tool.
+Select `google/gemini-omni-1.2-flash` per request, as primary or as fallback. A Gemini key alone never selects Google for video.
 
-- Default video model: `google/veo-3.1-fast-generate-preview`
-- Modes: text-to-video, image-to-video, and single-video reference flows
-- Supports `aspectRatio`, `resolution`, and `audio`
-- Current duration clamp: **4 to 8 seconds**
+| Setting    | Value                                                                                                                                                             |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Access     | Paid Gemini API project ([pricing](https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash))                                                               |
+| Inputs     | Text and optionally one local image. Remote image URLs and video inputs are unsupported.                                                                          |
+| Image role | `first_frame` (default) asks Omni to start with the image, without guaranteeing a match. `reference_image` guides style and subject. `last_frame` is unsupported. |
+| Options    | `aspectRatio` (`16:9`, `9:16`), `resolution` (`360P`, `720P`, `1080P`, `4K`)                                                                                      |
+| Duration   | 3 to 15 seconds, rounded to the nearest supported value. Omni defaults to 10 seconds.                                                                             |
+| Audio      | Always generated. OpenClaw reports the `audio` option as ignored.                                                                                                 |
 
-To use Google as the default video provider:
+URI delivery stores the interaction, including prompt and reference image. Review [Google’s retention policy](https://aistudio.google.com/docs/interactions-overview#data-storage-retention) before sharing private material.
+
+Replace retired `google/veo-*` selections with Omni; OpenClaw rejects them. A custom `models.providers.google.baseUrl` must support Google's Interactions and Files APIs.
+
+To make Omni the primary video model, use this configuration.
 
 ```json5
 {
   agents: {
     defaults: {
-      videoGenerationModel: {
-        primary: "google/veo-3.1-fast-generate-preview",
+      mediaModels: {
+        video: {
+          primary: "google/gemini-omni-1.2-flash",
+        },
       },
     },
   },
 }
 ```
 
-See [Video Generation](/tools/video-generation) for the shared tool
-parameters, provider selection, and failover behavior.
+See [Video generation](/tools/video-generation).
 
 ## Music generation
 
-The bundled `google` plugin also registers music generation through the shared
-`music_generate` tool.
-
-- Default music model: `google/lyria-3-clip-preview`
-- Also supports `google/lyria-3-pro-preview`
-- Prompt controls: `lyrics` and `instrumental`
-- Output format: `mp3` by default, plus `wav` on `google/lyria-3-pro-preview`
-- Reference inputs: up to 10 images
-- Session-backed runs detach through the shared task/status flow, including `action: "status"`
-
-To use Google as the default music provider:
+| Setting    | Value                                                   |
+| ---------- | ------------------------------------------------------- |
+| Default    | `google/lyria-3-clip-preview`                           |
+| Also       | `google/lyria-3-pro-preview`, `google/lyria-4`          |
+| Prompt     | `lyrics`, `instrumental`                                |
+| Format     | `mp3` by default; `wav` on `google/lyria-3-pro-preview` |
+| References | Up to 10 images on Lyria 3; Lyria 4 takes a text prompt |
+| Status     | Check a running job with `action: "status"`             |
 
 ```json5
 {
   agents: {
     defaults: {
-      musicGenerationModel: {
-        primary: "google/lyria-3-clip-preview",
+      mediaModels: {
+        music: {
+          primary: "google/lyria-3-clip-preview",
+        },
       },
     },
   },
 }
 ```
 
-See [Music Generation](/tools/music-generation) for the shared tool
-parameters, provider selection, and failover behavior.
+See [Music generation](/tools/music-generation).
 
-## Environment note
+## Text-to-speech
 
-If the Gateway runs as a daemon (launchd/systemd), make sure `GEMINI_API_KEY`
-is available to that process (for example, in `~/.openclaw/.env` or via
-`env.shellEnv`).
+| Setting       | Value                                                                                                             |
+| ------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Default model | `gemini-3.1-flash-tts-preview`                                                                                    |
+| Other models  | `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-2.5-flash-preview-tts`, `gemini-2.5-pro-preview-tts` |
+| Default voice | `Kore`                                                                                                            |
+| Auth          | `tts.providers.google.apiKey`, `models.providers.google.apiKey`, `GEMINI_API_KEY`, or `GOOGLE_API_KEY`            |
+| Output        | WAV attachments, 48 kHz Opus voice notes (via `ffmpeg`), PCM for Talk and telephony                               |
+
+```json5
+{
+  tts: {
+    auto: "always",
+    provider: "google",
+    providers: {
+      google: {
+        model: "gemini-3.8-flash-tts",
+        speakerVoice: "Kore",
+        audioProfile: "Speak professionally with a calm tone.",
+        speakers: [
+          { speaker: "Puck", voice: "Puck", style: "bright" },
+          { speaker: "Kore", voice: "Kore", style: "whispered" },
+        ],
+      },
+    },
+  },
+}
+```
+
+| Behavior             | Gemini 3.8                                                       | Gemini 3.1 and 2.5 preview            |
+| -------------------- | ---------------------------------------------------------------- | ------------------------------------- |
+| `audioProfile`       | Style metadata, not spoken                                       | Prepended to the spoken text          |
+| `speakerName`        | Structured speaker label, not spoken                             | Prepended to the prompt text          |
+| Audio tags           | Angle brackets, such as `<laugh>` or `<short pause>`             | Square brackets, such as `[whispers]` |
+| Two-speaker dialogue | `speakers` with exactly two `{ speaker, voice, style? }` entries | Not supported                         |
+
+In a dialogue, only lines starting with a configured name and a colon
+(`Puck: Hello` or `Puck:Hello`) begin a turn; other lines belong to the current
+speaker, and text before the first label goes to the first speaker:
+
+```text
+Puck: Headphones on. <laugh> We opened it.
+Kore: It is waiting at the maintainer gate.
+```
+
+To keep tags out of the visible reply, put them in a `[[tts:text]]` block:
+
+```text
+Here is the clean reply text.
+
+[[tts:text]]<laugh> Here is the spoken version. <short pause> Enjoy.[[/tts:text]]
+```
+
+A Google Cloud API key restricted to the Gemini API works; this is not the Cloud
+Text-to-Speech API. For low-latency conversations, use realtime voice instead.
+
+## Speech-to-text
+
+For batch transcription, add `{ provider: "google", model: "gemini-transcribe-1", capabilities: ["audio"] }`
+to `tools.media.models`. Set `tools.media.audio.language` for language hints.
+Keep the default for custom prompts.
+
+[Voice Call streaming](/plugins/voice-call/realtime-and-streaming#streaming-provider-examples)
+and Talk use `gemini-transcribe-live-1`. Only confirmed transcripts trigger replies.
+
+## Realtime voice
+
+The Gemini Live API backs realtime voice for Voice Call, Google Meet, Talk, and
+Discord. During a Talk or Discord call, `talk_voice` switches to another
+prebuilt voice without losing the conversation; see
+[Discord voice changes](/channels/discord/voice-follow).
+
+| Setting               | Config path                                                         | Default                                                                               |
+| --------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Model                 | `plugins.entries.voice-call.config.realtime.providers.google.model` | `gemini-3.1-flash-live-preview`                                                       |
+| Voice                 | `...google.voice`                                                   | `Kore`                                                                                |
+| Temperature           | `...google.temperature`                                             | (unset)                                                                               |
+| VAD start sensitivity | `...google.startSensitivity`                                        | (unset)                                                                               |
+| VAD end sensitivity   | `...google.endSensitivity`                                          | (unset)                                                                               |
+| Silence duration      | `...google.silenceDurationMs`                                       | (unset)                                                                               |
+| Activity handling     | `...google.activityHandling`                                        | Google default, `start-of-activity-interrupts`                                        |
+| Turn coverage         | `...google.turnCoverage`                                            | Google default, `audio-activity-and-all-video`                                        |
+| Disable auto VAD      | `...google.automaticActivityDetectionDisabled`                      | `false`                                                                               |
+| Session resumption    | `...google.sessionResumption`                                       | `true`                                                                                |
+| Context compression   | `...google.contextWindowCompression`                                | `true`                                                                                |
+| API key               | `...google.apiKey`                                                  | Falls back to `models.providers.google.apiKey`, `GEMINI_API_KEY`, or `GOOGLE_API_KEY` |
+
+```json5
+{
+  plugins: {
+    entries: {
+      "voice-call": {
+        enabled: true,
+        config: {
+          realtime: {
+            enabled: true,
+            provider: "google",
+            providers: {
+              google: {
+                model: "gemini-3.1-flash-live-preview",
+                speakerVoice: "Kore",
+                activityHandling: "start-of-activity-interrupts",
+                turnCoverage: "audio-activity-and-all-video",
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+Leave `temperature` unset unless you need it; `0` is ignored. Prefer `thinkingLevel` to
+`thinkingBudget`.
+
+| Model                               | Notes                                                                                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gemini-3.1-flash-live-preview`     | Default. Sequential function calling                                                                                                             |
+| `gemini-3.8-live`                   | Rejects thinking config, so none is sent                                                                                                         |
+| `gemini-3.8-live-extended-thinking` | `thinkingLevel` `low`, `medium`, or `high` (`minimal` → `low`). Stop or barge-in interrupts the current reply, but the model may resume speaking |
+| `gemini-live-1`, `gemini-4-live`    | Optional proactive video; for fast replies leave `thinkingLevel` unset or `minimal`. Both ignore `thinkingBudget`                                |
+| `gemini-live-duplex-1`              | [Browser voice and camera, audio relay calls](/nodes/talk#gemini-live-duplex-1)                                                                  |
+| `gemini-4-live-translate`           | Audio interpreter                                                                                                                                |
+
+In Control UI Video Talk, the browser sends up to one JPEG frame per second
+directly to Google. Frames do not pass through the Gateway.
+
+### Gemini 4 Live: optional proactive video
+
+With a Google API key configured for [Talk](/nodes/talk), set `proactiveVideo`
+to let Gemini speak when it sees a change:
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "google",
+      model: "gemini-4-live",
+      transport: "provider-websocket",
+      providers: { google: { proactiveVideo: true } },
+    },
+  },
+}
+```
+
+This does not open the camera or override browser permission; it uses the
+existing Video Talk camera stream. Gateway relay, Phone, and Meet bridges do not
+send camera frames. Proactive video can increase usage and requires
+`turnCoverage` to include all video (the default or `all-input`). See
+[Google's proactive video guide](https://aistudio.google.com/docs/live-api/capabilities#proactive-video).
+
+### Gemini 4 Live Translate: audio interpreter
+
+Select the translation model and start an **audio** Talk session:
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "google",
+      model: "gemini-4-live-translate",
+      providers: {
+        google: {
+          targetLanguageCode: "es",
+          echoTargetLanguage: false,
+          translationInstruction: "Keep product names untranslated.",
+        },
+      },
+    },
+  },
+}
+```
+
+| Setting                  | Default                      | Meaning                                                                                                 |
+| ------------------------ | ---------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `targetLanguageCode`     | `en`                         | [Supported BCP-47 target](https://aistudio.google.com/docs/live-api/live-translate#supported-languages) |
+| `echoTargetLanguage`     | `false`                      | Repeat speech already in the target language                                                            |
+| `translationInstruction` | (unset)                      | Glossary or register guidance, applied at session setup                                                 |
+| `speakerVoice`           | (unset: mirror each speaker) | A Google preset such as `Kore`; custom voice IDs are not supported                                      |
+
+Translate takes audio only: no camera frames, text, greetings, persona, or
+function calls. Start a new session to change settings. Get each speaker's
+consent before streaming their speech or replicating their voice.
+
+## Advanced configuration
+
+<AccordionGroup>
+  <Accordion title="Gemini text interactions (stateless)">
+    On the official AI Studio endpoint, Gemini text uses Google's Interactions API with `store: false`. Gemma and custom proxies use `google-generative-ai` (GenerateContent).
+
+    Interactions ignores `cachedContent`. To use it, select GenerateContent:
+
+    ```json5
+    {
+      models: {
+        mode: "merge",
+        providers: {
+          google: {
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            api: "google-generative-ai",
+            models: [
+              {
+                id: "gemini-3.8-flash",
+                name: "Gemini Flash",
+                api: "google-generative-ai",
+                reasoning: true,
+                input: ["text", "image"],
+                contextWindow: 1048576,
+                maxTokens: 65536,
+              },
+            ],
+          },
+        },
+      },
+      agents: {
+        defaults: { model: { primary: "google/gemini-3.8-flash" } },
+      },
+    }
+    ```
+
+    A model's `api` overrides the provider's. For a proxy that supports Interactions, set `api: "google-interactions"`. Rate-limit key rotation requires the official endpoint.
+
+  </Accordion>
+
+  <Accordion title="Direct Gemini cache reuse">
+    With `api: "google-generative-ai"`, set `cachedContent` in the model's params. Hits count as `cacheRead`.
+
+    ```json5
+    {
+      agents: {
+        defaults: {
+          models: {
+            "google/gemini-3.8-flash": {
+              params: {
+                cachedContent: "cachedContents/prebuilt-context",
+              },
+            },
+          },
+        },
+      },
+    }
+    ```
+
+  </Accordion>
+
+</AccordionGroup>
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Model selection" href="/concepts/model-providers" icon="layers">
+    Choosing providers, model refs, and failover behavior.
+  </Card>
+  <Card title="Image generation" href="/tools/image-generation" icon="image">
+    Shared image tool parameters and provider selection.
+  </Card>
+  <Card title="CLI backends" href="/gateway/cli-backends" icon="terminal">
+    Gemini CLI backend setup and runtime details.
+  </Card>
+  <Card title="Voice call plugin" href="/plugins/voice-call" icon="phone">
+    Audio bridge that consumes the Gemini Live realtime voice provider.
+  </Card>
+</CardGroup>

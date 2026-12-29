@@ -1,28 +1,167 @@
 import path from "node:path";
-import type { ZodIssue } from "zod";
+import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
+import { resolvePrimaryStringValue } from "@openclaw/normalization-core/string-coerce";
+import { note } from "../../packages/terminal-core/src/note.js";
+import {
+  listAgentEntries,
+  listAgentEntriesWithSource,
+  readAgentRosterProperty,
+  tryResolveLegacyCompatibilityAgentId,
+} from "../agents/agent-scope-config.js";
+import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { CONFIG_PATH } from "../config/config.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { INCLUDE_KEY } from "../config/includes.js";
+import { logConfigWarningsOnce } from "../config/io.warnings.js";
+import { formatConfigIssueLines } from "../config/issue-format.js";
+import { getRecord } from "../config/legacy.shared.js";
+import { getAuthoredConfigSecretRef, hasUnresolvedConfigPath } from "../config/resolution-facts.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { OpenClawSchema } from "../config/zod-schema.js";
-import { note } from "../terminal/note.js";
+import { isPathInside } from "../infra/path-guards.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { resolveCliModelEntry } from "../media-understanding/resolve.js";
+import { planEffectiveModelCatalogRows } from "../model-catalog/index.js";
+import { loadInstalledPluginIndexInstallRecordsSync } from "../plugins/installed-plugin-index-records.js";
+import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import { isRecord } from "../utils.js";
+import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
+import { listQQBotConfigEntries } from "./doctor/shared/legacy-config-migrations.qqbot-account.js";
+import {
+  APPROVALS_DISABLED_SENTINEL,
+  normalizeLegacyAllowFrom,
+  resolveLegacyQQBotCommandsAllowFrom,
+} from "./doctor/shared/legacy-config-migrations.qqbot.js";
+import { createDoctorModelRefResolver } from "./doctor/shared/model-reference-resolver.js";
 
-type UnrecognizedKeysIssue = ZodIssue & {
-  code: "unrecognized_keys";
-  keys: PropertyKey[];
-};
+const configLog = createSubsystemLogger("config");
 
-function normalizeIssuePath(path: PropertyKey[]): Array<string | number> {
-  return path.filter((part): part is string | number => typeof part !== "symbol");
-}
-
-function isUnrecognizedKeysIssue(issue: ZodIssue): issue is UnrecognizedKeysIssue {
-  return issue.code === "unrecognized_keys";
-}
-
-export function formatConfigPath(parts: Array<string | number>): string {
-  if (parts.length === 0) {
-    return "<root>";
+function noteMediaCliModelWarnings(cfg: OpenClawConfig): void {
+  const models = cfg.tools?.media?.models;
+  if (!Array.isArray(models)) {
+    return;
   }
+  const warnings: string[] = [];
+  models.forEach((entry, index) => {
+    if (!entry || (entry.type ?? (entry.command ? "cli" : "provider")) !== "cli") {
+      return;
+    }
+    const resolved = resolveCliModelEntry(entry);
+    if (!resolved.ok) {
+      const field = resolved.error.reason === "cli-missing-command" ? "command" : "args";
+      warnings.push(
+        `- tools.media.models[${index}].${field}: Invalid CLI media model. ${resolved.error.message} Doctor cannot choose a command or attachment arguments; edit this entry.`,
+      );
+    }
+  });
+  if (warnings.length > 0) {
+    note(warnings.join("\n"), "Doctor warnings");
+  }
+}
+
+export function noteDoctorConfigPreflightIssues(
+  snapshot: ConfigFileSnapshot,
+  options: { invalidConfigNote?: string | false; activeRepair: boolean },
+): void {
+  const invalidConfigNote =
+    options.invalidConfigNote ?? "Config invalid; doctor will run with best-effort config.";
+  if (
+    invalidConfigNote &&
+    snapshot.exists &&
+    !snapshot.valid &&
+    !options.activeRepair &&
+    snapshot.legacyIssues.length === 0
+  ) {
+    note(invalidConfigNote, "Config");
+    noteIncludeConfinementWarning(snapshot);
+  }
+  const warnings = snapshot.warnings ?? [];
+  if (warnings.length > 0) {
+    if (process.stdout.isTTY) {
+      note(formatConfigIssueLines(warnings, "-").join("\n"), "Config warnings");
+    } else {
+      logConfigWarningsOnce({ configPath: snapshot.path, warnings, logger: configLog });
+    }
+  }
+}
+
+function collectInvalidHookTransformsDirWarnings(
+  cfg: OpenClawConfig,
+  configPath: string,
+): string[] {
+  const transformsDir = cfg.hooks?.transformsDir?.trim();
+  if (!transformsDir) {
+    return [];
+  }
+  const configDir = path.dirname(configPath);
+  const transformsRoot = path.join(configDir, "hooks", "transforms");
+  const resolved = path.isAbsolute(transformsDir)
+    ? path.resolve(transformsDir)
+    : path.resolve(transformsRoot, transformsDir);
+  if (isPathInside(transformsRoot, resolved)) {
+    return [];
+  }
+  return [
+    `- hooks.transformsDir: ${transformsDir} is outside ${transformsRoot}. Hook transform modules must live under ${transformsRoot}; move custom transforms there or remove hooks.transformsDir.`,
+  ];
+}
+
+function collectUnsupportedInternalHookEntryWarnings(cfg: OpenClawConfig): string[] {
+  return Object.entries(cfg.hooks?.internal?.entries ?? {}).flatMap(([hookKey, entry]) => {
+    if (!isRecord(entry)) {
+      return [];
+    }
+    const keys = ["handler", "module", "extraDirs", "installs"].filter((key) =>
+      Object.hasOwn(entry, key),
+    );
+    return keys.length > 0
+      ? [
+          `- hooks.internal.entries.${hookKey}: unsupported loader key${keys.length === 1 ? "" : "s"} ${keys.join(", ")} will not load hook modules. Use bootstrap-extra-files for session bootstrap content, or create a managed/workspace hook directory with HOOK.md + handler.js. Doctor cannot rewrite this automatically because per-hook entry keys are open-ended hook configuration.`,
+        ]
+      : [];
+  });
+}
+
+export function noteDoctorHookConfigWarnings(cfg: OpenClawConfig, configPath: string): void {
+  if (
+    cfg.hooks?.enabled === true &&
+    (hasUnresolvedConfigPath(cfg, "hooks.token") || getAuthoredConfigSecretRef(cfg, "hooks.token"))
+  ) {
+    note(
+      [
+        "hooks.token has an unresolved environment reference in the current Doctor environment.",
+        "External HTTP hooks are disabled on Gateway startup if its environment cannot resolve the secret; an invalid hot reload keeps the previous valid hooks configuration.",
+        "Supply the configured secret to the Gateway service environment, then reload or restart. The CLI and service environments may differ.",
+        `To leave hooks disabled explicitly, run ${formatCliCommand("openclaw config set hooks.enabled false")}.`,
+        "Doctor does not generate a replacement secret or overwrite the configured reference.",
+      ].join("\n"),
+      "Doctor warnings",
+    );
+  }
+  for (const warnings of [
+    collectInvalidHookTransformsDirWarnings(cfg, configPath),
+    collectUnsupportedInternalHookEntryWarnings(cfg),
+  ]) {
+    if (warnings.length > 0) {
+      note(sanitizeDoctorNote(warnings.join("\n")), "Doctor warnings");
+    }
+  }
+}
+
+function noteMissingDefaultAgentOwner(cfg: OpenClawConfig): void {
+  if (
+    cfg.agents?.ownership === "explicit" &&
+    listAgentEntries(cfg).length > 1 &&
+    !tryResolveLegacyCompatibilityAgentId(cfg)
+  ) {
+    note(
+      `No default agent is designated. Set a configured agent with "${formatCliCommand("openclaw config set agents.defaults.systemAgent.agentId <id>")}".`,
+      "Agent ownership",
+    );
+  }
+}
+
+function formatConfigKeyPath(parts: Array<string | number>): string {
   let out = "";
   for (const part of parts) {
     if (typeof part === "number") {
@@ -34,32 +173,28 @@ export function formatConfigPath(parts: Array<string | number>): string {
   return out || "<root>";
 }
 
-export function resolveConfigPathTarget(root: unknown, path: Array<string | number>): unknown {
+function resolveConfigPathTarget(root: unknown, pathLocal: Array<string | number>): unknown {
   let current: unknown = root;
-  for (const part of path) {
+  for (const part of pathLocal) {
     if (typeof part === "number") {
-      if (!Array.isArray(current)) {
-        return null;
-      }
-      if (part < 0 || part >= current.length) {
+      if (!Array.isArray(current) || part < 0 || part >= current.length) {
         return null;
       }
       current = current[part];
       continue;
     }
-    if (!current || typeof current !== "object" || Array.isArray(current)) {
+    if (!isRecord(current) || !(part in current)) {
       return null;
     }
-    const record = current as Record<string, unknown>;
-    if (!(part in record)) {
-      return null;
-    }
-    current = record[part];
+    current = current[part];
   }
   return current;
 }
 
-export function stripUnknownConfigKeys(config: OpenClawConfig): {
+export function stripUnknownConfigKeys(
+  config: OpenClawConfig,
+  preservedPaths: readonly (readonly string[])[] = [],
+): {
   config: OpenClawConfig;
   removed: string[];
 } {
@@ -71,43 +206,176 @@ export function stripUnknownConfigKeys(config: OpenClawConfig): {
   const next = structuredClone(config);
   const removed: string[] = [];
   for (const issue of parsed.error.issues) {
-    if (!isUnrecognizedKeysIssue(issue)) {
+    if (issue.code !== "unrecognized_keys") {
       continue;
     }
-    const issuePath = normalizeIssuePath(issue.path);
+    const issuePath = issue.path.filter((part) => typeof part !== "symbol");
     const target = resolveConfigPathTarget(next, issuePath);
-    if (!target || typeof target !== "object" || Array.isArray(target)) {
+    if (!isRecord(target)) {
       continue;
     }
-    const record = target as Record<string, unknown>;
     for (const key of issue.keys) {
-      if (typeof key !== "string" || !(key in record)) {
+      if (!(key in target)) {
         continue;
       }
-      delete record[key];
-      removed.push(formatConfigPath([...issuePath, key]));
+      if (key === INCLUDE_KEY) {
+        continue;
+      }
+      const keyPath = [...issuePath, key].map(String);
+      if (
+        (key === "heartbeat" && issuePath[0] === "agents") ||
+        (key === "heartbeatVisibility" && issuePath[0] === "channels") ||
+        preservedPaths.some((retained) =>
+          retained.slice(0, keyPath.length).every((part, index) => keyPath[index] === part),
+        )
+      ) {
+        continue;
+      }
+      delete target[key];
+      removed.push(formatConfigKeyPath([...issuePath, key]));
     }
   }
 
   return { config: next, removed };
 }
 
-export function noteOpencodeProviderOverrides(cfg: OpenClawConfig): void {
+export async function noteConfigAdvisories(
+  cfg: OpenClawConfig,
+  runWithCurrentPluginMetadata: <T>(config: OpenClawConfig, run: () => T) => T,
+): Promise<void> {
+  const configuredOpencodePluginIds = [
+    cfg.models?.providers?.opencode || cfg.models?.providers?.["opencode-zen"]
+      ? "opencode"
+      : undefined,
+    cfg.models?.providers?.["opencode-go"] ? "opencode-go" : undefined,
+  ].filter((pluginId): pluginId is string => pluginId !== undefined);
+  let activeOpencodePluginIds: string[] = [];
+  if (configuredOpencodePluginIds.length > 0) {
+    const { resolveEnabledProviderPluginIds } = await import("../plugins/providers.js");
+    activeOpencodePluginIds = runWithCurrentPluginMetadata(cfg, () =>
+      resolveEnabledProviderPluginIds({ config: cfg, onlyPluginIds: configuredOpencodePluginIds }),
+    );
+  }
+  noteOpencodeProviderOverrides(cfg, {
+    opencodePluginActive: activeOpencodePluginIds.includes("opencode"),
+    opencodeGoPluginActive: activeOpencodePluginIds.includes("opencode-go"),
+  });
+  noteImplicitFallbackClobberWarnings(cfg);
+  noteSandboxOriginProxyWarning(cfg);
+  noteMcpOriginWarning(cfg);
+  noteMediaCliModelWarnings(cfg);
+  noteMissingDefaultAgentOwner(cfg);
+  noteQQBotRestrictedTools(cfg);
+  noteQQBotSilentAccounts(cfg);
+  noteDeprecatedConfiguredModels(cfg, runWithCurrentPluginMetadata);
+}
+
+function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
+  const paths = listQQBotConfigEntries(getRecord(cfg.channels?.qqbot) ?? {}).flatMap((item) => {
+    const accountId = item.aliasSuffix ?? "default";
+    const disabled = isChannelAccountExplicitlyDisabled({ cfg, channel: "qqbot", accountId });
+    const appId = item.entry.appId || (!item.aliasSuffix && process.env.QQBOT_APP_ID?.trim());
+    const active = !disabled && appId && item.aliasSuffix !== "default";
+    const groups = (active ? getRecord(item.entry.groups) : undefined) ?? {};
+    const policy = (id: string) => getRecord(groups[id])?.toolPolicy;
+    const effective = (id: string) => policy(id.toLowerCase()) ?? policy("*") ?? "restricted";
+    return Object.keys(groups)
+      .filter((id) => policy(id) === "restricted" && effective(id) === "restricted")
+      .map((id) => `${item.path}.groups.${id}`);
+  });
+  const plugin = paths[0] && loadInstalledPluginIndexInstallRecordsSync()["openclaw-qqbot"];
+  const version = (plugin && (plugin.resolvedVersion ?? plugin.version)) ?? "";
+  if (["2.0.1", "2.0.2", "2.0.3", "2.0.4", "2.0.5"].includes(version)) {
+    const wildcard = paths.some((entry) => entry.endsWith(".*"))
+      ? ' Under "*", "none" applies to every group without its own toolPolicy; to change one group only, set it under that group\'s ID.'
+      : "";
+    const text = `- toolPolicy "restricted" doesn't block any tools with the installed QQBot plugin ${version}: ${paths.join(", ")}. To turn tools off for messages in a group, use "none". If the group ID has uppercase letters, set it under the lowercase ID too.${wildcard} Automations created in a group with "none" stop working; recreate them in another chat.`;
+    note(sanitizeDoctorNote(text), "Doctor warnings");
+  }
+}
+
+function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
+  const qqbot = getRecord(cfg.channels?.qqbot) ?? {};
+  const accounts = listQQBotConfigEntries(qqbot).filter(
+    ({ entry, aliasSuffix }) =>
+      aliasSuffix !== "default" &&
+      entry.enabled !== false &&
+      (entry.appId || (!aliasSuffix && process.env.QQBOT_APP_ID?.trim())),
+  );
+  const off = qqbot.enabled === false;
+  const ids = off ? accounts.flatMap(({ aliasSuffix }) => aliasSuffix ?? []) : [];
+  if (ids.length > 0) {
+    const many = ids.length > 1;
+    const text = `QQBot is off, so its other ${many ? "accounts" : "account"} (${ids.join(", ")}) ${many ? "are" : "is"} off too. To run ${many ? "them" : "it"} without the main account: 1. If channels.qqbot.appId or channels.qqbot.clientSecret is set, save it somewhere safe, then remove it from the config. 2. If QQBOT_APP_ID is set for the Gateway, remove it, or the main account may start again. 3. Set channels.qqbot.enabled to true and restart the Gateway.`;
+    note(sanitizeDoctorNote(text), "QQBot");
+    return;
+  }
+  const limited = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
+  for (const { entry, path: entryPath } of accounts) {
+    const [first, second] = normalizeLegacyAllowFrom(entry.allowFrom);
+    const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
+    if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
+      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${limited ? ` Doctor removes them again if commands.allowFrom doesn't name them for QQBot. If they're missing there, add them to commands.allowFrom.qqbot; if that list doesn't exist yet, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+  }
+}
+
+function noteDeprecatedConfiguredModels(
+  cfg: OpenClawConfig,
+  runWithCurrentPluginMetadata: <T>(config: OpenClawConfig, run: () => T) => T,
+): void {
+  const resolve = createDoctorModelRefResolver(cfg);
+  const pathsByRef = new Map<string, string[]>();
+  for (const ref of collectConfiguredModelRefs(cfg)) {
+    const agentId = /^agents\.entries\.([^.]+)\./u.exec(ref.path)?.[1];
+    const modelRef = resolve(ref.value, agentId);
+    if (modelRef) {
+      pathsByRef.set(modelRef, [...(pathsByRef.get(modelRef) ?? []), ref.path]);
+    }
+  }
+  if (pathsByRef.size === 0) {
+    return;
+  }
+  const { rows } = runWithCurrentPluginMetadata(cfg, () =>
+    planEffectiveModelCatalogRows({
+      registry: loadManifestMetadataSnapshot({ config: cfg, env: process.env }).manifestRegistry,
+      config: cfg,
+      providerFilters: [
+        ...new Set([...pathsByRef.keys()].map((ref) => ref.slice(0, ref.indexOf("/")))),
+      ],
+    }),
+  );
+  const warnings: string[] = [];
+  for (const row of rows) {
+    const paths = pathsByRef.get(`${row.provider}/${row.id}`);
+    if (paths && row.status === "deprecated") {
+      const reason =
+        row.statusReason ??
+        (row.replacedBy
+          ? `This model is deprecated. Consider ${row.provider}/${row.replacedBy}.`
+          : "This model is deprecated. Choose a replacement model.");
+      warnings.push(`- ${row.provider}/${row.id} (${paths.join(", ")}): ${reason}`);
+    }
+  }
+  if (warnings.length > 0) {
+    note(sanitizeDoctorNote(warnings.join("\n")), "Doctor warnings");
+  }
+}
+
+function noteOpencodeProviderOverrides(
+  cfg: OpenClawConfig,
+  options: { opencodePluginActive?: boolean; opencodeGoPluginActive?: boolean } = {},
+): void {
   const providers = cfg.models?.providers;
   if (!providers) {
     return;
   }
 
-  const overrides: string[] = [];
-  if (providers.opencode) {
-    overrides.push("opencode");
-  }
-  if (providers["opencode-zen"]) {
-    overrides.push("opencode-zen");
-  }
-  if (providers["opencode-go"]) {
-    overrides.push("opencode-go");
-  }
+  const overrides = [
+    ...(options.opencodePluginActive === true ? ["opencode", "opencode-zen"] : []),
+    ...(options.opencodeGoPluginActive === true ? ["opencode-go"] : []),
+  ].filter((id) => providers[id]);
   if (overrides.length === 0) {
     return;
   }
@@ -120,7 +388,7 @@ export function noteOpencodeProviderOverrides(cfg: OpenClawConfig): void {
         ? providerEntry.api
         : undefined;
     return [
-      `- models.providers.${id} is set; this overrides the built-in ${providerLabel} catalog.`,
+      `- models.providers.${id} is set; this overrides the plugin-provided ${providerLabel} catalog.`,
       api ? `- models.providers.${id}.api=${api}` : null,
     ].filter((line): line is string => Boolean(line));
   });
@@ -131,7 +399,67 @@ export function noteOpencodeProviderOverrides(cfg: OpenClawConfig): void {
   note(lines.join("\n"), "OpenCode");
 }
 
-export function noteIncludeConfinementWarning(snapshot: {
+function isImplicitFallbackClobber(model: unknown): boolean {
+  const primary = resolvePrimaryStringValue(model);
+  if (typeof model === "string") {
+    return primary !== undefined;
+  }
+  if (isRecord(model)) {
+    return (
+      Object.hasOwn(model, "primary") && !Object.hasOwn(model, "fallbacks") && primary !== undefined
+    );
+  }
+  return false;
+}
+
+function noteImplicitFallbackClobberWarnings(cfg: unknown): void {
+  const agents = isRecord(cfg) && isRecord(cfg.agents) ? cfg.agents : undefined;
+  const defaults = isRecord(agents?.defaults) ? agents.defaults : undefined;
+  const model = defaults?.model;
+  const defaultFallbacks = isRecord(model) && Array.isArray(model.fallbacks) ? model.fallbacks : [];
+  if (defaultFallbacks.length === 0) {
+    return;
+  }
+  const roster = readAgentRosterProperty(cfg);
+  const rosterConfig =
+    roster?.kind === "entries" && isRecord(roster.value)
+      ? { agents: { entries: roster.value } }
+      : roster?.kind === "list" && Array.isArray(roster.value)
+        ? { agents: { list: roster.value } }
+        : undefined;
+  if (!rosterConfig) {
+    return;
+  }
+  const warnings: string[] = [];
+  for (const { entry: agent, source } of listAgentEntriesWithSource(rosterConfig)) {
+    if (!agent || !isImplicitFallbackClobber(agent.model)) {
+      continue;
+    }
+    const id = agent.id?.trim() || (source.kind === "list" ? String(source.index) : source.key);
+    const primary = resolvePrimaryStringValue(agent.model);
+    const location =
+      source.kind === "entries"
+        ? `agents.entries.${source.key}.model`
+        : `agents.list[${source.index}].model (id=${id})`;
+    const modelStr =
+      typeof agent.model === "string" ? `"${agent.model}"` : `{ primary: "${primary}" }`;
+    const shape =
+      typeof agent.model === "string"
+        ? "bare string with no fallbacks"
+        : 'object with no explicit "fallbacks" key';
+    warnings.push(
+      [
+        `- ${location} is ${modelStr}, a ${shape}. At runtime this clobbers agents.defaults.model.fallbacks (${defaultFallbacks.join(", ")}), leaving the agent with no fallbacks.`,
+        `  Fix: add "fallbacks": [...] to inherit or override, or "fallbacks": [] to explicitly disable.`,
+      ].join("\n"),
+    );
+  }
+  if (warnings.length > 0) {
+    note(warnings.join("\n"), "Doctor warnings");
+  }
+}
+
+function noteIncludeConfinementWarning(snapshot: {
   path?: string | null;
   issues?: Array<{ message: string }>;
 }): void {
@@ -150,6 +478,36 @@ export function noteIncludeConfinementWarning(snapshot: {
       `- $include paths must stay under: ${configRoot}`,
       '- Move shared include files under that directory and update to relative paths like "./shared/common.json".',
       `- Error: ${includeIssue.message}`,
+    ].join("\n"),
+    "Doctor warnings",
+  );
+}
+
+function noteSandboxOriginProxyWarning(cfg: OpenClawConfig): void {
+  if (cfg.gateway?.auth?.mode !== "trusted-proxy" || cfg.mcp?.apps?.sandboxOrigin) {
+    return;
+  }
+  note(
+    [
+      '- gateway.auth.mode is "trusted-proxy" but mcp.apps.sandboxOrigin is not set.',
+      "  Dashboard widgets and MCP apps render from a separate sandbox listener (gateway port + 1). If your proxy or tunnel does not also route that port, widget frames cannot load.",
+      "  Check: either route the sandbox port through your proxy, or set mcp.apps.sandboxOrigin to a dedicated public origin routed to the sandbox listener (see docs/cli/mcp/apps.md).",
+    ].join("\n"),
+    "Doctor warnings",
+  );
+}
+
+function noteMcpOriginWarning(cfg: OpenClawConfig): void {
+  const hasPerRequesterOAuth = Object.values(cfg.mcp?.servers ?? {}).some(
+    (server) => server.oauth?.identity === "per-requester",
+  );
+  if (!hasPerRequesterOAuth || cfg.gateway?.publicOrigin) {
+    return;
+  }
+  note(
+    [
+      '- An MCP server uses oauth.identity "per-requester", but gateway.publicOrigin is not set.',
+      "  Set gateway.publicOrigin to the externally reachable Gateway origin so senders can complete MCP sign-in.",
     ].join("\n"),
     "Doctor warnings",
   );

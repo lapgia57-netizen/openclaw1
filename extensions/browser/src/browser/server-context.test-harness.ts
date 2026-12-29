@@ -15,6 +15,7 @@ export function makeBrowserProfile(
     cdpPort: 18800,
     color: "#FF4500",
     driver: "openclaw",
+    headless: false,
     attachOnly: false,
     ...overrides,
   };
@@ -25,31 +26,48 @@ export function makeBrowserServerState(params?: {
   resolvedOverrides?: Partial<BrowserServerState["resolved"]>;
 }): BrowserServerState {
   const profile = params?.profile ?? makeBrowserProfile();
+  const resolvedBase: BrowserServerState["resolved"] = {
+    enabled: true,
+    controlPort: 18791,
+    cdpProtocol: "http",
+    cdpHost: profile.cdpHost,
+    cdpIsLoopback: profile.cdpIsLoopback,
+    cdpPortRangeStart: 18800,
+    cdpPortRangeEnd: 18810,
+    extensionRelayDefaultPort: 18808,
+    extensionRelayPorts: {},
+    extensionRelay: { allowLegacyAuth: true },
+    extensionRelayInternalTokens: {},
+    evaluateEnabled: false,
+    remoteCdpTimeoutMs: 1500,
+    remoteCdpHandshakeTimeoutMs: 3000,
+    localLaunchTimeoutMs: 15_000,
+    localCdpReadyTimeoutMs: 8_000,
+    actionTimeoutMs: 60_000,
+    extraArgs: [],
+    color: profile.color,
+    headless: true,
+    noSandbox: false,
+    attachOnly: false,
+    ssrfPolicy: { allowPrivateNetwork: true },
+    tabCleanup: {
+      enabled: true,
+      idleMinutes: 120,
+      maxTabsPerSession: 8,
+      sweepMinutes: 5,
+    },
+    defaultProfile: profile.name,
+    profiles: {
+      [profile.name]: profile,
+    },
+  };
   return {
-    server: null as any,
+    server: null as unknown as BrowserServerState["server"],
     port: 0,
     resolved: {
-      enabled: true,
-      controlPort: 18791,
-      cdpProtocol: "http",
-      cdpHost: profile.cdpHost,
-      cdpIsLoopback: profile.cdpIsLoopback,
-      cdpPortRangeStart: 18800,
-      cdpPortRangeEnd: 18810,
-      evaluateEnabled: false,
-      remoteCdpTimeoutMs: 1500,
-      remoteCdpHandshakeTimeoutMs: 3000,
-      extraArgs: [],
-      color: profile.color,
-      headless: true,
-      noSandbox: false,
-      attachOnly: false,
-      ssrfPolicy: { allowPrivateNetwork: true },
-      defaultProfile: profile.name,
-      profiles: {
-        [profile.name]: profile,
-      },
+      ...resolvedBase,
       ...params?.resolvedOverrides,
+      tabCleanup: params?.resolvedOverrides?.tabCleanup ?? resolvedBase.tabCleanup,
     },
     profiles: new Map(),
   };
@@ -60,12 +78,13 @@ export function mockLaunchedChrome(
   pid: number,
 ) {
   const proc = new EventEmitter() as unknown as ChildProcessWithoutNullStreams;
-  launchOpenClawChrome.mockResolvedValue({
+  const running: RunningChrome = {
     pid,
     exe: { kind: "chromium", path: "/usr/bin/chromium" },
     userDataDir: "/tmp/openclaw-test",
     cdpPort: 18800,
-    startedAt: Date.now(),
     proc,
-  });
+  };
+  launchOpenClawChrome.mockResolvedValue(running);
+  return running;
 }

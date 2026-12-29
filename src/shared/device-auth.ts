@@ -1,3 +1,5 @@
+import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+
 export type DeviceAuthEntry = {
   token: string;
   role: string;
@@ -15,17 +17,8 @@ export function normalizeDeviceAuthRole(role: string): string {
   return role.trim();
 }
 
-export function normalizeDeviceAuthScopes(scopes: string[] | undefined): string[] {
-  if (!Array.isArray(scopes)) {
-    return [];
-  }
-  const out = new Set<string>();
-  for (const scope of scopes) {
-    const trimmed = scope.trim();
-    if (trimmed) {
-      out.add(trimmed);
-    }
-  }
+export function normalizeDeviceAuthScopes(scopes: readonly unknown[] | undefined): string[] {
+  const out = new Set(normalizeTrimmedStringList(scopes));
   if (out.has("operator.admin")) {
     out.add("operator.read");
     out.add("operator.write");

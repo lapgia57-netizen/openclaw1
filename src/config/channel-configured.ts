@@ -1,10 +1,12 @@
 import { getBootstrapChannelPlugin } from "../channels/plugins/bootstrap-registry.js";
-import { hasBundledChannelConfiguredState } from "../channels/plugins/configured-state.js";
-import { hasBundledChannelPersistedAuthState } from "../channels/plugins/persisted-auth-state.js";
+import {
+  hasBundledChannelPackageState,
+  listBundledChannelIdsForPackageState,
+} from "../channels/plugins/package-state-probes.js";
 import {
   hasMeaningfulChannelConfigShallow,
   resolveChannelConfigRecord,
-} from "./channel-configured-shared.js";
+} from "./channel-config-activation.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
 export function isChannelConfigured(
@@ -12,15 +14,11 @@ export function isChannelConfigured(
   channelId: string,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  if (hasMeaningfulChannelConfigShallow(resolveChannelConfigRecord(cfg, channelId))) {
+  if (hasMeaningfulChannelConfigShallow(resolveChannelConfigRecord(cfg, channelId), channelId)) {
     return true;
   }
-  if (hasBundledChannelConfiguredState({ channelId, cfg, env })) {
-    return true;
-  }
-  const pluginPersistedAuthState = hasBundledChannelPersistedAuthState({ channelId, cfg, env });
-  if (pluginPersistedAuthState) {
-    return true;
+  if (listBundledChannelIdsForPackageState("configuredState").includes(channelId.trim())) {
+    return hasBundledChannelPackageState({ metadataKey: "configuredState", channelId, cfg, env });
   }
   const plugin = getBootstrapChannelPlugin(channelId);
   return Boolean(plugin?.config?.hasConfiguredState?.({ cfg, env }));

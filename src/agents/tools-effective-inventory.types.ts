@@ -1,38 +1,26 @@
+import type { ReplyToMode } from "../config/types.base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
+import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import type { SandboxToolPolicy } from "./sandbox/types.js";
 
-export type EffectiveToolSource = "core" | "plugin" | "channel";
-
-export type EffectiveToolInventoryEntry = {
-  id: string;
-  label: string;
-  description: string;
-  rawDescription: string;
-  source: EffectiveToolSource;
-  pluginId?: string;
-  channelId?: string;
-};
-
-export type EffectiveToolInventoryGroup = {
-  id: EffectiveToolSource;
-  label: string;
-  source: EffectiveToolSource;
-  tools: EffectiveToolInventoryEntry[];
-};
-
-export type EffectiveToolInventoryResult = {
-  agentId: string;
-  profile: string;
-  groups: EffectiveToolInventoryGroup[];
-};
+export type {
+  ToolsEffectiveEntry as EffectiveToolInventoryEntry,
+  ToolsEffectiveGroup as EffectiveToolInventoryGroup,
+  ToolsEffectiveNotice as EffectiveToolInventoryNotice,
+  ToolsEffectiveResult as EffectiveToolInventoryResult,
+} from "../../packages/gateway-protocol/src/schema/tools-catalog.js";
 
 export type ResolveEffectiveToolInventoryParams = {
   cfg: OpenClawConfig;
+  conversationCapabilityProfile?: ResolvedConversationCapabilityProfile;
+  sandboxToolPolicy?: SandboxToolPolicy;
   agentId?: string;
   sessionKey?: string;
+  sessionId?: string;
   workspaceDir?: string;
   agentDir?: string;
   messageProvider?: string;
-  senderIsOwner?: boolean;
   senderId?: string | null;
   senderName?: string | null;
   senderUsername?: string | null;
@@ -40,13 +28,19 @@ export type ResolveEffectiveToolInventoryParams = {
   accountId?: string | null;
   modelProvider?: string;
   modelId?: string;
+  agentRuntime?: string;
+  modelApi?: string | null;
+  runtimeModel?: ProviderRuntimeModel;
   currentChannelId?: string;
   currentThreadTs?: string;
   currentMessageId?: string | number;
   groupId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
-  replyToMode?: "off" | "first" | "all" | "batched";
+  replyToMode?: ReplyToMode;
+  webSearchEnabled?: boolean;
+  githubPublicationAvailable?: boolean;
+  sessionProjectMoveEligible?: boolean;
   modelHasVision?: boolean;
   requireExplicitMessageTarget?: boolean;
   disableMessageTool?: boolean;

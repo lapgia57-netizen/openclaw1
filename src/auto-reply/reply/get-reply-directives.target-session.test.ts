@@ -1,382 +1,218 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { importFreshModule } from "../../../test/helpers/import-fresh.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions.js";
-import type { TemplateContext } from "../templating.js";
+import { SessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
+import {
+  MODEL_SELECTION_LOCKED_MESSAGE,
+  ModelSelectionLockedError,
+} from "../../sessions/model-overrides.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { getReplyPayloadMetadata } from "../reply-payload.js";
+import type { FinalizedTemplateContext as TemplateContext } from "../templating.js";
+import * as directiveOverrides from "./get-reply-directives-apply.js";
+import { routeReplyDirectivesForTest } from "./get-reply-directives-routing.test-support.js";
+import { resolveReplyDirectives } from "./get-reply-directives.js";
+import {
+  expectContinueResult,
+  makeSessionEntry,
+  mockCallInput,
+  replyDirectiveParams,
+} from "./get-reply-directives.target-session.test-helpers.js";
+import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
+import * as groups from "./groups.js";
+import * as modelSelection from "./model-selection.js";
+import { createModelSelectionStateFixture } from "./model-selection.test-support.js";
+import {
+  REPLY_OPERATION_RUN_STATE,
+  type ReplyOperationRunState,
+} from "./reply-operation-run-state.js";
 import { buildTestCtx } from "./test-ctx.js";
 
-const mocks = vi.hoisted(() => ({
-  createModelSelectionState: vi.fn(),
-  applyInlineDirectiveOverrides: vi.fn(),
-  resolveFastModeState: vi.fn(),
-  resolveReplyExecOverrides: vi.fn(),
-}));
-
-function makeSessionEntry(overrides: Partial<SessionEntry> = {}): SessionEntry {
+// mock-isolation: Supply synthetic directive facts while keeping the application predicates real.
+vi.mock("./directive-handling.parse.js", async (importOriginal) => {
+  const { parseInlineDirectivesForTargetSessionTest } =
+    await import("./get-reply-directives.target-session.test-helpers.js");
   return {
-    sessionId: "session-id",
-    updatedAt: Date.now(),
-    ...overrides,
+    ...(await importOriginal<typeof import("./directive-handling.parse.js")>()),
+    parseInlineSessionDirectives: parseInlineDirectivesForTargetSessionTest,
   };
-}
+});
 
-function makeTypingController() {
-  return {
-    onReplyStart: async () => {},
-    startTypingLoop: async () => {},
-    startTypingOnText: async () => {},
-    refreshTypingTtl: () => {},
-    isActive: () => false,
-    markRunComplete: () => {},
-    markDispatchIdle: () => {},
-    cleanup: vi.fn(),
-  };
-}
-
-async function loadResolveReplyDirectivesForTest() {
-  vi.resetModules();
-  vi.doMock("../../agents/agent-scope.js", () => ({
-    listAgentEntries: vi.fn(() => []),
-  }));
-  vi.doMock("../../agents/defaults.js", () => ({
-    DEFAULT_CONTEXT_TOKENS: 8192,
-  }));
-  vi.doMock("../../agents/fast-mode.js", () => ({
-    resolveFastModeState: (...args: unknown[]) => mocks.resolveFastModeState(...args),
-  }));
-  vi.doMock("../../agents/sandbox/runtime-status.js", () => ({
-    resolveSandboxRuntimeStatus: vi.fn(() => ({ sandboxed: false })),
-  }));
-  vi.doMock("../../routing/session-key.js", () => ({
-    normalizeAgentId: (value: string) => value,
-  }));
-  vi.doMock("../commands-text-routing.js", () => ({
-    shouldHandleTextCommands: vi.fn(() => false),
-  }));
-  vi.doMock("./commands-context.js", () => ({
-    buildCommandContext: vi.fn(() => ({
-      surface: "whatsapp",
-      channel: "whatsapp",
-      channelId: "whatsapp",
-      ownerList: [],
-      senderIsOwner: false,
-      isAuthorizedSender: false,
-      senderId: undefined,
-      abortKey: "abort-key",
-      rawBodyNormalized: "hello",
-      commandBodyNormalized: "hello",
-      from: "whatsapp:+1000",
-      to: "whatsapp:+2000",
-    })),
-  }));
-  vi.doMock("./directive-handling.parse.js", () => ({
-    parseInlineDirectives: vi.fn((body: string) => ({
-      cleaned: body,
-      hasThinkDirective: false,
-      hasVerboseDirective: false,
-      hasFastDirective: false,
-      hasReasoningDirective: false,
-      hasElevatedDirective: false,
-      hasExecDirective: false,
-      hasModelDirective: false,
-      hasQueueDirective: false,
-      hasStatusDirective: false,
-      queueReset: false,
-      thinkLevel: undefined,
-      verboseLevel: undefined,
-      fastMode: undefined,
-      reasoningLevel: undefined,
-      elevatedLevel: undefined,
-      rawElevatedLevel: undefined,
-      rawModelDirective: undefined,
-      execSecurity: undefined,
-    })),
-  }));
-  vi.doMock("./get-reply-directive-aliases.js", () => ({
-    reserveSkillCommandNames: vi.fn(),
-    resolveConfiguredDirectiveAliases: vi.fn(() => []),
-  }));
-  vi.doMock("./get-reply-directives-apply.js", () => ({
-    applyInlineDirectiveOverrides: (...args: unknown[]) =>
-      mocks.applyInlineDirectiveOverrides(...args),
-  }));
-  vi.doMock("./get-reply-exec-overrides.js", () => ({
-    resolveReplyExecOverrides: (...args: unknown[]) => mocks.resolveReplyExecOverrides(...args),
-  }));
-  vi.doMock("./get-reply-fast-path.js", () => ({
-    shouldUseReplyFastTestRuntime: vi.fn(() => false),
-  }));
-  vi.doMock("./groups.js", () => ({
-    defaultGroupActivation: vi.fn(() => "always"),
-    resolveGroupRequireMention: vi.fn(async () => false),
-  }));
-  vi.doMock("./model-selection.js", () => ({
-    createFastTestModelSelectionState: vi.fn(),
-    createModelSelectionState: (...args: unknown[]) => mocks.createModelSelectionState(...args),
-    resolveContextTokens: vi.fn(() => 4096),
-  }));
-  vi.doMock("./reply-elevated.js", () => ({
-    formatElevatedUnavailableMessage: vi.fn(() => "elevated unavailable"),
-    resolveElevatedPermissions: vi.fn(() => ({
-      enabled: true,
-      allowed: true,
-      failures: [],
-    })),
-  }));
-  return await importFreshModule<typeof import("./get-reply-directives.js")>(
-    import.meta.url,
-    "./get-reply-directives.js",
-  );
+async function resolveHelloWithModelDefaults(params: {
+  body?: string;
+  sessionEntry?: SessionEntry;
+  sessionStore?: Record<string, SessionEntry>;
+  agentCfg?: { reasoningDefault?: "off" | "on" | "stream" };
+  commandAuthorized?: boolean;
+  ctx?: Parameters<typeof buildTestCtx>[0];
+  sessionCtx?: Partial<TemplateContext>;
+  opts?: Parameters<typeof resolveReplyDirectives>[0]["opts"];
+  modelError?: unknown;
+}) {
+  const body = params.body ?? "hello";
+  const ctx = buildTestCtx({
+    Body: body,
+    CommandBody: body,
+    CommandAuthorized: params.commandAuthorized ?? false,
+    ...params.ctx,
+  });
+  const input = replyDirectiveParams({
+    ctx,
+    cfg: withFastReplyConfig({ commands: { text: true } }),
+    sessionCtx: { ...ctx, ...params.sessionCtx },
+    sessionEntry: params.sessionEntry ?? makeSessionEntry(),
+    sessionStore: params.sessionStore ?? {},
+    agentCfg: params.agentCfg ?? {},
+    commandAuthorized: ctx.CommandAuthorized,
+    triggerBodyNormalized: ctx.commandText,
+    opts: params.opts,
+  });
+  const resolveDefaultReasoningLevel = vi.fn(async () => "on" as const);
+  const selectModel = vi.spyOn(modelSelection, "createModelSelectionState");
+  if (params.modelError) {
+    selectModel.mockRejectedValueOnce(params.modelError);
+  } else {
+    selectModel.mockResolvedValueOnce({
+      ...createModelSelectionStateFixture(input),
+      resolveDefaultReasoningLevel,
+    });
+  }
+  const result = await resolveReplyDirectives(input);
+  return { result, resolveDefaultReasoningLevel, typing: input.typing, selectModel };
 }
 
 describe("resolveReplyDirectives", () => {
-  beforeEach(() => {
-    mocks.createModelSelectionState.mockReset();
-    mocks.applyInlineDirectiveOverrides.mockReset();
-    mocks.resolveFastModeState.mockReset();
-    mocks.resolveReplyExecOverrides.mockReset();
+  afterEach(() => vi.restoreAllMocks());
 
-    mocks.createModelSelectionState.mockResolvedValue({
-      provider: "openai",
-      model: "gpt-4o-mini",
-      allowedModelKeys: new Set<string>(),
-      allowedModelCatalog: [],
-      resetModelOverride: false,
-      resolveDefaultThinkingLevel: vi.fn(async () => "off"),
-      resolveDefaultReasoningLevel: vi.fn(async () => "off"),
-    });
-    mocks.applyInlineDirectiveOverrides.mockImplementation(async (params) => ({
-      kind: "continue",
-      directives: params.directives,
-      provider: params.provider,
-      model: params.model,
-      contextTokens: params.contextTokens,
-    }));
-    mocks.resolveFastModeState.mockImplementation(({ sessionEntry }) => ({
-      enabled: sessionEntry?.sessionId === "target-session",
-    }));
-    mocks.resolveReplyExecOverrides.mockReturnValue(undefined);
-  });
-
-  it("prefers the target session entry from sessionStore for directive state", async () => {
-    const { resolveReplyDirectives } = await loadResolveReplyDirectivesForTest();
-    const wrapperSessionEntry = makeSessionEntry({
-      sessionId: "wrapper-session",
-      thinkingLevel: "low",
-      verboseLevel: "off",
-      reasoningLevel: "off",
-      elevatedLevel: "off",
-      parentSessionKey: "wrapper-parent",
-    });
+  it("passes persisted session identity into system-event group activation resolution", async () => {
+    const requireMention = vi.spyOn(groups, "resolveGroupRequireMention").mockResolvedValue(false);
+    const wrapperSessionEntry = makeSessionEntry({ sessionId: "wrapper-session" });
     const targetSessionEntry = makeSessionEntry({
       sessionId: "target-session",
-      thinkingLevel: "high",
-      verboseLevel: "full",
-      reasoningLevel: "high",
-      elevatedLevel: "on",
-      parentSessionKey: "target-parent",
+      chatType: "channel",
+      groupId: "C123",
+      delivery: normalizeSessionDeliveryState({ context: { channel: "slack", to: "C123" } }),
     });
 
-    const result = await resolveReplyDirectives({
-      ctx: buildTestCtx({
-        Body: "hello",
-        CommandBody: "hello",
-        ParentSessionKey: "ctx-parent",
-      }),
-      cfg: {},
-      agentId: "main",
-      agentDir: "/tmp/main-agent",
-      workspaceDir: "/tmp",
-      agentCfg: {},
-      sessionCtx: {
-        Body: "hello",
-        BodyStripped: "hello",
-        BodyForAgent: "hello",
-        CommandBody: "hello",
-        Provider: "whatsapp",
-      } as TemplateContext,
+    await resolveHelloWithModelDefaults({
       sessionEntry: wrapperSessionEntry,
-      sessionStore: {
-        "agent:main:whatsapp:+2000": targetSessionEntry,
-      },
-      sessionKey: "agent:main:whatsapp:+2000",
-      storePath: "/tmp/sessions.json",
-      sessionScope: "per-sender",
-      groupResolution: undefined,
-      isGroup: false,
-      triggerBodyNormalized: "hello",
-      commandAuthorized: false,
-      defaultProvider: "openai",
-      defaultModel: "gpt-4o-mini",
-      aliasIndex: { byAlias: new Map(), byKey: new Map() },
-      provider: "openai",
-      model: "gpt-4o-mini",
-      hasResolvedHeartbeatModelOverride: false,
-      typing: {
-        onReplyStart: async () => {},
-        startTypingLoop: async () => {},
-        startTypingOnText: async () => {},
-        refreshTypingTtl: () => {},
-        isActive: () => false,
-        markRunComplete: () => {},
-        markDispatchIdle: () => {},
-        cleanup: vi.fn(),
-      },
-      opts: undefined,
-      skillFilter: undefined,
+      sessionStore: { "agent:main:whatsapp:+2000": targetSessionEntry },
+      ctx: { InternalTurnSource: "heartbeat" },
+      sessionCtx: { InternalTurnSource: "heartbeat", Provider: undefined },
     });
 
-    expect(mocks.resolveFastModeState).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionEntry: targetSessionEntry,
-      }),
-    );
-    expect(mocks.createModelSelectionState).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionEntry: targetSessionEntry,
-        parentSessionKey: "target-parent",
-      }),
-    );
-    expect(mocks.applyInlineDirectiveOverrides).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionEntry: targetSessionEntry,
-      }),
-    );
-    expect(mocks.resolveReplyExecOverrides).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionEntry: targetSessionEntry,
-      }),
-    );
-    expect(result).toEqual({
-      kind: "continue",
-      result: expect.objectContaining({
-        resolvedThinkLevel: "high",
-        resolvedFastMode: true,
-        resolvedVerboseLevel: "full",
-        resolvedReasoningLevel: "high",
-        resolvedElevatedLevel: "on",
-      }),
+    expect(mockCallInput(requireMention).group).toMatchObject({
+      channel: "slack",
+      groupId: "C123",
     });
   });
 
-  it("uses the model reasoning default when thinking is off", async () => {
-    const resolveDefaultThinkingLevel = vi.fn(async () => "off");
-    const resolveDefaultReasoningLevel = vi.fn(async () => "on");
-    mocks.createModelSelectionState.mockResolvedValueOnce({
-      provider: "openai",
-      model: "gpt-4o-mini",
-      allowedModelKeys: new Set<string>(),
-      allowedModelCatalog: [],
-      resetModelOverride: false,
-      resolveDefaultThinkingLevel,
-      resolveDefaultReasoningLevel,
-    });
-    const { resolveReplyDirectives } = await loadResolveReplyDirectivesForTest();
-
-    const result = await resolveReplyDirectives({
-      ctx: buildTestCtx({
-        Body: "hello",
-        CommandBody: "hello",
-      }),
-      cfg: {},
-      agentId: "main",
-      agentDir: "/tmp/main-agent",
-      workspaceDir: "/tmp",
-      agentCfg: {},
-      sessionCtx: {
-        Body: "hello",
-        BodyStripped: "hello",
-        BodyForAgent: "hello",
-        CommandBody: "hello",
-        Provider: "whatsapp",
-      } as TemplateContext,
-      sessionEntry: makeSessionEntry(),
-      sessionStore: {},
-      sessionKey: "agent:main:whatsapp:+2000",
-      storePath: "/tmp/sessions.json",
-      sessionScope: "per-sender",
-      groupResolution: undefined,
-      isGroup: false,
-      triggerBodyNormalized: "hello",
-      commandAuthorized: false,
-      defaultProvider: "openai",
-      defaultModel: "gpt-4o-mini",
-      aliasIndex: { byAlias: new Map(), byKey: new Map() },
-      provider: "openai",
-      model: "gpt-4o-mini",
-      hasResolvedHeartbeatModelOverride: false,
-      typing: makeTypingController(),
-      opts: undefined,
-      skillFilter: undefined,
-    });
-
+  it.each([
+    new SessionWorkStartInvalidatedError(
+      'Session "agent:main:whatsapp:+2000" changed while starting work. Retry.',
+    ),
+    new ModelSelectionLockedError(),
+  ])("returns a terminal reply for %s", async (error) => {
+    const text =
+      error instanceof ModelSelectionLockedError ? MODEL_SELECTION_LOCKED_MESSAGE : error.message;
+    const apply = vi.spyOn(directiveOverrides, "applyInlineDirectiveOverrides");
+    const { result, typing } = await resolveHelloWithModelDefaults({ modelError: error });
     expect(result).toEqual({
-      kind: "continue",
-      result: expect.objectContaining({
-        resolvedThinkLevel: "off",
-        resolvedReasoningLevel: "on",
-      }),
+      kind: "reply",
+      reply: { text, isError: true },
     });
-    expect(resolveDefaultReasoningLevel).toHaveBeenCalledOnce();
+    expect(typing.cleanup).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
   });
 
-  it("skips the model reasoning default when thinking is active", async () => {
-    const resolveDefaultThinkingLevel = vi.fn(async () => "low");
-    const resolveDefaultReasoningLevel = vi.fn(async () => "on");
-    mocks.createModelSelectionState.mockResolvedValueOnce({
-      provider: "openai",
-      model: "gpt-4o-mini",
-      allowedModelKeys: new Set<string>(),
-      allowedModelCatalog: [],
-      resetModelOverride: false,
-      resolveDefaultThinkingLevel,
-      resolveDefaultReasoningLevel,
-    });
-    const { resolveReplyDirectives } = await loadResolveReplyDirectivesForTest();
-
-    const result = await resolveReplyDirectives({
-      ctx: buildTestCtx({
-        Body: "hello",
-        CommandBody: "hello",
-      }),
-      cfg: {},
-      agentId: "main",
-      agentDir: "/tmp/main-agent",
-      workspaceDir: "/tmp",
-      agentCfg: {},
-      sessionCtx: {
-        Body: "hello",
-        BodyStripped: "hello",
-        BodyForAgent: "hello",
-        CommandBody: "hello",
-        Provider: "whatsapp",
-      } as TemplateContext,
-      sessionEntry: makeSessionEntry(),
-      sessionStore: {},
-      sessionKey: "agent:main:whatsapp:+2000",
-      storePath: "/tmp/sessions.json",
-      sessionScope: "per-sender",
-      groupResolution: undefined,
-      isGroup: false,
-      triggerBodyNormalized: "hello",
-      commandAuthorized: false,
-      defaultProvider: "openai",
-      defaultModel: "gpt-4o-mini",
-      aliasIndex: { byAlias: new Map(), byKey: new Map() },
-      provider: "openai",
-      model: "gpt-4o-mini",
-      hasResolvedHeartbeatModelOverride: false,
-      typing: makeTypingController(),
-      opts: undefined,
-      skillFilter: undefined,
+  it("preserves combined directive rejection delivery and its invocation rejection fact", async () => {
+    const reply = { text: 'Model "openai/REJECTED_PRIVATE_TOKEN" is not allowed.', isError: true };
+    const runState: ReplyOperationRunState = {};
+    vi.spyOn(directiveOverrides, "applyInlineDirectiveOverrides").mockResolvedValueOnce({
+      kind: "reply",
+      reply: { ...reply },
+      preRunRejection: "session-directive-rejected",
     });
 
-    expect(result).toEqual({
-      kind: "continue",
-      result: expect.objectContaining({
-        resolvedThinkLevel: "low",
-        resolvedReasoningLevel: "off",
-      }),
+    const { result } = await resolveHelloWithModelDefaults({
+      body: "/model openai/REJECTED_PRIVATE_TOKEN\n/think high",
+      commandAuthorized: true,
+      opts: { [REPLY_OPERATION_RUN_STATE]: runState },
     });
+
+    expect(result).toEqual({ kind: "reply", reply });
+    expect(runState.preRunRejection).toBe("session-directive-rejected");
+    if (result.kind !== "reply" || !result.reply || Array.isArray(result.reply)) {
+      throw new Error("expected a single directive reply");
+    }
+    expect(getReplyPayloadMetadata(result.reply)?.deliverDespiteSourceReplySuppression).toBe(true);
+  });
+
+  it("preserves explicitly suppressed command-shaped text for the model", async () => {
+    const body = "/model openai/gpt-5.5";
+    const apply = vi.spyOn(directiveOverrides, "applyInlineDirectiveOverrides");
+
+    const { result, selectModel } = await resolveHelloWithModelDefaults({
+      body,
+      commandAuthorized: true,
+      ctx: {
+        CommandInterpretationSuppressed: true,
+        CommandTurn: {
+          kind: "normal",
+          source: "message",
+          authorized: false,
+          body,
+        },
+      },
+    });
+
+    await expectContinueResult(result, { cleanedBody: body });
+    expect(mockCallInput(selectModel).hasModelDirective).toBe(false);
+    expect(mockCallInput(apply).directives).toMatchObject({
+      hasModelDirective: false,
+    });
+  });
+
+  const storedReasoning = () => makeSessionEntry({ reasoningLevel: "stream" });
+  it.each<[string, () => Parameters<typeof resolveHelloWithModelDefaults>[0], string]>([
+    ["untrusted inline directive", () => ({ body: "/reasoning stream" }), "off"],
+    ["untrusted stored level", () => ({ sessionEntry: storedReasoning() }), "off"],
+    [
+      "authorized stored level",
+      () => ({ sessionEntry: storedReasoning(), commandAuthorized: true }),
+      "stream",
+    ],
+    [
+      "operator default",
+      () => ({
+        agentCfg: { reasoningDefault: "stream" },
+        ctx: { GatewayClientScopes: ["operator.admin"] },
+      }),
+      "stream",
+    ],
+  ])("resolves reasoning for %s", async (_name, setup, expected) => {
+    const params = setup();
+    const { result, resolveDefaultReasoningLevel } = await resolveHelloWithModelDefaults(params);
+    await expectContinueResult(result, { resolvedReasoningLevel: expected });
     expect(resolveDefaultReasoningLevel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["this agent's default over the global default", "main", undefined, "full"],
+    ["the global default when only another agent overrides it", "ops", undefined, "on"],
+    ["a session override over this agent's default", "main", "off", "off"],
+  ] as const)("resolves verbose to %s", async (_name, entryId, sessionVerbose, expected) => {
+    const result = await routeReplyDirectivesForTest(
+      buildTestCtx({ Body: "hello", CommandBody: "hello" }),
+      {
+        cfg: {
+          agents: {
+            defaults: { verboseDefault: "on" },
+            entries: { [entryId]: { verboseDefault: "full" } },
+          },
+        },
+        sessionEntry: makeSessionEntry(sessionVerbose ? { verboseLevel: sessionVerbose } : {}),
+      },
+    );
+    expect(result.resolvedVerboseLevel).toBe(expected);
   });
 });

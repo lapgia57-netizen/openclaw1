@@ -1,201 +1,370 @@
 ---
-summary: "Use Qwen Cloud via OpenClaw's bundled qwen provider"
+summary: "Use Qwen Cloud through its OpenClaw plugin"
 read_when:
   - You want to use Qwen with OpenClaw
-  - You previously used Qwen OAuth
+  - You have an Alibaba Cloud Token Plan subscription
 title: "Qwen"
 ---
 
-# Qwen
+The official `qwen` plugin connects OpenClaw to Qwen Cloud (Alibaba DashScope) with three plan types: Coding Plan, Standard pay-as-you-go, and Token Plan.
 
-<Warning>
+| Property               | Value                                      |
+| ---------------------- | ------------------------------------------ |
+| Provider               | `qwen`                                     |
+| Token Plan provider    | `qwen-token-plan`                          |
+| Preferred env var      | `QWEN_API_KEY`                             |
+| Token Plan env var     | `QWEN_TOKEN_PLAN_API_KEY`                  |
+| Also accepted (compat) | `MODELSTUDIO_API_KEY`, `DASHSCOPE_API_KEY` |
+| API style              | OpenAI-compatible                          |
 
-**Qwen OAuth has been removed.** The free-tier OAuth integration
-(`qwen-portal`) that used `portal.qwen.ai` endpoints is no longer available.
-See [Issue #49557](https://github.com/openclaw/openclaw/issues/49557) for
-background.
+<Tip>
+`qwen3.7-plus` and `qwen3.6-plus` work with Coding Plan and Standard endpoints.
+For `qwen3.8-max` or `qwen3.8-flash`, use **Standard (pay-as-you-go)** or **Token Plan**.
+The older Coding Plan does not include these models. `qwen3.7-max` and
+`qwen3.6-flash` also require Standard or Token Plan.
+</Tip>
 
-</Warning>
-
-## Recommended: Qwen Cloud
-
-OpenClaw now treats Qwen as a first-class bundled provider with canonical id
-`qwen`. The bundled provider targets the Qwen Cloud / Alibaba DashScope and
-Coding Plan endpoints and keeps legacy `modelstudio` ids working as a
-compatibility alias.
-
-- Provider: `qwen`
-- Preferred env var: `QWEN_API_KEY`
-- Also accepted for compatibility: `MODELSTUDIO_API_KEY`, `DASHSCOPE_API_KEY`
-- API style: OpenAI-compatible
-
-If you want `qwen3.6-plus`, prefer the **Standard (pay-as-you-go)** endpoint.
-Coding Plan support can lag behind the public catalog.
+## Install plugin
 
 ```bash
-# Global Coding Plan endpoint
-openclaw onboard --auth-choice qwen-api-key
-
-# China Coding Plan endpoint
-openclaw onboard --auth-choice qwen-api-key-cn
-
-# Global Standard (pay-as-you-go) endpoint
-openclaw onboard --auth-choice qwen-standard-api-key
-
-# China Standard (pay-as-you-go) endpoint
-openclaw onboard --auth-choice qwen-standard-api-key-cn
+openclaw plugins install @openclaw/qwen-provider
 ```
 
-Legacy `modelstudio-*` auth-choice ids and `modelstudio/...` model refs still
-work as compatibility aliases, but new setup flows should prefer the canonical
-`qwen-*` auth-choice ids and `qwen/...` model refs.
+Installation applies to a running Gateway automatically; otherwise it takes effect
+on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
-After onboarding, set a default model:
+## Getting started
 
-```json5
-{
-  agents: {
-    defaults: {
-      model: { primary: "qwen/qwen3.5-plus" },
-    },
-  },
-}
-```
+In **Settings → Models**, connect **Qwen Cloud** and choose the plan and region that match your key.
+For command-line setup, follow the steps for your plan below.
+
+If you supply only `QWEN_API_KEY` (or `MODELSTUDIO_API_KEY` / `DASHSCOPE_API_KEY`),
+without `models.providers.qwen.baseUrl`, OpenClaw uses the Global Coding Plan
+endpoint: `https://coding-intl.dashscope.aliyuncs.com/v1`. The environment variable
+name does not select a plan or region. For a Standard pay-as-you-go key, run
+`openclaw onboard --auth-choice qwen-standard-api-key` or set
+`models.providers.qwen.baseUrl` to
+`https://dashscope-intl.aliyuncs.com/compatible-mode/v1`. Explicit endpoint
+configuration takes precedence; use the matching plan and regional key.
+
+<Tabs>
+  <Tab title="Coding Plan (subscription)">
+    **Best for:** subscription-based access through the Qwen Coding Plan.
+
+    <Steps>
+      <Step title="Get your API key">
+        Create or copy an API key from [home.qwencloud.com/api-keys](https://home.qwencloud.com/api-keys).
+      </Step>
+      <Step title="Run onboarding">
+        For the **Global** endpoint:
+
+        ```bash
+        openclaw onboard --auth-choice qwen-api-key
+        ```
+
+        For the **China** endpoint:
+
+        ```bash
+        openclaw onboard --auth-choice qwen-api-key-cn
+        ```
+      </Step>
+      <Step title="Set a default model">
+        ```json5
+        {
+          agents: {
+            defaults: {
+              model: { primary: "qwen/qwen3.5-plus" },
+            },
+          },
+        }
+        ```
+      </Step>
+      <Step title="Verify the model is available">
+        ```bash
+        openclaw models list --provider qwen
+        ```
+      </Step>
+    </Steps>
+
+    <Note>
+    Older `modelstudio-*` auth choices and `modelstudio/...` model refs still
+    work, but use `qwen-*` and `qwen/...` for new setups. A custom
+    `models.providers.modelstudio` entry with a different `api` value takes over
+    the `modelstudio/...` refs.
+    </Note>
+
+  </Tab>
+
+  <Tab title="Standard (pay-as-you-go)">
+    **Best for:** pay-as-you-go access through the Standard Model Studio endpoint, including `qwen3.8-max` and `qwen3.8-flash`.
+
+    <Steps>
+      <Step title="Get your API key">
+        Create or copy an API key from [home.qwencloud.com/api-keys](https://home.qwencloud.com/api-keys).
+      </Step>
+      <Step title="Run onboarding">
+        For the **Global** endpoint:
+
+        ```bash
+        openclaw onboard --auth-choice qwen-standard-api-key
+        ```
+
+        For the **China** endpoint:
+
+        ```bash
+        openclaw onboard --auth-choice qwen-standard-api-key-cn
+        ```
+      </Step>
+      <Step title="Set a default model">
+        ```json5
+        {
+          agents: {
+            defaults: {
+              model: { primary: "qwen/qwen3.5-plus" },
+            },
+          },
+        }
+        ```
+      </Step>
+      <Step title="Verify the model is available">
+        ```bash
+        openclaw models list --provider qwen
+        ```
+      </Step>
+    </Steps>
+
+  </Tab>
+
+  <Tab title="Token Plan (Team Edition)">
+    **Best for:** credit-based team subscription access to Qwen and supported third-party models through Alibaba Cloud Model Studio.
+
+    <Steps>
+      <Step title="Get your dedicated key">
+        Assign a Token Plan seat and create its dedicated `sk-sp-...` key. Token Plan, Coding Plan, and pay-as-you-go keys are not interchangeable. See the [Global Token Plan overview](https://www.alibabacloud.com/help/en/model-studio/token-plan-overview) or [China Token Plan overview](https://help.aliyun.com/zh/model-studio/token-plan-overview).
+      </Step>
+      <Step title="Run onboarding">
+        For the **Global / International** endpoint in Singapore:
+
+        ```bash
+        openclaw onboard --auth-choice qwen-token-plan
+        ```
+
+        For the **China** endpoint in Beijing:
+
+        ```bash
+        openclaw onboard --auth-choice qwen-token-plan-cn
+        ```
+      </Step>
+      <Step title="Verify the provider">
+        ```bash
+        openclaw models list --provider qwen-token-plan
+        openclaw agent --model qwen-token-plan/qwen3.7-plus --message "Reply with: token plan ready"
+        ```
+      </Step>
+    </Steps>
+
+    <Note>
+    Alibaba's OpenClaw guide uses `bailian-token-plan` for a manual custom
+    provider. That id still works, and an existing
+    `models.providers.bailian-token-plan` entry keeps its own endpoint and
+    models. Use `qwen-token-plan` for new configs.
+    </Note>
+
+    <Warning>
+    Use Token Plan only for interactive OpenClaw sessions. Do not select it for
+    cron jobs, unattended scripts, or application backends. Alibaba states that
+    non-interactive use can suspend the subscription or revoke its API key.
+    </Warning>
+
+  </Tab>
+
+</Tabs>
+
+Qwen Portal (`qwen-oauth`) tokens do not work as Qwen Cloud or DashScope API
+keys and are not converted; create a new API key and follow the steps above.
 
 ## Plan types and endpoints
 
-| Plan                       | Region | Auth choice                | Endpoint                                         |
-| -------------------------- | ------ | -------------------------- | ------------------------------------------------ |
-| Standard (pay-as-you-go)   | China  | `qwen-standard-api-key-cn` | `dashscope.aliyuncs.com/compatible-mode/v1`      |
-| Standard (pay-as-you-go)   | Global | `qwen-standard-api-key`    | `dashscope-intl.aliyuncs.com/compatible-mode/v1` |
-| Coding Plan (subscription) | China  | `qwen-api-key-cn`          | `coding.dashscope.aliyuncs.com/v1`               |
-| Coding Plan (subscription) | Global | `qwen-api-key`             | `coding-intl.dashscope.aliyuncs.com/v1`          |
+| Plan                       | Region | Auth choice                | Endpoint                                                         |
+| -------------------------- | ------ | -------------------------- | ---------------------------------------------------------------- |
+| Coding Plan (subscription) | China  | `qwen-api-key-cn`          | `coding.dashscope.aliyuncs.com/v1`                               |
+| Coding Plan (subscription) | Global | `qwen-api-key`             | `coding-intl.dashscope.aliyuncs.com/v1`                          |
+| Standard (pay-as-you-go)   | China  | `qwen-standard-api-key-cn` | `dashscope.aliyuncs.com/compatible-mode/v1`                      |
+| Standard (pay-as-you-go)   | Global | `qwen-standard-api-key`    | `dashscope-intl.aliyuncs.com/compatible-mode/v1`                 |
+| Token Plan (Team Edition)  | China  | `qwen-token-plan-cn`       | `token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`     |
+| Token Plan (Team Edition)  | Global | `qwen-token-plan`          | `token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` |
 
-The provider auto-selects the endpoint based on your auth choice. Canonical
-choices use the `qwen-*` family; `modelstudio-*` remains compatibility-only.
-You can override with a custom `baseUrl` in config.
+Your auth choice selects the endpoint. Override it with a custom `baseUrl` in
+config. If a Coding Plan endpoint returns an "unsupported model" error, switch
+to a Standard or Token Plan endpoint and its dedicated key.
 
-Native Model Studio endpoints advertise streaming usage compatibility on the
-shared `openai-completions` transport. OpenClaw keys that off endpoint
-capabilities now, so DashScope-compatible custom provider ids targeting the
-same native hosts inherit the same streaming-usage behavior instead of
-requiring the built-in `qwen` provider id specifically.
-
-## Get your API key
-
-- **Manage keys**: [home.qwencloud.com/api-keys](https://home.qwencloud.com/api-keys)
-- **Docs**: [docs.qwencloud.com](https://docs.qwencloud.com/developer-guides/getting-started/introduction)
+<Tip>
+**Manage keys:** [home.qwencloud.com/api-keys](https://home.qwencloud.com/api-keys) |
+**Docs:** [docs.qwencloud.com](https://docs.qwencloud.com/developer-guides/getting-started/introduction)
+</Tip>
 
 ## Built-in catalog
 
-OpenClaw currently ships this bundled Qwen catalog. The configured catalog is
-endpoint-aware: Coding Plan configs omit models that are only known to work on
-the Standard endpoint.
+OpenClaw discovers models from the configured endpoint. When discovery is
+unavailable, it uses the built-in list below. Coding Plan setups omit models
+that the plan does not include.
 
-| Model ref                   | Input       | Context   | Notes                                              |
-| --------------------------- | ----------- | --------- | -------------------------------------------------- |
-| `qwen/qwen3.5-plus`         | text, image | 1,000,000 | Default model                                      |
-| `qwen/qwen3.6-plus`         | text, image | 1,000,000 | Prefer Standard endpoints when you need this model |
-| `qwen/qwen3-max-2026-01-23` | text        | 262,144   | Qwen Max line                                      |
-| `qwen/qwen3-coder-next`     | text        | 262,144   | Coding                                             |
-| `qwen/qwen3-coder-plus`     | text        | 1,000,000 | Coding                                             |
-| `qwen/MiniMax-M2.5`         | text        | 1,000,000 | Reasoning enabled                                  |
-| `qwen/glm-5`                | text        | 202,752   | GLM                                                |
-| `qwen/glm-4.7`              | text        | 202,752   | GLM                                                |
-| `qwen/kimi-k2.5`            | text, image | 262,144   | Moonshot AI via Alibaba                            |
+| Model ref                   | Input       | Context   | Notes                   |
+| --------------------------- | ----------- | --------- | ----------------------- |
+| `qwen/qwen3.5-plus`         | text, image | 1,000,000 | Default model           |
+| `qwen/qwen3.6-flash`        | text, image | 1,000,000 | Standard endpoints only |
+| `qwen/qwen3.6-plus`         | text, image | 1,000,000 | Coding Plan + Standard  |
+| `qwen/qwen3.7-max`          | text        | 1,000,000 | Standard endpoints only |
+| `qwen/qwen3.7-plus`         | text, image | 1,000,000 | Coding Plan + Standard  |
+| `qwen/qwen3.8-max`          | text, image | 1,000,000 | Standard endpoints only |
+| `qwen/qwen3.8-flash`        | text, image | 1,000,000 | Standard endpoints only |
+| `qwen/qwen3-max-2026-01-23` | text        | 262,144   | Qwen Max line           |
+| `qwen/qwen3-coder-next`     | text        | 262,144   | Coding                  |
+| `qwen/qwen3-coder-plus`     | text        | 1,000,000 | Coding                  |
+| `qwen/MiniMax-M2.5`         | text        | 1,000,000 | Reasoning enabled       |
+| `qwen/glm-5`                | text        | 202,752   | GLM                     |
+| `qwen/glm-4.7`              | text        | 202,752   | GLM                     |
+| `qwen/kimi-k2.5`            | text, image | 262,144   | Moonshot AI via Alibaba |
 
-Availability can still vary by endpoint and billing plan even when a model is
-present in the bundled catalog.
+<Note>
+Availability varies by endpoint and billing plan, even for models in this
+table. For locally hosted models, use [Ollama](/providers/ollama) or
+[LM Studio](/providers/lmstudio).
+</Note>
 
-Native-streaming usage compatibility applies to both the Coding Plan hosts and
-the Standard DashScope-compatible hosts:
+### Token Plan catalog
 
-- `https://coding.dashscope.aliyuncs.com/v1`
-- `https://coding-intl.dashscope.aliyuncs.com/v1`
-- `https://dashscope.aliyuncs.com/compatible-mode/v1`
-- `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`
+The table shows Alibaba's recommended plan models. You can use other model IDs
+your plan allows as custom model refs. Image-generation models are not included.
 
-## Qwen 3.6 Plus availability
+| Model ref                       | Input       | Context   |
+| ------------------------------- | ----------- | --------- |
+| `qwen-token-plan/qwen3.7-plus`  | text, image | 1,000,000 |
+| `qwen-token-plan/qwen3.8-max`   | text, image | 1,000,000 |
+| `qwen-token-plan/qwen3.8-flash` | text, image | 1,000,000 |
+| `qwen-token-plan/qwen3.6-plus`  | text, image | 1,000,000 |
+| `qwen-token-plan/kimi-k2.5`     | text, image | 262,144   |
+| `qwen-token-plan/glm-5`         | text        | 202,752   |
+| `qwen-token-plan/MiniMax-M2.5`  | text        | 196,608   |
 
-`qwen3.6-plus` is available on the Standard (pay-as-you-go) Model Studio
-endpoints:
+## Thinking controls
 
-- China: `dashscope.aliyuncs.com/compatible-mode/v1`
-- Global: `dashscope-intl.aliyuncs.com/compatible-mode/v1`
+Use [`/think`](/tools/thinking) to choose an effort your current model supports.
 
-If the Coding Plan endpoints return an "unsupported model" error for
-`qwen3.6-plus`, switch to Standard (pay-as-you-go) instead of the Coding Plan
-endpoint/key pair.
+| Models                                                         | Levels                                                          | Default |
+| -------------------------------------------------------------- | --------------------------------------------------------------- | ------- |
+| `qwen4-max`                                                    | `off`, `low`, `high`, `xhigh`                                   | `high`  |
+| `qwen3.8-max`, `qwen3.8-flash`                                 | `off`, `low`, `medium`, `xhigh`                                 | `xhigh` |
+| `qwen3.7-max`, `qwen3.7-plus`, `qwen3.6-flash`, `qwen3.6-plus` | on or off; any level other than `off` turns thinking on         |         |
+| Token Plan `kimi-k2.7-code`, `MiniMax-M2.5`                    | always on, even with `/think off`                               |         |
+| Token Plan DeepSeek V4                                         | `high` (for `minimal` to `high`), `max` (for `xhigh` and `max`) |         |
+| Token Plan GLM 5.2                                             | `minimal` through `max`                                         | `high`  |
+| Token Plan GLM 5.1, GLM 5                                      | `minimal` through `xhigh`                                       | `high`  |
 
-## Capability plan
+On the bundled Qwen 3.8 models, `/think max` is an alias for `/think xhigh`.
+Both send `xhigh`. The menu also includes `ultra` for OpenClaw's planning and
+verification mode.
 
-The `qwen` extension is being positioned as the vendor home for the full Qwen
-Cloud surface, not just coding/text models.
+OpenClaw rejects `/think high` and keeps your previous setting. If you switch
+to Qwen 3.8 with `high` already saved, OpenClaw uses `medium` and keeps `high`
+for when you switch back.
 
-- Text/chat models: bundled now
-- Tool calling, structured output, thinking: inherited from the OpenAI-compatible transport
-- Image generation: planned at the provider-plugin layer
-- Image/video understanding: bundled now on the Standard endpoint
-- Speech/audio: planned at the provider-plugin layer
-- Memory embeddings/reranking: planned through the embedding adapter surface
-- Video generation: bundled now through the shared video-generation capability
+Integrations that pass `high` directly to the Qwen 3.8 plugin request `xhigh`.
+Both Qwen 3.8 models support 131,072 output tokens.
+
+An explicit `thinking_budget` in request parameters replaces the mapped
+`reasoning_effort`, because Qwen rejects requests with both. See the
+[Qwen thinking reference](https://docs.qwencloud.com/developer-guides/text-generation/thinking).
+
+For a custom model that takes thinking controls through its chat template, set
+these on the model entry:
+
+| Key                                | Value                        | Effect                                                 |
+| ---------------------------------- | ---------------------------- | ------------------------------------------------------ |
+| `compat.thinkingFormat`            | `"qwen-chat-template"`       | Sends the thinking switch in the chat-template payload |
+| `compat.supportedReasoningEfforts` | `["low", "medium", "xhigh"]` | Also sends the selected effort (with the map below)    |
+| `compat.reasoningEffortMap`        | `{ "high": "xhigh" }`        | Maps OpenClaw levels to levels the model accepts       |
+
+With no thinking level selected, OpenClaw sends no effort and the server's
+template default applies.
 
 ## Multimodal add-ons
 
-The `qwen` extension now also exposes:
+These work on **Standard** DashScope endpoints only, not Coding Plan:
 
-- Video understanding via `qwen-vl-max-latest`
-- Wan video generation via:
-  - `wan2.6-t2v` (default)
-  - `wan2.6-i2v`
-  - `wan2.6-r2v`
-  - `wan2.6-r2v-flash`
-  - `wan2.7-r2v`
+- **Image and video understanding** via `qwen3.6-plus`. No extra config is needed.
+- **Wan video generation** via `wan2.6-t2v` (default), `wan2.6-i2v`, `wan2.6-r2v`, `wan2.6-r2v-flash`, `wan2.7-r2v`
 
-These multimodal surfaces use the **Standard** DashScope endpoints, not the
-Coding Plan endpoints.
+The plugin does not provide image generation, speech, embeddings, or reranking.
 
-- Global/Intl Standard base URL: `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`
-- China Standard base URL: `https://dashscope.aliyuncs.com/compatible-mode/v1`
+### Video generation
 
-For video generation, OpenClaw maps the configured Qwen region to the matching
-DashScope AIGC host before submitting the job:
-
-- Global/Intl: `https://dashscope-intl.aliyuncs.com`
-- China: `https://dashscope.aliyuncs.com`
-
-That means a normal `models.providers.qwen.baseUrl` pointing at either the
-Coding Plan or Standard Qwen hosts still keeps video generation on the correct
-regional DashScope video endpoint.
-
-For video generation, set a default model explicitly:
+Use `QWEN_API_KEY` from a Standard endpoint. To make Qwen the default video
+provider:
 
 ```json5
 {
   agents: {
     defaults: {
-      videoGenerationModel: { primary: "qwen/wan2.6-t2v" },
+      mediaModels: { video: { primary: "qwen/wan2.6-t2v" } },
     },
   },
 }
 ```
 
-Current bundled Qwen video-generation limits:
+With exactly one reference image and no video, `wan2.6-t2v` automatically uses
+`wan2.6-i2v`. Other requests use the selected model's mode:
 
-- Up to **1** output video per request
-- Up to **1** input image
-- Up to **4** input videos
-- Up to **10 seconds** duration
-- Supports `size`, `aspectRatio`, `resolution`, `audio`, and `watermark`
-- Reference image/video mode currently requires **remote http(s) URLs**. Local
-  file paths are rejected up front because the DashScope video endpoint does not
-  accept uploaded local buffers for those references.
+| Mode                         | Models                           | Reference limits                      | Max duration | Supported controls                                                   |
+| ---------------------------- | -------------------------------- | ------------------------------------- | ------------ | -------------------------------------------------------------------- |
+| Text-to-video                | `wan2.6-t2v`                     | n/a                                   | 15 s         | `size`, `aspectRatio`, `resolution`, `audio`, `watermark`            |
+| Image-to-video               | `wan2.6-i2v`                     | 1 image                               | 15 s         | `resolution`, `audio`, `watermark`                                   |
+| Reference-to-video (Wan 2.6) | `wan2.6-r2v`, `wan2.6-r2v-flash` | 5 total images/videos; up to 3 videos | 10 s         | `size`, `aspectRatio`, `resolution`, `audio`, `watermark`            |
+| Reference-to-video (Wan 2.7) | `wan2.7-r2v`                     | 5 total images/videos; up to 3 videos | 10 s         | `size`, `aspectRatio`, `resolution`, `watermark`; audio is always on |
 
-See [Video Generation](/tools/video-generation) for the shared tool
-parameters, provider selection, and failover behavior.
+Wan 2.6 image-to-video keeps the input image's aspect ratio.
 
-## Environment note
+Image-to-video and Wan 2.7 reference images accept local files or remote
+`http(s)` URLs. Local images can be up to 20 MB each. Reference videos and
+Wan 2.6 reference-to-video images must be remote `http(s)` URLs.
 
-If the Gateway runs as a daemon (launchd/systemd), make sure `QWEN_API_KEY` is
-available to that process (for example, in `~/.openclaw/.env` or via
-`env.shellEnv`).
+<Note>
+See [Video generation](/tools/video-generation) for shared tool parameters, provider selection, and failover behavior.
+</Note>
+
+## Advanced configuration
+
+<AccordionGroup>
+
+  <Accordion title="Video generation region routing">
+    Video jobs use the DashScope host for your configured region, even when
+    `models.providers.qwen.baseUrl` points at a Coding Plan host:
+
+    - Global/Intl: `https://dashscope-intl.aliyuncs.com`
+    - China: `https://dashscope.aliyuncs.com`
+
+  </Accordion>
+
+  <Accordion title="Environment and daemon setup">
+    If the Gateway runs as a daemon (launchd/systemd), make sure `QWEN_API_KEY`
+    or `QWEN_TOKEN_PLAN_API_KEY` is available to that process (for example, in
+    `~/.openclaw/.env` or via `env.shellEnv`).
+  </Accordion>
+</AccordionGroup>
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Model selection" href="/concepts/model-providers" icon="layers">
+    Choosing providers, model refs, and failover behavior.
+  </Card>
+  <Card title="Video generation" href="/tools/video-generation" icon="video">
+    Shared video tool parameters and provider selection.
+  </Card>
+  <Card title="Alibaba Model Studio" href="/providers/alibaba" icon="cloud">
+    Bundled Wan video generation provider on the same DashScope platform.
+  </Card>
+  <Card title="Troubleshooting" href="/help/troubleshooting" icon="wrench">
+    General troubleshooting and FAQ.
+  </Card>
+</CardGroup>

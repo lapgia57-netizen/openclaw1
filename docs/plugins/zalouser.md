@@ -3,46 +3,42 @@ summary: "Zalo Personal plugin: QR login + messaging via native zca-js (plugin i
 read_when:
   - You want Zalo Personal (unofficial) support in OpenClaw
   - You are configuring or developing the zalouser plugin
-title: "Zalo Personal Plugin"
+title: "Zalo personal plugin"
 ---
 
-# Zalo Personal (plugin)
+The zalouser plugin adds unofficial Zalo Personal support to OpenClaw. It
+automates a normal Zalo user account and needs no external CLI.
 
-Zalo Personal support for OpenClaw via a plugin, using native `zca-js` to automate a normal Zalo user account.
+<Warning>
+Unofficial automation may lead to account suspension or ban. Use at your own risk.
+</Warning>
 
-> **Warning:** Unofficial automation may lead to account suspension/ban. Use at your own risk.
+<a id="naming" />
 
-## Naming
+For the official Zalo Bot integration, use the separate [Zalo](/channels/zalo) channel.
 
-Channel id is `zalouser` to make it explicit this automates a **personal Zalo user account** (unofficial). We keep `zalo` reserved for a potential future official Zalo API integration.
-
-## Where it runs
-
-This plugin runs **inside the Gateway process**.
-
-If you use a remote Gateway, install/configure it on the **machine running the Gateway**, then restart the Gateway.
-
-No external `zca`/`openzca` CLI binary is required.
+<a id="where-it-runs" />
 
 ## Install
 
-### Option A: install from npm
+### From npm
 
 ```bash
 openclaw plugins install @openclaw/zalouser
 ```
 
-Restart the Gateway afterwards.
+With a remote Gateway, install it on that host. Check the result with
+[Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
-### Option B: install from a local folder (dev)
+### From a local folder (dev)
 
 ```bash
-PLUGIN_SRC=./path/to/local/zalouser-plugin
-openclaw plugins install "$PLUGIN_SRC"
-cd "$PLUGIN_SRC" && pnpm install
+cd ./path/to/local/zalouser-plugin
+pnpm install
+openclaw plugins install --link .
 ```
 
-Restart the Gateway afterwards.
+After subsequent source or manifest edits, run `openclaw plugins reload zalouser`.
 
 ## Config
 
@@ -59,14 +55,21 @@ Channel config lives under `channels.zalouser` (not `plugins.entries.*`):
 }
 ```
 
+See [Zalo personal channel config](/channels/zalouser) for DM/group access
+control, multi-account setup, environment variables, and troubleshooting.
+
 ## CLI
 
 ```bash
 openclaw channels login --channel zalouser
+openclaw channels login --channel zalouser --account <name>
 openclaw channels logout --channel zalouser
 openclaw channels status --probe
 openclaw message send --channel zalouser --target <threadId> --message "Hello from OpenClaw"
+openclaw directory self --channel zalouser
 openclaw directory peers list --channel zalouser --query "name"
+openclaw directory groups list --channel zalouser --query "name"
+openclaw directory groups members --channel zalouser --group-id <id>
 ```
 
 ## Agent tool
@@ -75,4 +78,11 @@ Tool name: `zalouser`
 
 Actions: `send`, `image`, `link`, `friends`, `groups`, `me`, `status`
 
-Channel message actions also support `react` for message reactions.
+Channel message actions also support `react` for reactions; the agent tool does not.
+
+## Related
+
+- [Zalo personal channel config](/channels/zalouser)
+- [Zalo (official Bot/webhook channel)](/channels/zalo)
+- [Building plugins](/plugins/building-plugins)
+- [ClawHub](/clawhub)

@@ -1,294 +1,478 @@
 import type { Bot } from "grammy";
-import { createFinalizableDraftLifecycle } from "openclaw/plugin-sdk/channel-lifecycle";
+import type { Message } from "grammy/types";
+import {
+  createFinalizableDraftStreamControlsForState,
+  takeMessageIdAfterStop,
+} from "openclaw/plugin-sdk/channel-outbound";
+import type { ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
+import {
+  TelegramPreviewTurn,
+  resolveTelegramGroupPreviewIntervalMs,
+  runAuthorizedTelegramRequest,
+  runReplaceableTelegramRequest,
+} from "./account-throttler.js";
+import { isTelegramSkippedUpdateError } from "./api-logging.js";
 import { buildTelegramThreadParams, type TelegramThreadSpec } from "./bot/helpers.js";
-import { isSafeToRetrySendError, isTelegramClientRejection } from "./network-errors.js";
+import type { TelegramNativeQuoteCandidate } from "./bot/native-quote.js";
+import {
+  sendTelegramDraftMessage,
+  editTelegramDraftMessage,
+  toDraftSnapshot,
+  type TelegramDraftMessageSnapshot,
+  type TelegramDraftPreview,
+} from "./draft-stream-message.js";
+import { escapeTelegramHtml, telegramHtmlToPlainTextFallback } from "./format.js";
+import { liveTelegramStopButtons, TELEGRAM_STOP_BUTTON } from "./native-command-callback-data.js";
+import {
+  TelegramRequestNotStartedError,
+  isRetryableTelegramApiError,
+  isSafeToRetrySendError,
+  isTelegramClientRejection,
+  isTelegramMessageNotModifiedError,
+  isTelegramRateLimitError,
+  readTelegramRetryAfterMs,
+} from "./network-errors.js";
+import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { normalizeTelegramReplyToMessageId } from "./outbound-params.js";
+import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
+import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
+import { isTelegramMessageAlreadyDeletedError } from "./send-context.js";
+import {
+  planTelegramTextDeliveryPages,
+  type TelegramTextDeliveryPage,
+} from "./telegram-text-delivery.js";
 
-const TELEGRAM_STREAM_MAX_CHARS = 4096;
 const DEFAULT_THROTTLE_MS = 1000;
-const TELEGRAM_DRAFT_ID_MAX = 2_147_483_647;
-const THREAD_NOT_FOUND_RE = /400:\s*Bad Request:\s*message thread not found/i;
-const DRAFT_METHOD_UNAVAILABLE_RE =
-  /(unknown method|method .*not (found|available|supported)|unsupported)/i;
-const DRAFT_CHAT_UNSUPPORTED_RE = /(can't be used|can be used only)/i;
+const MAX_CONSECUTIVE_PREVIEW_FAILURES = 3;
+const MIN_PREVIEW_DWELL_MS = 4_000;
 
-type TelegramSendMessageDraft = (
-  chatId: Parameters<Bot["api"]["sendMessage"]>[0],
-  draftId: number,
-  text: string,
-  params?: {
-    message_thread_id?: number;
-    parse_mode?: "HTML";
-  },
-) => Promise<unknown>;
+const STOP_KEYBOARD = { inline_keyboard: [[TELEGRAM_STOP_BUTTON]] };
 
-type TelegramSendMessageParams = Parameters<Bot["api"]["sendMessage"]>[2];
+export type TelegramDraftStream = ReturnType<typeof createTelegramDraftStream>;
 
-function hasNumericMessageThreadId(
-  params: TelegramSendMessageParams | undefined,
-): params is TelegramSendMessageParams & { message_thread_id: number } {
-  return (
-    typeof params === "object" &&
-    params !== null &&
-    typeof (params as { message_thread_id?: unknown }).message_thread_id === "number"
-  );
-}
+type TelegramDraftUpdate = string | { resolveText: () => string | undefined };
 
-/**
- * Keep draft-id allocation shared across bundled chunks so concurrent preview
- * lanes do not accidentally reuse draft ids when code-split entries coexist.
- */
-const TELEGRAM_DRAFT_STREAM_STATE_KEY = Symbol.for("openclaw.telegramDraftStreamState");
-let draftStreamState: { nextDraftId: number } | undefined;
-
-function getDraftStreamState(): { nextDraftId: number } {
-  if (!draftStreamState) {
-    const globalStore = globalThis as Record<PropertyKey, unknown>;
-    draftStreamState = (globalStore[TELEGRAM_DRAFT_STREAM_STATE_KEY] as
-      | { nextDraftId: number }
-      | undefined) ?? {
-      nextDraftId: 0,
-    };
-    globalStore[TELEGRAM_DRAFT_STREAM_STATE_KEY] = draftStreamState;
-  }
-  return draftStreamState;
-}
-
-function allocateTelegramDraftId(): number {
-  const state = getDraftStreamState();
-  state.nextDraftId = state.nextDraftId >= TELEGRAM_DRAFT_ID_MAX ? 1 : state.nextDraftId + 1;
-  return state.nextDraftId;
-}
-
-function resolveSendMessageDraftApi(api: Bot["api"]): TelegramSendMessageDraft | undefined {
-  const sendMessageDraft = (api as Bot["api"] & { sendMessageDraft?: TelegramSendMessageDraft })
-    .sendMessageDraft;
-  if (typeof sendMessageDraft !== "function") {
-    return undefined;
-  }
-  return sendMessageDraft.bind(api as object);
-}
-
-function shouldFallbackFromDraftTransport(err: unknown): boolean {
-  const text =
-    typeof err === "string"
-      ? err
-      : err instanceof Error
-        ? err.message
-        : typeof err === "object" && err && "description" in err
-          ? typeof err.description === "string"
-            ? err.description
-            : ""
-          : "";
-  if (!/sendMessageDraft/i.test(text)) {
-    return false;
-  }
-  return DRAFT_METHOD_UNAVAILABLE_RE.test(text) || DRAFT_CHAT_UNSUPPORTED_RE.test(text);
-}
-
-export type TelegramDraftStream = {
-  update: (text: string) => void;
-  flush: () => Promise<void>;
-  messageId: () => number | undefined;
-  previewMode?: () => "message" | "draft";
-  previewRevision?: () => number;
-  lastDeliveredText?: () => string;
-  clear: () => Promise<void>;
-  stop: () => Promise<void>;
-  /** Convert the current draft preview into a permanent message (sendMessage). */
-  materialize?: () => Promise<number | undefined>;
-  /** Reset internal state so the next update creates a new message instead of editing. */
-  forceNewMessage: () => void;
-  /** True when a preview sendMessage was attempted but the response was lost. */
-  sendMayHaveLanded?: () => boolean;
-};
-
-type TelegramDraftPreview = {
-  text: string;
-  parseMode?: "HTML";
-};
-
-type SupersededTelegramPreview = {
+type RetainedTelegramDraftPage = {
   messageId: number;
   textSnapshot: string;
-  parseMode?: "HTML";
+  visibleSinceMs?: number;
 };
+
+type SingleUseReplyTargetState =
+  | { kind: "available" }
+  | { kind: "pending" }
+  | { kind: "retained"; messageId: number };
 
 export function createTelegramDraftStream(params: {
   api: Bot["api"];
   chatId: Parameters<Bot["api"]["sendMessage"]>[0];
   maxChars?: number;
   thread?: TelegramThreadSpec | null;
-  previewTransport?: "auto" | "message" | "draft";
   replyToMessageId?: number;
+  replyToMode?: ReplyToMode;
+  replyQuote?: TelegramNativeQuoteCandidate;
+  richMessages?: boolean;
   throttleMs?: number;
-  /** Minimum chars before sending first message (debounce for push notifications) */
+  linkPreview?: boolean;
   minInitialChars?: number;
-  /** Optional preview renderer (e.g. markdown -> HTML + parse mode). */
+  stopButtonAccountId?: string;
   renderText?: (text: string) => TelegramDraftPreview;
-  /** Called when a late send resolves after forceNewMessage() switched generations. */
-  onSupersededPreview?: (preview: SupersededTelegramPreview) => void;
-  log?: (message: string) => void;
+  onRetainedPage?: (page: RetainedTelegramDraftPage) => void;
+  validateProviderMessage?: (message: Message) => Promise<void> | void;
+  onProviderMessage?: (message: Message) => Promise<void> | void;
   warn?: (message: string) => void;
-}): TelegramDraftStream {
-  const maxChars = Math.min(
-    params.maxChars ?? TELEGRAM_STREAM_MAX_CHARS,
-    TELEGRAM_STREAM_MAX_CHARS,
+}) {
+  const richMessages = params.richMessages === true;
+  const transportLimit = richMessages ? TELEGRAM_RICH_TEXT_LIMIT : TELEGRAM_TEXT_CHUNK_LIMIT;
+  const maxChars = Math.min(params.maxChars ?? transportLimit, transportLimit);
+  const throttleMs = Math.max(
+    250,
+    params.throttleMs ??
+      resolveTelegramGroupPreviewIntervalMs(params.chatId) ??
+      DEFAULT_THROTTLE_MS,
   );
-  const throttleMs = Math.max(250, params.throttleMs ?? DEFAULT_THROTTLE_MS);
   const minInitialChars = params.minInitialChars;
   const chatId = params.chatId;
-  const requestedPreviewTransport = params.previewTransport ?? "auto";
-  const prefersDraftTransport =
-    requestedPreviewTransport === "draft"
-      ? true
-      : requestedPreviewTransport === "message"
-        ? false
-        : params.thread?.scope === "dm";
   const threadParams = buildTelegramThreadParams(params.thread);
   const replyToMessageId = normalizeTelegramReplyToMessageId(params.replyToMessageId);
-  const replyParams =
-    replyToMessageId != null
-      ? {
-          ...threadParams,
-          reply_to_message_id: replyToMessageId,
-          allow_sending_without_reply: true,
-        }
-      : threadParams;
-  const resolvedDraftApi = prefersDraftTransport
-    ? resolveSendMessageDraftApi(params.api)
-    : undefined;
-  const usesDraftTransport = Boolean(prefersDraftTransport && resolvedDraftApi);
-  if (prefersDraftTransport && !usesDraftTransport) {
-    params.warn?.(
-      "telegram stream preview: sendMessageDraft unavailable; falling back to sendMessage/editMessageText",
-    );
-  }
-
-  const streamState = { stopped: false, final: false };
-  let messageSendAttempted = false;
-  let streamMessageId: number | undefined;
-  let streamDraftId = usesDraftTransport ? allocateTelegramDraftId() : undefined;
-  let previewTransport: "message" | "draft" = usesDraftTransport ? "draft" : "message";
-  let lastSentText = "";
-  let lastDeliveredText = "";
-  let lastSentParseMode: "HTML" | undefined;
-  let previewRevision = 0;
-  let generation = 0;
-  type PreviewSendParams = {
-    renderedText: string;
-    renderedParseMode: "HTML" | undefined;
-    sendGeneration: number;
+  const initialSendMessageParams = {
+    ...threadParams,
+    ...buildTelegramThreadReplyParams({
+      replyToMessageId,
+      replyQuoteMessageId: replyToMessageId,
+      replyQuoteText: params.replyQuote?.text,
+      replyQuotePosition: params.replyQuote?.position,
+      replyQuoteEntities: params.replyQuote?.entities,
+      nativeReply: true,
+    }),
   };
-  const sendRenderedMessageWithThreadFallback = async (sendArgs: {
-    renderedText: string;
-    renderedParseMode: "HTML" | undefined;
-    fallbackWarnMessage: string;
-  }) => {
-    const sendParams = sendArgs.renderedParseMode
-      ? {
-          ...replyParams,
-          parse_mode: sendArgs.renderedParseMode,
-        }
-      : replyParams;
-    const usedThreadParams = hasNumericMessageThreadId(sendParams);
-    try {
-      return {
-        sent: await params.api.sendMessage(chatId, sendArgs.renderedText, sendParams),
-        usedThreadParams,
-      };
-    } catch (err) {
-      if (!usedThreadParams || !THREAD_NOT_FOUND_RE.test(String(err))) {
-        throw err;
-      }
-      const threadlessParams: TelegramSendMessageParams = { ...sendParams };
-      delete threadlessParams.message_thread_id;
-      params.warn?.(sendArgs.fallbackWarnMessage);
-      return {
-        sent: await params.api.sendMessage(
-          chatId,
-          sendArgs.renderedText,
-          Object.keys(threadlessParams).length > 0 ? threadlessParams : undefined,
-        ),
-        usedThreadParams: false,
-      };
+  const consumesReplyTarget =
+    replyToMessageId != null &&
+    params.replyToMode !== undefined &&
+    isSingleUseReplyToMode(params.replyToMode);
+  let replyTargetState: SingleUseReplyTargetState = { kind: "available" };
+  const reserveReplyTargetForSend = () => {
+    if (!consumesReplyTarget) {
+      return initialSendMessageParams;
+    }
+    if (replyTargetState.kind !== "available") {
+      return threadParams ?? {};
+    }
+    replyTargetState = { kind: "pending" };
+    return initialSendMessageParams;
+  };
+  const settlePendingReplyTarget = (messageId?: number) => {
+    if (replyTargetState.kind === "pending") {
+      replyTargetState =
+        messageId === undefined ? { kind: "available" } : { kind: "retained", messageId };
     }
   };
-  const sendMessageTransportPreview = async ({
-    renderedText,
-    renderedParseMode,
-    sendGeneration,
-  }: PreviewSendParams): Promise<boolean> => {
-    if (typeof streamMessageId === "number") {
-      if (renderedParseMode) {
-        await params.api.editMessageText(chatId, streamMessageId, renderedText, {
-          parse_mode: renderedParseMode,
-        });
-      } else {
-        await params.api.editMessageText(chatId, streamMessageId, renderedText);
+  const streamState = { stopped: false, final: false };
+  let messageSendAttempted = false;
+  let consecutivePreviewFailures = 0;
+  let streamMessageId: number | undefined;
+  let streamMessageSnapshot: TelegramDraftMessageSnapshot | undefined;
+  let streamProviderMessage: Message | undefined;
+  let stopButtonShown = false;
+  const stopButtonKey = (messageId: number | undefined) =>
+    `${params.stopButtonAccountId}:${chatId}:${messageId}`;
+  const setStopButtonShown = (shown: boolean) => {
+    stopButtonShown = shown;
+    liveTelegramStopButtons[shown ? "add" : "delete"](stopButtonKey(streamMessageId));
+  };
+  let terminalDeliveryError: Error | undefined;
+  const pendingProviderObservations = new Set<Promise<void>>();
+  let streamVisibleSinceMs: number | undefined;
+  let lastSentPreviewKey = "";
+  let lastDeliveredText = "";
+  let lastRequestedText = "";
+  let attemptedText = "";
+  let lastRequestedPreview: TelegramDraftPreview | undefined;
+  let pendingPlatformSendDispatch: (() => Promise<void>) | undefined;
+  let pendingPlatformSendAuthorization: (() => void) | undefined;
+  let requestedUpdates = 0;
+  let finalPagePlan: { pages: TelegramTextDeliveryPage[]; nextPageIndex: number } | undefined;
+  let supersededPreviews: Array<{ messageId: number; visibleSinceMs?: number }> = [];
+  let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let previewTarget = {};
+  const previewTurn = new TelegramPreviewTurn();
+  const endPreviewWork = () => {
+    clearTimeout(previewRetryTimer);
+    previewRetryTimer = undefined;
+    previewTurn.release();
+  };
+  const retrySkippedPreview = (err: unknown) => {
+    if (previewRetryTimer) {
+      return;
+    }
+    previewRetryTimer = setTimeout(
+      () => {
+        previewRetryTimer = undefined;
+        if (streamState.stopped || streamState.final) {
+          previewTurn.release();
+          return;
+        }
+        loop.flush().then(
+          () => {
+            if (!previewRetryTimer) {
+              previewTurn.release();
+            }
+          },
+          (retryErr: unknown) => {
+            previewTurn.release();
+            params.warn?.(`telegram stream preview retry failed: ${formatErrorMessage(retryErr)}`);
+          },
+        );
+      },
+      readTelegramRetryAfterMs(err) ?? throttleMs,
+    );
+    previewRetryTimer.unref?.();
+  };
+  const previewRequest = <T>(
+    assertCurrent: (() => void) | undefined,
+    run: () => Promise<T>,
+  ): Promise<T> =>
+    runAuthorizedTelegramRequest(assertCurrent, () =>
+      streamState.final
+        ? run()
+        : runReplaceableTelegramRequest(run, threadParams ?? {}, previewTurn),
+    );
+  const scheduleProviderMessageObservation = (message: Message | undefined) => {
+    if (!message) {
+      return;
+    }
+    const observation = (async () => {
+      try {
+        await params.onProviderMessage?.(message);
+      } catch (err) {
+        try {
+          params.warn?.(`telegram stream preview observation failed: ${formatErrorMessage(err)}`);
+        } catch {}
+      }
+    })();
+    pendingProviderObservations.add(observation);
+    void observation.then(() => {
+      pendingProviderObservations.delete(observation);
+    });
+  };
+  const observeCurrentProviderMessage = () => {
+    const message = streamProviderMessage;
+    streamProviderMessage = undefined;
+    scheduleProviderMessageObservation(message);
+  };
+  const sendMessageTransportPreview = async (
+    page: TelegramTextDeliveryPage,
+    disableLinkPreview: boolean,
+    silent?: boolean,
+  ): Promise<boolean> => {
+    const linkPreviewParams = disableLinkPreview
+      ? ({ link_preview_options: { is_disabled: true } } as const)
+      : {};
+    if (pendingPlatformSendDispatch) {
+      await pendingPlatformSendDispatch();
+      pendingPlatformSendDispatch = undefined;
+    }
+    const assertPlatformSendAuthorized = pendingPlatformSendAuthorization;
+    assertPlatformSendAuthorized?.();
+    const showStopButton = params.stopButtonAccountId !== undefined && !streamState.final;
+    const targetMessageId = streamMessageId;
+    if (typeof targetMessageId === "number") {
+      const acceptedSnapshot = await editTelegramDraftMessage({
+        api: params.api,
+        chatId,
+        messageId: targetMessageId,
+        page,
+        linkPreviewParams,
+        ...(showStopButton ? { replyMarkup: STOP_KEYBOARD } : {}),
+        warn: params.warn,
+        request: (send) => previewRequest(assertPlatformSendAuthorized, send),
+      });
+      streamMessageSnapshot = acceptedSnapshot;
+      if (streamMessageId === targetMessageId) {
+        setStopButtonShown(showStopButton);
       }
       return true;
     }
     messageSendAttempted = true;
-    let sent: Awaited<ReturnType<typeof sendRenderedMessageWithThreadFallback>>["sent"];
+    const sendMessageParams = {
+      ...reserveReplyTargetForSend(),
+      ...(silent ? { disable_notification: true } : {}),
+      ...(showStopButton ? { reply_markup: STOP_KEYBOARD } : {}),
+    };
+    let sent: Awaited<ReturnType<typeof sendTelegramDraftMessage>>;
     try {
-      ({ sent } = await sendRenderedMessageWithThreadFallback({
-        renderedText,
-        renderedParseMode,
-        fallbackWarnMessage:
-          "telegram stream preview send failed with message_thread_id, retrying without thread",
-      }));
+      sent = await previewRequest(assertPlatformSendAuthorized, () =>
+        sendTelegramDraftMessage({
+          api: params.api,
+          chatId,
+          page,
+          sendMessageParams,
+          linkPreviewParams,
+          warn: params.warn,
+          assertCurrentSend: () => {
+            if (streamState.stopped) {
+              throw new TelegramRequestNotStartedError("Telegram preview stopped");
+            }
+            assertPlatformSendAuthorized?.();
+          },
+        }),
+      );
     } catch (err) {
-      // Pre-connect failures (DNS, refused) and explicit Telegram rejections (4xx)
-      // guarantee the message was never delivered — clear the flag so
-      // sendMayHaveLanded() doesn't suppress fallback.
-      if (isSafeToRetrySendError(err) || isTelegramClientRejection(err)) {
+      const definitelyRejected = isSafeToRetrySendError(err) || isTelegramClientRejection(err);
+      if (definitelyRejected) {
         messageSendAttempted = false;
+        settlePendingReplyTarget();
       }
       throw err;
     }
-    const sentMessageId = sent?.message_id;
-    if (typeof sentMessageId !== "number" || !Number.isFinite(sentMessageId)) {
+    const sentMessageId = sent.message?.message_id;
+    const normalizedMessageId =
+      typeof sentMessageId === "number" && Number.isFinite(sentMessageId)
+        ? Math.trunc(sentMessageId)
+        : undefined;
+    if (normalizedMessageId === undefined) {
       streamState.stopped = true;
       params.warn?.("telegram stream preview stopped (missing message id from sendMessage)");
       return false;
     }
-    const normalizedMessageId = Math.trunc(sentMessageId);
-    if (sendGeneration !== generation) {
-      params.onSupersededPreview?.({
-        messageId: normalizedMessageId,
-        textSnapshot: renderedText,
-        parseMode: renderedParseMode,
-      });
+    settlePendingReplyTarget(normalizedMessageId);
+    const adoptSentMessage = () => {
+      streamMessageId = normalizedMessageId;
+      streamMessageSnapshot = sent.snapshot;
+      streamProviderMessage = sent.message;
+      setStopButtonShown(showStopButton);
+      streamVisibleSinceMs = Date.now();
+    };
+    try {
+      if (params.validateProviderMessage) {
+        await params.validateProviderMessage(sent.message);
+      }
+    } catch (error) {
+      terminalDeliveryError ??=
+        error instanceof Error ? error : new Error(formatErrorMessage(error));
+      streamState.stopped = true;
+      adoptSentMessage();
+      return false;
+    }
+    adoptSentMessage();
+    retireSupersededPreviews();
+    return true;
+  };
+  const sendOrEditPlannedPage = async (
+    page: TelegramTextDeliveryPage,
+    preview: TelegramDraftPreview,
+  ): Promise<boolean> => {
+    const disableLinkPreview = preview.linkPreview === false || params.linkPreview === false;
+    const renderedPreviewKey = JSON.stringify([
+      page.sourceTextMode,
+      page.sourceText,
+      page.richMessage?.skip_entity_detection === true,
+      disableLinkPreview,
+      stopButtonShown && streamState.final,
+    ]);
+    if (renderedPreviewKey === lastSentPreviewKey) {
       return true;
     }
-    streamMessageId = normalizedMessageId;
-    return true;
-  };
-  const sendDraftTransportPreview = async ({
-    renderedText,
-    renderedParseMode,
-  }: PreviewSendParams): Promise<boolean> => {
-    const draftId = streamDraftId ?? allocateTelegramDraftId();
-    streamDraftId = draftId;
-    const draftParams = {
-      ...(threadParams?.message_thread_id != null
-        ? { message_thread_id: threadParams.message_thread_id }
-        : {}),
-      ...(renderedParseMode ? { parse_mode: renderedParseMode } : {}),
+    if (
+      typeof streamMessageId !== "number" &&
+      minInitialChars != null &&
+      !streamState.final &&
+      !preview.complete &&
+      page.plainText.length < minInitialChars
+    ) {
+      return false;
+    }
+
+    const previousSentPreviewKey = lastSentPreviewKey;
+    const targetAtSend = previewTarget;
+    lastSentPreviewKey = renderedPreviewKey;
+    const updateAtSend = requestedUpdates;
+    const settleAuthorization = () => {
+      if (requestedUpdates === updateAtSend) {
+        pendingPlatformSendAuthorization = undefined;
+      }
     };
-    await resolvedDraftApi!(
-      chatId,
-      draftId,
-      renderedText,
-      Object.keys(draftParams).length > 0 ? draftParams : undefined,
-    );
-    return true;
+    try {
+      const sent = await sendMessageTransportPreview(page, disableLinkPreview, preview.silent);
+      if (sent) {
+        settleAuthorization();
+      }
+      if (sent) {
+        consecutivePreviewFailures = 0;
+      }
+      return sent;
+    } catch (err) {
+      const isEdit = typeof streamMessageId === "number";
+      if (isEdit && isTelegramMessageNotModifiedError(err)) {
+        settleAuthorization();
+        consecutivePreviewFailures = 0;
+        streamMessageSnapshot = toDraftSnapshot(page);
+        setStopButtonShown(params.stopButtonAccountId !== undefined && !streamState.final);
+        return true;
+      }
+      lastSentPreviewKey = previousSentPreviewKey;
+      if (!streamState.final && isTelegramRateLimitError(err)) {
+        if (targetAtSend !== previewTarget) {
+          if (!previewRetryTimer) {
+            previewTurn.release();
+          }
+        } else if (isTelegramSkippedUpdateError(err)) {
+          retrySkippedPreview(err);
+        } else {
+          endPreviewWork();
+        }
+        return false;
+      }
+      const retryable =
+        isTelegramRateLimitError(err) ||
+        (isEdit ? isRetryableTelegramApiError(err) : isSafeToRetrySendError(err));
+      consecutivePreviewFailures += 1;
+      if (retryable && consecutivePreviewFailures <= MAX_CONSECUTIVE_PREVIEW_FAILURES) {
+        params.warn?.(
+          `telegram stream preview ${isEdit ? "edit" : "send"} failed (retrying): ${formatErrorMessage(err)}`,
+        );
+        return false;
+      }
+      streamState.stopped = true;
+      params.warn?.(`telegram stream preview failed: ${formatErrorMessage(err)}`);
+      return false;
+    }
   };
 
-  const sendOrEditStreamMessage = async (text: string): Promise<boolean> => {
-    // Allow final flush even if stopped (e.g., after clear()).
+  const clearStopKeyboard = async (messageId: number) => {
+    liveTelegramStopButtons.delete(stopButtonKey(messageId));
+    try {
+      await params.api.editMessageReplyMarkup(chatId, messageId, {
+        reply_markup: { inline_keyboard: [] },
+      });
+    } catch (err) {
+      if (!isTelegramMessageNotModifiedError(err) && !isTelegramMessageAlreadyDeletedError(err)) {
+        params.warn?.(`telegram stop button removal failed: ${formatErrorMessage(err)}`);
+      }
+    }
+  };
+  const removeStopButton = async () => {
+    const messageId = streamMessageId;
+    if (!stopButtonShown || messageId === undefined) {
+      return;
+    }
+    setStopButtonShown(false);
+    await loop.waitForInFlight().catch(() => {});
+    if (streamMessageId === messageId) {
+      setStopButtonShown(false);
+    }
+    await clearStopKeyboard(messageId);
+  };
+
+  const retainCurrentPage = () => {
+    if (typeof streamMessageId !== "number" || !streamMessageSnapshot?.text) {
+      return;
+    }
+    params.onRetainedPage?.({
+      messageId: streamMessageId,
+      textSnapshot: streamMessageSnapshot.text,
+      visibleSinceMs: streamVisibleSinceMs,
+    });
+    observeCurrentProviderMessage();
+  };
+
+  const resolveExactRemainingPage = (plan: {
+    pages: TelegramTextDeliveryPage[];
+    nextPageIndex: number;
+  }): TelegramTextDeliveryPage | undefined => {
+    if (plan.nextPageIndex <= 0 || plan.nextPageIndex >= plan.pages.length) {
+      return undefined;
+    }
+    const fullSourceText = plan.pages[0]?.fullSourceText;
+    if (fullSourceText === undefined) {
+      return undefined;
+    }
+    const acceptedSourceText = plan.pages
+      .slice(0, plan.nextPageIndex)
+      .map((page) => page.sourceText)
+      .join("");
+    if (!fullSourceText?.startsWith(acceptedSourceText)) {
+      return undefined;
+    }
+    const sourceText = fullSourceText.slice(acceptedSourceText.length);
+    const plainText = telegramHtmlToPlainTextFallback(sourceText);
+    return plainText.length <= maxChars
+      ? { plainText, sourceText, sourceTextMode: "html", fullSourceText, htmlText: sourceText }
+      : undefined;
+  };
+
+  const sendOrEditStreamMessage = async (update: TelegramDraftUpdate): Promise<boolean> => {
+    const isLazy = typeof update !== "string";
+    const text = isLazy ? update.resolveText() : update;
+    if (text === undefined) {
+      return true;
+    }
+    if (isLazy) {
+      lastRequestedPreview = undefined;
+      lastRequestedText = text;
+    }
     if (streamState.stopped && !streamState.final) {
       return false;
     }
@@ -296,184 +480,359 @@ export function createTelegramDraftStream(params: {
     if (!trimmed) {
       return false;
     }
-    const rendered = params.renderText?.(trimmed) ?? { text: trimmed };
-    const renderedText = rendered.text.trimEnd();
-    const renderedParseMode = rendered.parseMode;
-    if (!renderedText) {
+    attemptedText = trimmed;
+    const fullPreview =
+      lastRequestedPreview?.text === trimmed
+        ? lastRequestedPreview
+        : (params.renderText?.(trimmed) ?? { text: trimmed });
+    const pages =
+      streamState.final && finalPagePlan
+        ? finalPagePlan.pages
+        : planTelegramTextDeliveryPages({
+            text: fullPreview.markdownSource?.text ?? fullPreview.text,
+            maxChars,
+            richMessages,
+            richMessage: fullPreview.richMessage,
+            tableMode: fullPreview.markdownSource?.tableMode,
+            ...(richMessages || fullPreview.markdownSource
+              ? {}
+              : {
+                  textMode:
+                    fullPreview.parseMode === "HTML" ? ("html" as const) : ("plain" as const),
+                }),
+          });
+    const firstPage = pages[0];
+    if (!firstPage) {
       return false;
     }
-    if (renderedText.length > maxChars) {
-      // Telegram text messages/edits cap at 4096 chars.
-      // Stop streaming once we exceed the cap to avoid repeated API failures.
-      streamState.stopped = true;
-      params.warn?.(
-        `telegram stream preview stopped (text length ${renderedText.length} > ${maxChars})`,
-      );
-      return false;
-    }
-    if (renderedText === lastSentText && renderedParseMode === lastSentParseMode) {
-      return true;
-    }
-    const sendGeneration = generation;
-
-    // Debounce first preview send for better push notification quality.
-    if (typeof streamMessageId !== "number" && minInitialChars != null && !streamState.final) {
-      if (renderedText.length < minInitialChars) {
-        return false;
-      }
-    }
-
-    lastSentText = renderedText;
-    lastSentParseMode = renderedParseMode;
-    try {
-      let sent = false;
-      if (previewTransport === "draft") {
-        try {
-          sent = await sendDraftTransportPreview({
-            renderedText,
-            renderedParseMode,
-            sendGeneration,
-          });
-        } catch (err) {
-          if (!shouldFallbackFromDraftTransport(err)) {
-            throw err;
-          }
-          previewTransport = "message";
-          streamDraftId = undefined;
-          params.warn?.(
-            "telegram stream preview: sendMessageDraft rejected by API; falling back to sendMessage/editMessageText",
-          );
-          sent = await sendMessageTransportPreview({
-            renderedText,
-            renderedParseMode,
-            sendGeneration,
-          });
-        }
-      } else {
-        sent = await sendMessageTransportPreview({
-          renderedText,
-          renderedParseMode,
-          sendGeneration,
-        });
+    if (!streamState.final) {
+      finalPagePlan = undefined;
+      const target = previewTarget;
+      const sent = await sendOrEditPlannedPage(firstPage, fullPreview);
+      if (!sent && target !== previewTarget) {
+        return true;
       }
       if (sent) {
-        previewRevision += 1;
-        lastDeliveredText = trimmed;
+        lastDeliveredText = pages.length === 1 ? trimmed : firstPage.plainText.trimEnd();
       }
       return sent;
-    } catch (err) {
-      streamState.stopped = true;
-      params.warn?.(`telegram stream preview failed: ${formatErrorMessage(err)}`);
-      return false;
     }
+
+    const activePlan = (finalPagePlan ??= { pages, nextPageIndex: 0 });
+    for (let index = activePlan.nextPageIndex; index < pages.length; index += 1) {
+      const exactRemainingPage = resolveExactRemainingPage(activePlan);
+      const page = exactRemainingPage ?? pages[index]!;
+      if (index > 0 && typeof streamMessageId === "number") {
+        retainCurrentPage();
+        resetStreamToNewMessage("page");
+      }
+      if (!(await sendOrEditPlannedPage(page, fullPreview))) {
+        return false;
+      }
+      if (finalPagePlan !== activePlan) {
+        return true;
+      }
+      activePlan.nextPageIndex = exactRemainingPage ? pages.length : index + 1;
+      if (exactRemainingPage) {
+        break;
+      }
+    }
+    finalPagePlan = undefined;
+    lastDeliveredText = trimmed;
+    return true;
   };
 
-  const { loop, update, stop, clear } = createFinalizableDraftLifecycle({
+  const {
+    loop,
+    update: updateDraft,
+    stopForClear,
+  } = createFinalizableDraftStreamControlsForState({
     throttleMs,
     state: streamState,
     sendOrEditStreamMessage,
-    readMessageId: () => streamMessageId,
-    clearMessageId: () => {
-      streamMessageId = undefined;
-    },
-    isValidMessageId: (value): value is number =>
-      typeof value === "number" && Number.isFinite(value),
-    deleteMessage: async (messageId) => {
-      await params.api.deleteMessage(chatId, messageId);
-    },
-    onDeleteSuccess: (messageId) => {
-      params.log?.(`telegram stream preview deleted (chat=${chatId}, message=${messageId})`);
-    },
-    warn: params.warn,
-    warnPrefix: "telegram stream preview cleanup failed",
   });
 
-  const forceNewMessage = () => {
-    // Boundary rotation may call stop() to finalize the previous draft.
-    // Re-open the stream lifecycle for the next assistant segment.
-    streamState.final = false;
-    generation += 1;
+  const throwTerminalDeliveryError = () => {
+    if (terminalDeliveryError !== undefined) {
+      throw terminalDeliveryError;
+    }
+  };
+  const waitForInFlight = async () => {
+    await loop.waitForInFlight();
+    throwTerminalDeliveryError();
+  };
+  const flush = async () => {
+    await waitForInFlight();
+    if (!streamState.stopped) {
+      await loop.flush();
+    }
+    throwTerminalDeliveryError();
+  };
+
+  const requestDraftUpdate = (
+    update: TelegramDraftUpdate,
+    preview?: TelegramDraftPreview,
+    onPlatformSendDispatch?: () => Promise<void>,
+    assertPlatformSendAuthorized?: () => void,
+  ) => {
+    if (streamState.stopped || streamState.final) {
+      return;
+    }
+    if (typeof update === "string") {
+      lastRequestedPreview = preview;
+      lastRequestedText = update;
+      pendingPlatformSendDispatch = onPlatformSendDispatch;
+    }
+    pendingPlatformSendAuthorization = assertPlatformSendAuthorized;
+    requestedUpdates += 1;
+    updateDraft(update);
+  };
+
+  const stop = async () => {
+    streamState.final = true;
+    endPreviewWork();
+    loop.resetThrottleWindow();
+    await loop.waitForInFlight();
+    endPreviewWork();
+    throwTerminalDeliveryError();
+    if (streamState.stopped) {
+      return;
+    }
+    await flush();
+    if (streamState.stopped) {
+      return;
+    }
+    const finalText = lastRequestedText.trimEnd();
+    if (finalText && finalText !== lastDeliveredText.trimEnd()) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const sent = await sendOrEditStreamMessage(finalText);
+        throwTerminalDeliveryError();
+        if (sent) {
+          loop.resetPending();
+          break;
+        }
+        if (!finalPagePlan || streamState.stopped) {
+          break;
+        }
+      }
+    }
+    streamState.final = true;
+    await removeStopButton();
+    observeCurrentProviderMessage();
+    await Promise.all(pendingProviderObservations);
+    pendingPlatformSendDispatch = undefined;
+    pendingPlatformSendAuthorization = undefined;
+  };
+
+  const remainingFinalContent = (): TelegramDraftMessageSnapshot | undefined => {
+    const plan = finalPagePlan;
+    if (!plan || plan.nextPageIndex <= 0 || plan.nextPageIndex >= plan.pages.length) {
+      return undefined;
+    }
+    const pages = plan.pages.slice(plan.nextPageIndex);
+    const exactRemainingPage = resolveExactRemainingPage(plan);
+    const exactSourceSuffix = exactRemainingPage?.sourceText;
+    const sourceText =
+      exactSourceSuffix ||
+      pages
+        .map((page) =>
+          page.sourceTextMode === "html" ? page.sourceText : escapeTelegramHtml(page.plainText),
+        )
+        .join("");
+    return {
+      text: exactRemainingPage?.plainText ?? pages.map((page) => page.plainText).join(""),
+      sourceText,
+      sourceTextMode: "html",
+    };
+  };
+
+  const resetStreamToNewMessage = (mode: "page" | "retain" | "replace") => {
+    const continueFinalPagination = mode === "page";
+    if (mode === "retain") {
+      void removeStopButton();
+      observeCurrentProviderMessage();
+    }
+    stopButtonShown = false;
+    streamState.stopped = false;
+    streamState.final = continueFinalPagination;
     messageSendAttempted = false;
     streamMessageId = undefined;
-    if (previewTransport === "draft") {
-      streamDraftId = allocateTelegramDraftId();
+    streamMessageSnapshot = undefined;
+    streamProviderMessage = undefined;
+    streamVisibleSinceMs = undefined;
+    lastSentPreviewKey = "";
+    if (!continueFinalPagination) {
+      previewTarget = {};
+      endPreviewWork();
+      finalPagePlan = undefined;
+      lastRequestedText = "";
+      lastDeliveredText = "";
+      loop.resetPending();
+      lastRequestedPreview = undefined;
+      pendingPlatformSendAuthorization = undefined;
+      requestedUpdates += 1;
     }
-    lastSentText = "";
-    lastSentParseMode = undefined;
-    loop.resetPending();
     loop.resetThrottleWindow();
   };
 
-  /**
-   * Materialize the current draft into a permanent message.
-   * For draft transport: sends the accumulated text as a real sendMessage.
-   * For message transport: the message is already permanent (noop).
-   * Returns the permanent message id, or undefined if nothing to materialize.
-   */
-  const materialize = async (): Promise<number | undefined> => {
-    await stop();
-    // If using message transport, the streamMessageId is already a real message.
-    if (previewTransport === "message" && typeof streamMessageId === "number") {
-      return streamMessageId;
-    }
-    // For draft transport, use the rendered snapshot first so parse_mode stays
-    // aligned with the text being materialized.
-    const renderedText = lastSentText || lastDeliveredText;
-    if (!renderedText) {
-      return undefined;
-    }
-    const renderedParseMode = lastSentText ? lastSentParseMode : undefined;
-    try {
-      const { sent, usedThreadParams } = await sendRenderedMessageWithThreadFallback({
-        renderedText,
-        renderedParseMode,
-        fallbackWarnMessage:
-          "telegram stream preview materialize send failed with message_thread_id, retrying without thread",
-      });
-      const sentId = sent?.message_id;
-      if (typeof sentId === "number" && Number.isFinite(sentId)) {
-        streamMessageId = Math.trunc(sentId);
-        // Clear the draft so Telegram's input area doesn't briefly show a
-        // stale copy alongside the newly materialized real message.
-        if (resolvedDraftApi != null && streamDraftId != null) {
-          const clearDraftId = streamDraftId;
-          const clearThreadParams =
-            usedThreadParams && threadParams?.message_thread_id != null
-              ? { message_thread_id: threadParams.message_thread_id }
-              : undefined;
-          try {
-            await resolvedDraftApi(chatId, clearDraftId, "", clearThreadParams);
-          } catch {
-            // Best-effort cleanup; draft clear failure is cosmetic.
-          }
+  const failedPreviewDeletes = new Set<number>();
+  const scheduleDetachedDelete = (
+    messageId: number,
+    visibleSince: number | undefined,
+    minDelayMs = 0,
+  ) => {
+    liveTelegramStopButtons.delete(stopButtonKey(messageId));
+    const runDelete = async (retry: boolean) => {
+      try {
+        if (!(await params.api.deleteMessage(chatId, messageId))) {
+          throw new Error("deletion not confirmed");
         }
-        return streamMessageId;
+      } catch (err) {
+        if (!isTelegramMessageAlreadyDeletedError(err)) {
+          params.warn?.(
+            `telegram stream preview cleanup failed (chat=${chatId}, message=${messageId}): ${formatErrorMessage(err)}`,
+          );
+          const rateLimited = isTelegramRateLimitError(err);
+          if (!rateLimited && isTelegramClientRejection(err)) {
+            return;
+          }
+          if (retry && !rateLimited) {
+            setTimeout(() => void runDelete(false), MIN_PREVIEW_DWELL_MS);
+          } else {
+            failedPreviewDeletes.add(messageId);
+          }
+          return;
+        }
       }
-    } catch (err) {
-      params.warn?.(`telegram stream preview materialize failed: ${formatErrorMessage(err)}`);
+      if (replyTargetState.kind === "retained" && replyTargetState.messageId === messageId) {
+        replyTargetState = { kind: "available" };
+      }
+    };
+    const elapsedMs =
+      typeof visibleSince === "number" ? Date.now() - visibleSince : MIN_PREVIEW_DWELL_MS;
+    const remainingDwellMs = Math.max(0, MIN_PREVIEW_DWELL_MS - elapsedMs);
+    const delayMs = Math.max(remainingDwellMs, minDelayMs);
+    if (delayMs <= 0) {
+      void runDelete(true);
+    } else {
+      setTimeout(() => {
+        void runDelete(true);
+      }, delayMs);
     }
-    return undefined;
   };
 
-  params.log?.(`telegram stream preview ready (maxChars=${maxChars}, throttleMs=${throttleMs})`);
+  const retireSupersededPreviews = () => {
+    const previews = supersededPreviews;
+    supersededPreviews = [];
+    for (const { messageId, visibleSinceMs } of previews) {
+      scheduleDetachedDelete(messageId, visibleSinceMs, REPOSITION_DELETE_DELAY_MS);
+    }
+  };
+  const retireWhenReplaced = (messageId: number, visibleSinceMs: number | undefined) => {
+    supersededPreviews.push({ messageId, visibleSinceMs });
+    if (typeof streamMessageId === "number") {
+      retireSupersededPreviews();
+    }
+  };
+
+  const clear = async () => {
+    endPreviewWork();
+    const retryIds = [...failedPreviewDeletes];
+    failedPreviewDeletes.clear();
+    for (const messageId of retryIds) {
+      scheduleDetachedDelete(messageId, undefined);
+    }
+    retireSupersededPreviews();
+    const visibleSince = streamVisibleSinceMs;
+    const messageId = await takeMessageIdAfterStop({
+      stopForClear: async () => {
+        await stopForClear();
+        endPreviewWork();
+      },
+      readMessageId: () => streamMessageId,
+      clearMessageId: () => {
+        streamMessageId = undefined;
+        streamMessageSnapshot = undefined;
+        streamProviderMessage = undefined;
+      },
+    });
+    retireSupersededPreviews();
+    if (typeof messageId === "number" && Number.isFinite(messageId)) {
+      scheduleDetachedDelete(messageId, visibleSince);
+    }
+    await Promise.all(pendingProviderObservations);
+  };
+
+  const REPOSITION_DELETE_DELAY_MS = 1_500;
+  const rotateToNewMessageDeferringDelete = (): void => {
+    const supersededMessageId = streamMessageId;
+    const supersededVisibleSince = streamVisibleSinceMs;
+    resetStreamToNewMessage("replace");
+    if (typeof supersededMessageId === "number" && Number.isFinite(supersededMessageId)) {
+      retireWhenReplaced(supersededMessageId, supersededVisibleSince);
+    }
+  };
 
   return {
-    update,
-    flush: loop.flush,
+    update: (
+      text: string,
+      options?: {
+        onPlatformSendDispatch?: () => Promise<void>;
+        assertPlatformSendAuthorized?: () => void;
+      },
+    ) =>
+      requestDraftUpdate(
+        text,
+        undefined,
+        options?.onPlatformSendDispatch,
+        options?.assertPlatformSendAuthorized,
+      ),
+    updateLazy: (resolveText: () => string | undefined) => requestDraftUpdate({ resolveText }),
+    updatePreview: (preview: TelegramDraftPreview, assertPlatformSendAuthorized?: () => void) => {
+      const text = preview.text.trimEnd();
+      if (!text) {
+        return;
+      }
+      requestDraftUpdate(text, { ...preview, text }, undefined, assertPlatformSendAuthorized);
+    },
+    flush,
+    waitForInFlight,
     messageId: () => streamMessageId,
-    previewMode: () => previewTransport,
-    previewRevision: () => previewRevision,
     lastDeliveredText: () => lastDeliveredText,
+    isStopped: () => streamState.stopped,
+    currentMessageSnapshot: (): TelegramDraftMessageSnapshot | undefined => {
+      const ownsReplyTarget =
+        !consumesReplyTarget ||
+        (replyTargetState.kind === "retained" && replyTargetState.messageId === streamMessageId);
+      return streamMessageSnapshot && ownsReplyTarget && replyToMessageId !== undefined
+        ? { ...streamMessageSnapshot, replyToMessageId }
+        : streamMessageSnapshot;
+    },
     clear,
     stop,
-    materialize,
-    forceNewMessage,
-    sendMayHaveLanded: () => messageSendAttempted && typeof streamMessageId !== "number",
+    discard: async () => {
+      endPreviewWork();
+      await stopForClear();
+      endPreviewWork();
+      observeCurrentProviderMessage();
+      await Promise.all(pendingProviderObservations);
+    },
+    removeStopButton: async () => {
+      await removeStopButton();
+      if (params.stopButtonAccountId !== undefined) {
+        await Promise.all(supersededPreviews.map(({ messageId }) => clearStopKeyboard(messageId)));
+      }
+    },
+    markButtonsReplaced: () => {
+      setStopButtonShown(false);
+    },
+    remainingFinalContent,
+    hasConsumedReplyTarget: () => replyTargetState.kind !== "available",
+    forceNewMessage: () => resetStreamToNewMessage("retain"),
+    rotateToNewMessageDeferringDelete,
+    sendMayHaveLanded: (text: string) =>
+      messageSendAttempted &&
+      typeof streamMessageId !== "number" &&
+      attemptedText === text.trimEnd(),
   };
 }
-
-export const __testing = {
-  resetTelegramDraftStreamForTests() {
-    getDraftStreamState().nextDraftId = 0;
-  },
-};

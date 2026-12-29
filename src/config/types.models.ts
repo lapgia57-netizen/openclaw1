@@ -1,88 +1,69 @@
-import type { OpenAICompletionsCompat } from "@mariozechner/pi-ai";
+import type { ModelInferenceCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
+import type { z } from "zod";
+import type { ModelDataMediaInputConfig } from "../../packages/llm-core/src/model-data.js";
+import type { RawModelCostConfig } from "../llm/types.js";
+import type { AgentRuntimePolicyConfig } from "./types.agents-shared.js";
 import type { ConfiguredModelProviderRequest } from "./types.provider-request.js";
 import type { SecretInput } from "./types.secrets.js";
+import type { ModelsConfigSchema } from "./zod-schema.core.js";
+import type { ModelCompatConfig } from "./zod-schema.model-compat.js";
 
-export const MODEL_APIS = [
-  "openai-completions",
-  "openai-responses",
-  "openai-codex-responses",
-  "anthropic-messages",
-  "google-generative-ai",
-  "github-copilot",
-  "bedrock-converse-stream",
-  "ollama",
-  "azure-openai-responses",
-] as const;
+export type { ModelCompatConfig } from "./zod-schema.model-compat.js";
 
-export type ModelApi = (typeof MODEL_APIS)[number];
+export {
+  MODEL_APIS,
+  MODEL_THINKING_FORMATS,
+  isModelThinkingFormat,
+  type ModelApi,
+  type SupportedThinkingFormat,
+} from "./model-config-vocabulary.js";
 
-type SupportedOpenAICompatFields = Pick<
-  OpenAICompletionsCompat,
-  | "supportsStore"
-  | "supportsDeveloperRole"
-  | "supportsReasoningEffort"
-  | "supportsUsageInStreaming"
-  | "supportsStrictMode"
-  | "maxTokensField"
-  | "requiresToolResultName"
-  | "requiresAssistantAfterToolResult"
-  | "requiresThinkingAsText"
->;
+type ModelsSchemaInput = NonNullable<z.input<typeof ModelsConfigSchema>>;
 
-type SupportedThinkingFormat =
-  | NonNullable<OpenAICompletionsCompat["thinkingFormat"]>
-  | "openrouter"
-  | "qwen-chat-template";
+type ModelProviderSchemaInput = NonNullable<ModelsSchemaInput["providers"]>[string];
 
-export type ModelCompatConfig = SupportedOpenAICompatFields & {
-  thinkingFormat?: SupportedThinkingFormat;
-  supportsTools?: boolean;
-  requiresStringContent?: boolean;
-  toolSchemaProfile?: string;
-  unsupportedToolSchemaKeywords?: string[];
-  nativeWebSearchTool?: boolean;
-  toolCallArgumentsEncoding?: string;
-  requiresMistralToolIds?: boolean;
-  requiresOpenAiAnthropicToolPayload?: boolean;
-};
+type ModelDefinitionSchemaInput = NonNullable<ModelProviderSchemaInput["models"]>[number];
 
-export type ModelProviderAuthMode = "api-key" | "aws-sdk" | "oauth" | "token";
+export type ModelMediaInputConfig = ModelDataMediaInputConfig;
 
-export type ModelDefinitionConfig = {
-  id: string;
-  name: string;
-  api?: ModelApi;
+export type ModelProviderAuthMode = NonNullable<ModelProviderSchemaInput["auth"]>;
+
+export type ModelProviderIconConfig = NonNullable<ModelProviderSchemaInput["icon"]>;
+
+export type ModelProviderLocalServiceConfig = NonNullable<ModelProviderSchemaInput["localService"]>;
+
+export type ModelDefinitionConfig = Omit<
+  ModelDefinitionSchemaInput,
+  "reasoning" | "input" | "cost" | "maxTokens" | "agentRuntime" | "mediaInput" | "compat"
+> & {
+  inference?: ModelInferenceCapabilities;
+  parameterCount?: number;
+  family?: string;
   reasoning: boolean;
-  input: Array<"text" | "image">;
-  cost: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-  };
-  contextWindow: number;
-  /**
-   * Optional effective runtime cap used for compaction/session budgeting.
-   * Keeps provider/native contextWindow metadata intact while letting configs
-   * prefer a smaller practical window.
-   */
-  contextTokens?: number;
+  input: NonNullable<ModelDefinitionSchemaInput["input"]>;
+  cost: RawModelCostConfig;
   maxTokens: number;
-  headers?: Record<string, string>;
+  agentRuntime?: AgentRuntimePolicyConfig;
   compat?: ModelCompatConfig;
+  mediaInput?: ModelMediaInputConfig;
+  catalogReasoningEfforts?: boolean;
 };
 
-export type ModelProviderConfig = {
+export type ModelProviderConfig = Omit<
+  ModelProviderSchemaInput,
+  "baseUrl" | "models" | "apiKey" | "headers" | "request" | "agentRuntime"
+> & {
   baseUrl: string;
   apiKey?: SecretInput;
-  auth?: ModelProviderAuthMode;
-  api?: ModelApi;
-  injectNumCtxForOpenAICompat?: boolean;
   headers?: Record<string, SecretInput>;
-  authHeader?: boolean;
   request?: ConfiguredModelProviderRequest;
+  agentRuntime?: AgentRuntimePolicyConfig;
   models: ModelDefinitionConfig[];
 };
+
+export type ModelProviderDeclarationConfig = ModelProviderConfig;
+
+export type ModelProviderConfigInput = Partial<ModelProviderConfig>;
 
 export type BedrockDiscoveryConfig = {
   enabled?: boolean;
@@ -93,17 +74,10 @@ export type BedrockDiscoveryConfig = {
   defaultMaxTokens?: number;
 };
 
-export type DiscoveryToggleConfig = {
-  enabled?: boolean;
+export type ModelsConfig = Omit<ModelsSchemaInput, "providers"> & {
+  providers?: Record<string, ModelProviderConfig>;
 };
 
-export type ModelsConfig = {
-  mode?: "merge" | "replace";
-  providers?: Record<string, ModelProviderConfig>;
-  // Deprecated legacy compat aliases. Kept in the runtime type surface so
-  // doctor/runtime fallbacks can read older configs until migration completes.
-  bedrockDiscovery?: BedrockDiscoveryConfig;
-  copilotDiscovery?: DiscoveryToggleConfig;
-  huggingfaceDiscovery?: DiscoveryToggleConfig;
-  ollamaDiscovery?: DiscoveryToggleConfig;
+export type ModelsConfigInput = Omit<ModelsConfig, "providers"> & {
+  providers?: Record<string, ModelProviderConfigInput>;
 };

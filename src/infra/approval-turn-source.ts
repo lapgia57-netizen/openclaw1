@@ -1,18 +1,28 @@
-import { loadConfig } from "../config/config.js";
-import { resolveExecApprovalInitiatingSurfaceState } from "./exec-approval-surface.js";
+import { getRuntimeConfig } from "../config/config.js";
+import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../utils/message-channel.js";
+import type { ChannelApprovalKind } from "./approval-types.js";
+import { resolveApprovalInitiatingSurfaceStateAsync } from "./exec-approval-surface.js";
+import type { PluginApprovalRequest } from "./plugin-approvals.js";
 
-export function hasApprovalTurnSourceRoute(params: {
+export async function hasApprovalTurnSourceRoute(params: {
   turnSourceChannel?: string | null;
   turnSourceAccountId?: string | null;
-}): boolean {
-  if (!params.turnSourceChannel?.trim()) {
+  approvalKind?: ChannelApprovalKind;
+  request?: PluginApprovalRequest;
+}): Promise<boolean> {
+  const channel = normalizeMessageChannel(params.turnSourceChannel);
+  if (!channel || channel === INTERNAL_MESSAGE_CHANNEL || channel === "tui") {
     return false;
   }
   return (
-    resolveExecApprovalInitiatingSurfaceState({
-      channel: params.turnSourceChannel,
-      accountId: params.turnSourceAccountId,
-      cfg: loadConfig(),
-    }).kind === "enabled"
+    (
+      await resolveApprovalInitiatingSurfaceStateAsync({
+        channel,
+        accountId: params.turnSourceAccountId,
+        cfg: getRuntimeConfig(),
+        approvalKind: params.approvalKind ?? "exec",
+        ...(params.request ? { request: params.request } : {}),
+      })
+    ).kind === "enabled"
   );
 }

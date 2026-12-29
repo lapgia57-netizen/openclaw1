@@ -1,25 +1,25 @@
-export type AnnounceIdFromChildRunParams = {
+import { createHash } from "node:crypto";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+
+const MAX_ANNOUNCE_KEY_LENGTH = 256;
+
+export function buildAnnounceIdFromChildRun(params: {
   childSessionKey: string;
   childRunId: string;
-};
-
-export function buildAnnounceIdFromChildRun(params: AnnounceIdFromChildRunParams): string {
+}): string {
   return `v1:${params.childSessionKey}:${params.childRunId}`;
 }
 
 export function buildAnnounceIdempotencyKey(announceId: string): string {
-  return `announce:${announceId}`;
-}
-
-export function resolveQueueAnnounceId(params: {
-  announceId?: string;
-  sessionKey: string;
-  enqueuedAt: number;
-}): string {
-  const announceId = params.announceId?.trim();
-  if (announceId) {
-    return announceId;
+  const key = `announce:${announceId}`;
+  if (key.length <= MAX_ANNOUNCE_KEY_LENGTH) {
+    return key;
   }
-  // Backward-compatible fallback for queue items that predate announceId.
-  return `legacy:${params.sessionKey}:${params.enqueuedAt}`;
+  const suffix = /(?::yield-\d+)?(?::pause)?(?::retry-\d+)?(?::wake)?$/u.exec(key)?.[0] ?? "";
+  const digest = createHash("sha256").update(key).digest("hex");
+  const prefix = truncateUtf16Safe(
+    key,
+    MAX_ANNOUNCE_KEY_LENGTH - digest.length - 1 - suffix.length,
+  );
+  return `${prefix}:${digest}${suffix}`;
 }

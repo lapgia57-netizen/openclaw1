@@ -1,32 +1,17 @@
-import {
-  applyAgentDefaultModelPrimary,
-  type OpenClawConfig,
-} from "openclaw/plugin-sdk/provider-onboard";
+import { createAliasOnlyPresetAppliers } from "openclaw/plugin-sdk/provider-onboard";
 
 export const OPENROUTER_DEFAULT_MODEL_REF = "openrouter/auto";
+// The free router picks a free model that is serving; any single free model can be rate-limited.
+export const OPENROUTER_FREE_MODEL_REF = "openrouter/free";
+export const {
+  applyProviderConfig: applyOpenrouterProviderConfig,
+  applyConfig: applyOpenrouterConfig,
+} = createAliasOnlyPresetAppliers({
+  modelRef: OPENROUTER_DEFAULT_MODEL_REF,
+  alias: "OpenRouter",
+});
 
-export function applyOpenrouterProviderConfig(cfg: OpenClawConfig): OpenClawConfig {
-  const models = { ...cfg.agents?.defaults?.models };
-  models[OPENROUTER_DEFAULT_MODEL_REF] = {
-    ...models[OPENROUTER_DEFAULT_MODEL_REF],
-    alias: models[OPENROUTER_DEFAULT_MODEL_REF]?.alias ?? "OpenRouter",
-  };
-
-  return {
-    ...cfg,
-    agents: {
-      ...cfg.agents,
-      defaults: {
-        ...cfg.agents?.defaults,
-        models,
-      },
-    },
-  };
-}
-
-export function applyOpenrouterConfig(cfg: OpenClawConfig): OpenClawConfig {
-  return applyAgentDefaultModelPrimary(
-    applyOpenrouterProviderConfig(cfg),
-    OPENROUTER_DEFAULT_MODEL_REF,
-  );
-}
+export const { applyConfig: applyOpenrouterFreeConfig } = createAliasOnlyPresetAppliers({
+  modelRef: OPENROUTER_FREE_MODEL_REF,
+  alias: "OpenRouter Free",
+});

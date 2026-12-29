@@ -1,45 +1,131 @@
-import type { ToolFsPolicy } from "../agents/tool-fs-policy.js";
+import type { ConversationRecallContext } from "../agents/conversation-recall.types.js";
+import type { ToolFsPolicy } from "../agents/tool-fs-policy.types.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
+import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HookEntry } from "../hooks/types.js";
+import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
+import type { MemoryAudience } from "./memory-provider-types.js";
+import type { PluginRequesterModels } from "./model-catalog.types.js";
 
-/** Trusted execution context passed to plugin-owned agent tool factories. */
-export type OpenClawPluginToolContext = {
+export type OpenClawPluginActiveModelContext = {
+  provider?: string;
+  modelId?: string;
+  modelRef?: string;
+};
+
+export type OpenClawPluginToolDelivery = {
+  send: (params: { text?: string; mediaUrl?: string }) => Promise<void>;
+};
+
+export type OpenClawPluginToolSandbox = {
+  workspaceDir: string;
+  installedSkillRoots: Readonly<Record<string, string>>;
+  run: (params: {
+    argv: readonly string[];
+    input?: string;
+    signal?: AbortSignal;
+    maxOutputBytes?: number;
+  }) => Promise<{ stdout: string; stderr: string; code: number }>;
+};
+
+export type OpenClawPluginToolModelExecution = {
+  readonly cliEntryPath: string;
+  run: <T>(
+    selection: { model: string | null; explicit: boolean },
+    action: (scope: {
+      signal: AbortSignal;
+      assertCurrent: () => void;
+      model: string;
+      agentId: string;
+    }) => Promise<T>,
+    signal?: AbortSignal,
+  ) => Promise<T>;
+};
+
+export type OpenClawPluginToolAuthQuery = {
+  credentialType?: "api_key" | "oauth" | "token";
+};
+
+type OpenClawPluginToolContextBase = {
   config?: OpenClawConfig;
-  /** Active runtime-resolved config snapshot when one is available. */
   runtimeConfig?: OpenClawConfig;
-  /** Effective filesystem policy for the active tool run. */
+  getRuntimeConfig?: () => OpenClawConfig | undefined;
   fsPolicy?: ToolFsPolicy;
   workspaceDir?: string;
   agentDir?: string;
   agentId?: string;
   sessionKey?: string;
-  /** Ephemeral session UUID - regenerated on /new and /reset. Use for per-conversation isolation. */
+  approvalReviewerDeviceIds?: readonly string[];
   sessionId?: string;
+  runId?: string;
+  inputProvenance?: InputProvenance;
+  backgroundRun?: { sourceSessionKey: string; ownerPluginId?: string };
+  toolBindings?: Readonly<Record<string, unknown>>;
+  activeProjectKeys?: readonly string[];
+  conversationRecall?: ConversationRecallContext;
+  activeModel?: OpenClawPluginActiveModelContext;
   browser?: {
     sandboxBridgeUrl?: string;
     allowHostControl?: boolean;
+    allowLocalLoopback?: boolean;
+    assertLocalLoopbackCurrent?: () => void;
   };
   messageChannel?: string;
   agentAccountId?: string;
-  /** Trusted ambient delivery route for the active agent/session. */
+  hasAuthForProvider?: (providerId: string, query?: OpenClawPluginToolAuthQuery) => boolean;
+  resolveApiKeyForProvider?: (
+    providerId: string,
+    query?: OpenClawPluginToolAuthQuery,
+  ) => Promise<string | undefined>;
   deliveryContext?: DeliveryContext;
-  /** Trusted sender id from inbound context (runtime-provided, not tool args). */
+  delivery?: OpenClawPluginToolDelivery;
+  nativeChannelId?: string;
   requesterSenderId?: string;
-  /** Whether the trusted sender is an owner. */
+  requesterProfile?: Readonly<{ id: string }>;
   senderIsOwner?: boolean;
+  memoryAudience?: MemoryAudience;
+  memoryFlush?: { flushId: string };
+  resolveUserMessageExcerpt?: (excerpt: string) => string | undefined;
+  assertMemoryAudienceCurrent?: () => void;
+  assertInvocationCurrent?: () => void;
+  assertInputCommitAllowed?: () => void;
+  conversationReadOrigin?: ConversationReadInvocationOrigin;
   sandboxed?: boolean;
+  sandboxWorkspaceWritable?: boolean;
+  assertCompleteResult?: (text: string) => void;
+  sandbox?: OpenClawPluginToolSandbox;
+  modelExecution?: OpenClawPluginToolModelExecution;
+  oneShotCliRun?: boolean;
 };
 
-export type OpenClawPluginToolFactory = (
-  ctx: OpenClawPluginToolContext,
-) => AnyAgentTool | AnyAgentTool[] | null | undefined;
+export type OpenClawPluginToolContext<Version extends 1 | 2 = 1> = Version extends 2
+  ? OpenClawPluginToolContextBase & {
+      assertInvocationCurrent: () => void;
+      sessionExec?: (input: {
+        argv: readonly string[];
+        timeoutSeconds?: number;
+        signal?: AbortSignal;
+      }) => ReturnType<AnyAgentTool["execute"]>;
+      runtimeContext?: { models?: PluginRequesterModels };
+    }
+  : OpenClawPluginToolContextBase;
+
+export type OpenClawPluginToolFactory<Version extends 1 | 2 = 1> = Version extends 2
+  ? {
+      contextVersion: 2;
+      create: (ctx: OpenClawPluginToolContext<2>) => ReturnType<OpenClawPluginToolFactory>;
+    }
+  : (ctx: OpenClawPluginToolContext) => AnyAgentTool | AnyAgentTool[] | null | undefined;
 
 export type OpenClawPluginToolOptions = {
   name?: string;
   names?: string[];
   optional?: boolean;
+  verifyRead?: (result: object) => boolean;
+  workspaceAccess?: boolean | "execute";
+  promptGuidance?: string;
 };
 
 export type OpenClawPluginHookOptions = {

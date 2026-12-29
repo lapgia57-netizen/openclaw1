@@ -1,109 +1,90 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { createJiti } from "jiti";
-import { openBoundaryFileSync } from "../../infra/boundary-file-read.js";
+import { describeRootFileOpenFailure } from "../../infra/boundary-file-read.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import {
-  buildPluginLoaderJitiOptions,
-  resolvePluginLoaderJitiConfig,
-} from "../../plugins/sdk-alias.js";
-import { normalizeLowercaseStringOrEmpty } from "../../shared/string-coerce.js";
+  isJavaScriptModulePath,
+  PLUGIN_SOURCE_MODULE_EXTENSIONS,
+} from "../../plugins/native-module-require.js";
+import { openPluginRootFileSync } from "../../plugins/path-safety.js";
+import { getPluginCacheRoot, getPluginCacheSource } from "../../plugins/plugin-cache.js";
+import { getCachedPluginModuleLoader } from "../../plugins/plugin-module-loader-cache.js";
 
 const nodeRequire = createRequire(import.meta.url);
 
-function createModuleLoader() {
-  const jitiLoaders = new Map<string, ReturnType<typeof createJiti>>();
-
-  return (modulePath: string) => {
-    const { tryNative, aliasMap, cacheKey } = resolvePluginLoaderJitiConfig({
-      modulePath,
-      argv1: process.argv[1],
-      moduleUrl: import.meta.url,
-      preferBuiltDist: true,
-    });
-    const cached = jitiLoaders.get(cacheKey);
-    if (cached) {
-      return cached;
-    }
-    const loader = createJiti(import.meta.url, {
-      ...buildPluginLoaderJitiOptions(aliasMap),
-      tryNative,
-    });
-    jitiLoaders.set(cacheKey, loader);
-    return loader;
-  };
-}
-
-let loadModule = createModuleLoader();
-
-export function isJavaScriptModulePath(modulePath: string): boolean {
-  return [".js", ".mjs", ".cjs"].includes(
-    normalizeLowercaseStringOrEmpty(path.extname(modulePath)),
-  );
-}
-
-export function resolveCompiledBundledModulePath(modulePath: string): string {
-  const compiledDistModulePath = modulePath.replace(
-    `${path.sep}dist-runtime${path.sep}`,
-    `${path.sep}dist${path.sep}`,
-  );
-  return compiledDistModulePath !== modulePath && fs.existsSync(compiledDistModulePath)
-    ? compiledDistModulePath
-    : modulePath;
-}
-
-export function resolvePluginModuleCandidates(rootDir: string, specifier: string): string[] {
-  const normalizedSpecifier = specifier.replace(/\\/g, "/");
-  const resolvedPath = path.resolve(rootDir, normalizedSpecifier);
-  const ext = path.extname(resolvedPath);
-  if (ext) {
-    return [resolvedPath];
+function loadModule(modulePath: string): unknown {
+  const extension = path.extname(modulePath).toLowerCase();
+  if (!isJavaScriptModulePath(modulePath) && !PLUGIN_SOURCE_MODULE_EXTENSIONS.includes(extension)) {
+    throw new Error(`channel plugin module must be built JavaScript: ${modulePath}`);
   }
-  return [
-    resolvedPath,
-    `${resolvedPath}.ts`,
-    `${resolvedPath}.js`,
-    `${resolvedPath}.mjs`,
-    `${resolvedPath}.cjs`,
-  ];
+  return getCachedPluginModuleLoader({
+    modulePath,
+    importerUrl: import.meta.url,
+    loaderFilename: import.meta.url,
+    cacheScopeKey: "channel-plugin-module-loader",
+  })(modulePath);
 }
 
 export function resolveExistingPluginModulePath(rootDir: string, specifier: string): string {
-  for (const candidate of resolvePluginModuleCandidates(rootDir, specifier)) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
+  const artifacts = getPluginCacheRoot(rootDir).artifacts;
+  const key = `channel-specifier:${specifier}`;
+  const cached = artifacts.get(key);
+  if (cached) {
+    return cached.modulePath;
   }
-  return path.resolve(rootDir, specifier);
+  const modulePath = resolvePluginModulePath(rootDir, specifier);
+  artifacts.set(key, { modulePath, boundaryRoot: rootDir });
+  return modulePath;
 }
 
-export function loadChannelPluginModule(params: {
-  modulePath: string;
-  rootDir: string;
-  boundaryRootDir?: string;
-  boundaryLabel?: string;
-  shouldTryNativeRequire?: (safePath: string) => boolean;
-}): unknown {
-  const opened = openBoundaryFileSync({
-    absolutePath: params.modulePath,
-    rootPath: params.boundaryRootDir ?? params.rootDir,
-    boundaryLabel: params.boundaryLabel ?? "plugin root",
+function resolvePluginModulePath(rootDir: string, specifier: string): string {
+  const resolvedPath = path.resolve(rootDir, specifier.replace(/\\/g, "/"));
+  try {
+    return nodeRequire.resolve(resolvedPath);
+  } catch (error) {
+    if (!hasErrnoCode(error, "MODULE_NOT_FOUND")) {
+      throw error;
+    }
+  }
+  if (!path.extname(resolvedPath)) {
+    for (const extension of PLUGIN_SOURCE_MODULE_EXTENSIONS) {
+      const candidate = `${resolvedPath}${extension}`;
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return resolvedPath;
+}
+
+export function loadChannelPluginModule(params: { modulePath: string; rootDir: string }): unknown {
+  const source = getPluginCacheSource(params.modulePath);
+  const key = `channel-plugin-module:${path.resolve(params.rootDir)}`;
+  const cached = source.variants.get(key)?.exports;
+  if (cached) {
+    return cached.value;
+  }
+  const boundaryLabel = "plugin root";
+  const opened = openPluginRootFileSync({
+    filePath: params.modulePath,
+    rootPath: params.rootDir,
     rejectHardlinks: false,
-    skipLexicalRootCheck: true,
   });
   if (!opened.ok) {
     throw new Error(
-      `${params.boundaryLabel ?? "plugin"} module path escapes plugin root or fails alias checks`,
+      describeRootFileOpenFailure({
+        failure: opened,
+        subject: "plugin module path",
+        boundaryLabel,
+        filePath: params.modulePath,
+      }),
+      { cause: opened.error },
     );
   }
   const safePath = opened.path;
   fs.closeSync(opened.fd);
-  if (process.platform === "win32" && params.shouldTryNativeRequire?.(safePath)) {
-    try {
-      return nodeRequire(safePath);
-    } catch {
-      // Fall back to the Jiti loader path when require() cannot handle the entry.
-    }
-  }
-  return loadModule(safePath)(safePath);
+  const value = loadModule(safePath);
+  source.variants.set(key, { exports: { value } });
+  return value;
 }

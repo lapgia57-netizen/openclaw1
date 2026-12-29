@@ -1,37 +1,194 @@
 ---
-title: "Building Provider Plugins"
-sidebarTitle: "Provider Plugins"
 summary: "Step-by-step guide to building a model provider plugin for OpenClaw"
+title: "Building provider plugins"
+sidebarTitle: "Provider plugins"
 read_when:
   - You are building a new model provider plugin
   - You want to add an OpenAI-compatible proxy or custom LLM to OpenClaw
   - You need to understand provider auth, catalogs, and runtime hooks
 ---
 
-# Building Provider Plugins
+Build a provider plugin to add a model provider (LLM) to OpenClaw: a model
+catalog, API-key auth, and dynamic model resolution.
 
-This guide walks through building a provider plugin that adds a model provider
-(LLM) to OpenClaw. By the end you will have a provider with a model catalog,
-API key auth, and dynamic model resolution.
+Acme AI is a fictional vendor used throughout this guide and its child pages.
+Helpers named `fetchAcme*` in the samples are placeholders for your own vendor
+API calls, not exported OpenClaw functions.
 
 <Info>
-  If you have not built any OpenClaw plugin before, read
-  [Getting Started](/plugins/building-plugins) first for the basic package
-  structure and manifest setup.
+  New to OpenClaw plugins? Read [Getting Started](/plugins/building-plugins)
+  first for package structure and manifest setup.
 </Info>
 
 <Tip>
-  Provider plugins add models to OpenClaw's normal inference loop. If the model
-  must run through a native agent daemon that owns threads, compaction, or tool
-  events, pair the provider with an [agent harness](/plugins/sdk-agent-harness)
-  instead of putting daemon protocol details in core.
+  If the model must run through a native agent daemon that owns threads,
+  compaction, or tool events, pair the provider with an [agent
+  harness](/plugins/sdk-agent-harness).
 </Tip>
+
+## Provider rules
+
+- **List models live.** If the vendor has a model-list API, use
+  [live model discovery](/plugins/sdk-provider-plugins/model-catalogs#live-model-discovery).
+  Set `catalog.liveModelDiscovery` on the entry **and** declare
+  `modelCatalog.discovery: { "<provider>": "refreshable" }` (equivalent to `runtime`) in the
+  manifest. Without the manifest entry, the Gateway never refreshes the provider.
+- **Describe thinking in catalog data.** Put the profile on the manifest row, not in a
+  `resolveThinkingProfile` hook: `compat.defaultThinkingLevel`, `thinkingLevelMap`,
+  `compat.supportedReasoningEfforts`, `compat.adaptiveThinking`, `compat.thinkingRequired`, and
+  `compat.thinkingLevelLabels`. Use `compat.thinkingLevels` when the offered levels differ from
+  the map.
+- **Use the vendor's model IDs.** `modelIdNormalization` aliases only affect what users type.
+- **Save only the connection.** Save the endpoint and credential through
+  `createProviderConnectionPresetAppliers`. Do not copy catalog rows into config, except under
+  `models.mode: "replace"`.
+- **Stay inside your provider.** `normalizeTransport` receives other providers' transports:
+  return nothing unless the context names your provider or your endpoint.
+  `augmentModelCatalog` and `resolveExternalAuthProfiles` run globally: return only your own
+  providers' rows and profiles.
+
+<a id="checklist-before-you-open-a-provider-pr" />
+
+### Before you open a provider PR
+
+- Add `docs/providers/<id>.md` and list the provider alphabetically on the provider index.
+- Run a real agent turn with a real key on an isolated Gateway that also has other providers
+  enabled. Set `OPENCLAW_DEBUG_MODEL_TRANSPORT=1` and check that the
+  `[model-fetch] start provider=<id> … url=` line names your vendor's endpoint.
+- For a new model on an existing provider, add catalog data, not code.
+
+## Sign-in and credentials
+
+### Sign-in through a native harness or node
+
+| Field                                     | Use                                                                                                                                                                                                                                                                         |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agentRuntimeId` with `defaultModel`      | Return when sign-in belongs to a native harness. Applies to the selected agent's model entry.                                                                                                                                                                               |
+| `ProviderAuthContext.agentId`             | The target agent, when the caller has one.                                                                                                                                                                                                                                  |
+| `ProviderAuthResult.nativeRuntimeConsent` | Accepted harness IDs, only after explicit user consent. Do not infer consent from a successful login or keep your own permission store.                                                                                                                                     |
+| `ProviderAuthContext.nodes`               | Optional `list` and `invoke` for paired nodes, for example to finish a loopback redirect. Same shapes as `api.runtime.nodes`, but `invoke` takes no `scopes` or `sessionKey`. Present only when sign-in runs inside the Gateway. Calls follow `node.invoke` command policy. |
+
+### Import an existing credential during sign-in
+
+An auth method can declare `credentialImport` with a `migrationProviderId`, an exact `itemId`,
+and a `credentialKind` (`api_key`, `oauth`, or `token`). `models auth login` then tries the
+import before interactive sign-in. `--force`, `--profile-id`, and `--set-default` skip it.
+
+The migration plugin declares its ID in `contracts.migrationProviders` and can export
+`buildMigrationProvider()` from a lightweight top-level `migration-provider-api.ts`. It must be
+enabled.
+
+- Item details must contain the matching `provider` and `credentialKind`. A migrated result also
+  supplies the saved `profileId`.
+- Honor cancellation, read the source again before saving, and reject a changed credential.
+- The import does not change model defaults or restrictions.
+- If the credential cannot be used, interactive sign-in starts. A failed import stops the login.
+
+### Read a selected personal account
+
+`isUserModelAuthProfileId` and `withPersonalAuthProfileStore` from
+`openclaw/plugin-sdk/provider-auth-runtime` read an explicitly selected personal account.
+Recognizing an ID does not authorize access.
+
+Inside the store callback, await `owner.read()`. Before you use the credential or disclose an
+account-specific result, compare it with the synchronous `owner.readCurrentCredential()`.
+
+For an agent or shared auth store, use `withAuthProfileStoreAtEffect`. Await `reader.read()`,
+compare the result with your prepared request, and call `reader.assertCurrent()` immediately
+before the effect.
+
+In both cases, keep the work inside the callback and keep your own authorization and cancellation
+checks.
+
+### Loopback OAuth callbacks
+
+Bundled providers use `startProviderOAuthLoopbackCallbackServer` from
+`openclaw/plugin-sdk/provider-auth-runtime` to bind the callback before opening the browser.
+`waitForCallback()` returns an OAuth error or a validated code/state pair with
+`parameters: URLSearchParams`. Always call `close()` in `finally`.
+
+| Option                 | Effect                                                                                                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deferResponse: true`  | Finish token exchange and identity checks, then call `complete({ status, body, contentType })`. Abort, `timeoutMs`, and browser disconnection still close the response but do not cancel your exchange. |
+| `bindHostname`         | Add a loopback host to those resolved for the redirect hostname.                                                                                                                                        |
+| `bindOnlyHostname`     | Bind only `localhost`, `127.0.0.1`, or `::1`.                                                                                                                                                           |
+| `redirectUrl` port `0` | Pick a free port. Use the returned `redirectUrl` in both the authorization URL and the token exchange.                                                                                                  |
+
+### Report sign-in failures
+
+Throw a `ProviderAuthFailure` from `openclaw/plugin-sdk/provider-auth` instead of a plain
+`Error`. Clients then show the right next step (`retry`, `restart`, `fix-paste`,
+`open-settings`, `wait`, or `admin`) from `failure.recovery`.
+
+```ts
+throw new ProviderAuthFailure("device_code_denied");
+throw new ProviderAuthFailure("refresh_rejected", {
+  providerDetail: binding.error,
+  retryAfterMs: 30_000,
+});
+```
+
+Valid reasons: `consent_denied`, `admin_blocked`, `device_code_expired`,
+`device_code_denied`, `paste_wrong_attempt`, `paste_sign_in_page`,
+`paste_no_code`, `callback_port_busy`, `secure_origin_unavailable`,
+`relay_denied`, `grant_rejected`, `client_misconfigured`, `scope_missing`,
+`network`, `provider_unavailable`, `rate_limited`, `timed_out`,
+`host_network_blocked`, `refresh_rejected`, `account_unavailable`.
+
+`providerDetail` is one provider-worded sentence with no commands; it defaults to core's sentence.
+`retryAfterMs` carries the provider's wait hint. For an RFC 6749 `error=` value, use
+`providerAuthFailureFromOAuthError`. With an older SDK, throw a plain `Error` named
+`ProviderAuthFailure` with the same fields.
+
+### Declare physical credential ownership
+
+Providers use agent-scoped profiles by default. If the credential is a protected plugin-global
+setting, declare `authScope: "plugin"` on both the `modelCatalog.providers` entry and the runtime
+provider definition.
+
+Plugin scope uses the provider's synchronous `resolveSyntheticAuth` hook. Read the host-prepared
+plugin secret there; do not resolve SecretRefs or copy them into agent auth stores. Profile
+pins are rejected, and there is no environment or `models.providers` fallback.
+
+### Handle model access after sign-in
+
+If model restrictions hide every model of the provider, `runModelsAuthLoginFlow` from
+`openclaw/plugin-sdk/provider-auth-login-flow-runtime` adds `<provider>/*` to the restriction that
+governs the agent, without a prompt. It returns `modelAccess: { message, applied }`. Show `message`
+with the completion text. `applied: false` means the policy was saved but the running Gateway has
+not confirmed it.
+
+If that write fails, the flow throws `ProviderAuthConfigApplyError`, which extends
+`ProviderCredentialsSavedError`. Tell the user that the credentials were saved. Reserve the login
+with `createProviderLoginFlowRegistry` and `reserveProviderLoginFlow`, and release it in `finally`
+with `releaseProviderLoginFlow({ flows, flowKey, record })`.
+
+<a id="keep-hosted-writes-authorized" />
+
+Callers that run this flow for another user must supply `signal` and `assertCurrent`, which checks
+the login, the sender's authority, and the selected provider before effects and after awaited work.
+A matching login identifier alone is not authorization.
+
+## Submit JSON requests
+
+These helpers come from `openclaw/plugin-sdk/provider-http`:
+
+| Helper                                   | Use                                                                                                                                                                                                                                                                                                                    |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `resolveProviderApiKeyHttpRequestConfig` | Resolve credentials and HTTP policy for bundled Bearer-key providers. Pass `req`, `provider`, `missingApiKeyMessage`, and HTTP options. Set `jsonContentType: false` for multipart.                                                                                                                                    |
+| `postJsonResponse`                       | JSON POST that returns a complete JSON response. Checks status, reads bounded JSON, and releases the transport. Takes `postJsonRequest` options plus `errorLabel`, optional `responseLabel`, `errorOptions`, `readOptions`, and `objectResponse: true` to require an object. No retries unless you pass retry options. |
+| `postJsonRequest`                        | Streaming or binary responses and custom parsers. Release in `finally`.                                                                                                                                                                                                                                                |
+| `fetchWithProviderHttpGuard`             | Guarded fetch when you handle parsing yourself. Always release in `finally`.                                                                                                                                                                                                                                           |
+
+`errorOptions` and `readOptions` accept the options of `assertOkOrThrowHttpError` and
+`readProviderJsonResponse`, including deadlines, byte limits, and credential-redaction headers.
 
 ## Walkthrough
 
 <Steps>
-  <a id="step-1-package-and-manifest"></a>
   <Step title="Package and manifest">
+    ### Step 1: Package and manifest
+
     <CodeGroup>
     ```json package.json
     {
@@ -59,11 +216,19 @@ API key auth, and dynamic model resolution.
       "name": "Acme AI",
       "description": "Acme AI model provider",
       "providers": ["acme-ai"],
+      "providerNames": {
+        "acme-ai": "Acme AI"
+      },
       "modelSupport": {
         "modelPrefixes": ["acme-"]
       },
-      "providerAuthEnvVars": {
-        "acme-ai": ["ACME_AI_API_KEY"]
+      "setup": {
+        "providers": [
+          {
+            "id": "acme-ai",
+            "envVars": ["ACME_AI_API_KEY"]
+          }
+        ]
       },
       "providerAuthAliases": {
         "acme-ai-coding": "acme-ai"
@@ -89,18 +254,22 @@ API key auth, and dynamic model resolution.
     ```
     </CodeGroup>
 
-    The manifest declares `providerAuthEnvVars` so OpenClaw can detect
-    credentials without loading your plugin runtime. Add `providerAuthAliases`
-    when a provider variant should reuse another provider id's auth. `modelSupport`
-    is optional and lets OpenClaw auto-load your provider plugin from shorthand
-    model ids like `acme-large` before runtime hooks exist. If you publish the
-    provider on ClawHub, those `openclaw.compat` and `openclaw.build` fields
-    are required in `package.json`.
+    - `providerNames` is the name people see in errors and model pickers.
+    - `setup.providers[].envVars` lets OpenClaw detect credentials without loading your runtime.
+    - `providerAuthAliases` lets a provider variant reuse another provider id's auth.
+    - `modelSupport` is optional. It auto-loads your plugin from shorthand model ids such as
+      `acme-large`.
+    - ClawHub publishing requires `openclaw.compat.pluginApi` and `openclaw.build.openclawVersion`.
+      `minGatewayVersion` falls back to `openclaw.install.minHostVersion`.
+
+    The version strings are placeholders. Pin them to the OpenClaw release you build and test
+    against.
 
   </Step>
 
   <Step title="Register the provider">
-    A minimal provider needs an `id`, `label`, `auth`, and `catalog`:
+    A minimal text provider needs an `id`, `label`, `auth`, and `catalog`.
+    `catalog` can call live vendor APIs and returns `models.providers` entries.
 
     ```typescript index.ts
     import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -167,87 +336,69 @@ API key auth, and dynamic model resolution.
             },
           },
         });
-      },
-    });
-    ```
 
-    That is a working provider. Users can now
-    `openclaw onboard --acme-ai-api-key <key>` and select
-    `acme-ai/acme-large` as their model.
-
-    If the upstream provider uses different control tokens than OpenClaw, add a
-    small bidirectional text transform instead of replacing the stream path:
-
-    ```typescript
-    api.registerTextTransforms({
-      input: [
-        { from: /red basket/g, to: "blue basket" },
-        { from: /paper ticket/g, to: "digital ticket" },
-        { from: /left shelf/g, to: "right shelf" },
-      ],
-      output: [
-        { from: /blue basket/g, to: "red basket" },
-        { from: /digital ticket/g, to: "paper ticket" },
-        { from: /right shelf/g, to: "left shelf" },
-      ],
-    });
-    ```
-
-    `input` rewrites the final system prompt and text message content before
-    transport. `output` rewrites assistant text deltas and final text before
-    OpenClaw parses its own control markers or channel delivery.
-
-    For bundled providers that only register one text provider with API-key
-    auth plus a single catalog-backed runtime, prefer the narrower
-    `defineSingleProviderPluginEntry(...)` helper:
-
-    ```typescript
-    import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
-
-    export default defineSingleProviderPluginEntry({
-      id: "acme-ai",
-      name: "Acme AI",
-      description: "Acme AI model provider",
-      provider: {
-        label: "Acme AI",
-        docsPath: "/providers/acme-ai",
-        auth: [
-          {
-            methodId: "api-key",
-            label: "Acme AI API key",
-            hint: "API key from your Acme AI dashboard",
-            optionKey: "acmeAiApiKey",
-            flagName: "--acme-ai-api-key",
-            envVar: "ACME_AI_API_KEY",
-            promptMessage: "Enter your Acme AI API key",
-            defaultModel: "acme-ai/acme-large",
+        api.registerModelCatalogProvider({
+          provider: "acme-ai",
+          kinds: ["text"],
+          liveCatalog: async (ctx) => {
+            const apiKey = ctx.resolveProviderApiKey("acme-ai").apiKey;
+            if (!apiKey) return null;
+            return [
+              {
+                kind: "text",
+                provider: "acme-ai",
+                model: "acme-large",
+                label: "Acme Large",
+                source: "live",
+              },
+            ];
           },
-        ],
-        catalog: {
-          buildProvider: () => ({
-            api: "openai-completions",
-            baseUrl: "https://api.acme-ai.com/v1",
-            models: [{ id: "acme-large", name: "Acme Large" }],
-          }),
-        },
+        });
       },
     });
     ```
 
-    If your auth flow also needs to patch `models.providers.*`, aliases, and
-    the agent default model during onboarding, use the preset helpers from
-    `openclaw/plugin-sdk/provider-onboard`. The narrowest helpers are
-    `createDefaultModelPresetAppliers(...)`,
-    `createDefaultModelsPresetAppliers(...)`, and
-    `createModelCatalogPresetAppliers(...)`.
+    Users can now run `openclaw onboard --acme-ai-api-key <key>` and select
+    `acme-ai/acme-large`. `registerModelCatalogProvider` supplies rows for list, help, and picker
+    UI, covering `text`, `voice`, `image_generation`, `video_generation`, and `music_generation`.
 
-    When a provider's native endpoint supports streamed usage blocks on the
-    normal `openai-completions` transport, prefer the shared catalog helpers in
-    `openclaw/plugin-sdk/provider-catalog-shared` instead of hardcoding
-    provider-id checks. `supportsNativeStreamingUsageCompat(...)` and
-    `applyProviderNativeStreamingUsageCompat(...)` detect support from the
-    endpoint capability map, so native Moonshot/DashScope-style endpoints still
-    opt in even when a plugin is using a custom provider id.
+    Auth helpers, from `openclaw/plugin-sdk/provider-auth` unless noted:
+
+    | Helper                                                           | Use                                                                                                                                                                                                                                     |
+    | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | `applyProviderAuthConfigPatch(config, result.configPatch, result)` | Apply an auth result yourself with the host's merge rules, including header deletions and `replaceDefaultModels`. Do not shallow-spread the patch.                                                                                    |
+    | `findNormalizedProviderValue`, `resolveAuthProfileOrder`         | Look up and order credentials from a loaded store. The `agent-runtime` exports are deprecated; see the [removal timeline](/plugins/sdk-migration/removal-timeline).                                                                       |
+    | `loadAuthProfileStoreForRuntimeAsync`                            | Read runtime auth profiles; optional third `env` argument. The synchronous `loadAuthProfileStoreForRuntime` is deprecated through 2026-12-31 and removed in the first January 2027 stable release.                                         |
+    | `validateApiKey` option on `createProviderApiKeyAuthMethod`      | Return an error message to reject a resolved key before anything is saved. Runs for interactive, SecretRef, flag, environment, and saved-profile keys.                                                                                   |
+    | `captureProviderApiKey(ctx, options)`                            | Bundled methods, from `openclaw/plugin-sdk/provider-auth-api-key`. Returns the resolved `apiKey` plus the original `input` and `mode` without saving. Build profiles from `input` and `mode` so SecretRefs stay references.               |
+    | `persistProviderApiKey(ctx, profileId, { provider, resolved, metadata })` | Same subpath. Saves a resolved non-interactive key; returns `false` if conversion fails. Run vendor checks first.                                                                                                              |
+    | `ctx.existingProfiles`                                           | Host-authorized `{ profileId, credential }` candidates for reconnecting. Offer reuse or a new account. If it is empty, do not load shared credentials.                                                                                  |
+
+    An interactive method that mints a static token or API key can request protected storage on its
+    returned profile:
+
+    ```typescript
+    return {
+      profiles: [
+        {
+          profileId: "acme-ai:device",
+          credential: { type: "token", provider: "acme-ai", token },
+          secretStorage: {
+            kind: "store",
+            namePrefix: "ACME_AI_TOKEN",
+          },
+        },
+      ],
+    };
+    ```
+
+    OpenClaw stores the value in the protected local store and saves a `tokenRef` or `keyRef` in the
+    profile. `namePrefix` must be an uppercase environment-style name; OpenClaw adds a stable
+    suffix. Do not use this for rotating OAuth credentials or values that are already SecretRefs.
+
+    For live `/models` discovery, catalog helpers, pricing normalization, and
+    the narrower single-provider entry point, see [Provider model
+    catalogs](/plugins/sdk-provider-plugins/model-catalogs).
 
   </Step>
 
@@ -274,8 +425,8 @@ API key auth, and dynamic model resolution.
     });
     ```
 
-    If resolving requires a network call, use `prepareDynamicModel` for async
-    warm-up — `resolveDynamicModel` runs again after it completes.
+    If resolving needs a network call, return the model from `prepareDynamicModel`. Hooks that return
+    nothing retry `resolveDynamicModel` after preparation.
 
   </Step>
 
@@ -283,413 +434,28 @@ API key auth, and dynamic model resolution.
     Most providers only need `catalog` + `resolveDynamicModel`. Add hooks
     incrementally as your provider requires them.
 
-    Shared helper builders now cover the most common replay/tool-compat
-    families, so plugins usually do not need to hand-wire each hook one by one:
-
-    ```typescript
-    import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
-    import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream";
-    import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
-
-    const GOOGLE_FAMILY_HOOKS = {
-      ...buildProviderReplayFamilyHooks({ family: "google-gemini" }),
-      ...buildProviderStreamFamilyHooks("google-thinking"),
-      ...buildProviderToolCompatFamilyHooks("gemini"),
-    };
-
-    api.registerProvider({
-      id: "acme-gemini-compatible",
-      // ...
-      ...GOOGLE_FAMILY_HOOKS,
-    });
-    ```
-
-    Available replay families today:
-
-    | Family | What it wires in |
-    | --- | --- |
-    | `openai-compatible` | Shared OpenAI-style replay policy for OpenAI-compatible transports, including tool-call-id sanitation, assistant-first ordering fixes, and generic Gemini-turn validation where the transport needs it |
-    | `anthropic-by-model` | Claude-aware replay policy chosen by `modelId`, so Anthropic-message transports only get Claude-specific thinking-block cleanup when the resolved model is actually a Claude id |
-    | `google-gemini` | Native Gemini replay policy plus bootstrap replay sanitation and tagged reasoning-output mode |
-    | `passthrough-gemini` | Gemini thought-signature sanitation for Gemini models running through OpenAI-compatible proxy transports; does not enable native Gemini replay validation or bootstrap rewrites |
-    | `hybrid-anthropic-openai` | Hybrid policy for providers that mix Anthropic-message and OpenAI-compatible model surfaces in one plugin; optional Claude-only thinking-block dropping stays scoped to the Anthropic side |
-
-    Real bundled examples:
-
-    - `google` and `google-gemini-cli`: `google-gemini`
-    - `openrouter`, `kilocode`, `opencode`, and `opencode-go`: `passthrough-gemini`
-    - `amazon-bedrock` and `anthropic-vertex`: `anthropic-by-model`
-    - `minimax`: `hybrid-anthropic-openai`
-    - `moonshot`, `ollama`, `xai`, and `zai`: `openai-compatible`
-
-    Available stream families today:
-
-    | Family | What it wires in |
-    | --- | --- |
-    | `google-thinking` | Gemini thinking payload normalization on the shared stream path |
-    | `kilocode-thinking` | Kilo reasoning wrapper on the shared proxy stream path, with `kilo/auto` and unsupported proxy reasoning ids skipping injected thinking |
-    | `moonshot-thinking` | Moonshot binary native-thinking payload mapping from config + `/think` level |
-    | `minimax-fast-mode` | MiniMax fast-mode model rewrite on the shared stream path |
-    | `openai-responses-defaults` | Shared native OpenAI/Codex Responses wrappers: attribution headers, `/fast`/`serviceTier`, text verbosity, native Codex web search, reasoning-compat payload shaping, and Responses context management |
-    | `openrouter-thinking` | OpenRouter reasoning wrapper for proxy routes, with unsupported-model/`auto` skips handled centrally |
-    | `tool-stream-default-on` | Default-on `tool_stream` wrapper for providers like Z.AI that want tool streaming unless explicitly disabled |
-
-    Real bundled examples:
-
-    - `google` and `google-gemini-cli`: `google-thinking`
-    - `kilocode`: `kilocode-thinking`
-    - `moonshot`: `moonshot-thinking`
-    - `minimax` and `minimax-portal`: `minimax-fast-mode`
-    - `openai` and `openai-codex`: `openai-responses-defaults`
-    - `openrouter`: `openrouter-thinking`
-    - `zai`: `tool-stream-default-on`
-
-    `openclaw/plugin-sdk/provider-model-shared` also exports the replay-family
-    enum plus the shared helpers those families are built from. Common public
-    exports include:
-
-    - `ProviderReplayFamily`
-    - `buildProviderReplayFamilyHooks(...)`
-    - shared replay builders such as `buildOpenAICompatibleReplayPolicy(...)`,
-      `buildAnthropicReplayPolicyForModel(...)`,
-      `buildGoogleGeminiReplayPolicy(...)`, and
-      `buildHybridAnthropicOrOpenAIReplayPolicy(...)`
-    - Gemini replay helpers such as `sanitizeGoogleGeminiReplayHistory(...)`
-      and `resolveTaggedReasoningOutputMode()`
-    - endpoint/model helpers such as `resolveProviderEndpoint(...)`,
-      `normalizeProviderId(...)`, `normalizeGooglePreviewModelId(...)`, and
-      `normalizeNativeXaiModelId(...)`
-
-    `openclaw/plugin-sdk/provider-stream` exposes both the family builder and
-    the public wrapper helpers those families reuse. Common public exports
-    include:
-
-    - `ProviderStreamFamily`
-    - `buildProviderStreamFamilyHooks(...)`
-    - `composeProviderStreamWrappers(...)`
-    - shared OpenAI/Codex wrappers such as
-      `createOpenAIAttributionHeadersWrapper(...)`,
-      `createOpenAIFastModeWrapper(...)`,
-      `createOpenAIServiceTierWrapper(...)`,
-      `createOpenAIResponsesContextManagementWrapper(...)`, and
-      `createCodexNativeWebSearchWrapper(...)`
-    - shared proxy/provider wrappers such as `createOpenRouterWrapper(...)`,
-      `createToolStreamWrapper(...)`, and `createMinimaxFastModeWrapper(...)`
-
-    Some stream helpers stay provider-local on purpose. Current bundled
-    example: `@openclaw/anthropic-provider` exports
-    `wrapAnthropicProviderStream`, `resolveAnthropicBetas`,
-    `resolveAnthropicFastMode`, `resolveAnthropicServiceTier`, and the
-    lower-level Anthropic wrapper builders from its public `api.ts` /
-    `contract-api.ts` seam. Those helpers remain Anthropic-specific because
-    they also encode Claude OAuth beta handling and `context1m` gating.
-
-    Other bundled providers also keep transport-specific wrappers local when
-    the behavior is not shared cleanly across families. Current example: the
-    bundled xAI plugin keeps native xAI Responses shaping in its own
-    `wrapStreamFn`, including `/fast` alias rewrites, default `tool_stream`,
-    unsupported strict-tool cleanup, and xAI-specific reasoning-payload
-    removal.
-
-    `openclaw/plugin-sdk/provider-tools` currently exposes one shared
-    tool-schema family plus shared schema/compat helpers:
-
-    - `ProviderToolCompatFamily` documents the shared family inventory today.
-    - `buildProviderToolCompatFamilyHooks("gemini")` wires Gemini schema
-      cleanup + diagnostics for providers that need Gemini-safe tool schemas.
-    - `normalizeGeminiToolSchemas(...)` and `inspectGeminiToolSchemas(...)`
-      are the underlying public Gemini schema helpers.
-    - `resolveXaiModelCompatPatch()` returns the bundled xAI compat patch:
-      `toolSchemaProfile: "xai"`, unsupported schema keywords, native
-      `web_search` support, and HTML-entity tool-call argument decoding.
-    - `applyXaiModelCompat(model)` applies that same xAI compat patch to a
-      resolved model before it reaches the runner.
-
-    Real bundled example: the xAI plugin uses `normalizeResolvedModel` plus
-    `contributeResolvedModelCompat` to keep that compat metadata owned by the
-    provider instead of hardcoding xAI rules in core.
-
-    The same package-root pattern also backs other bundled providers:
-
-    - `@openclaw/openai-provider`: `api.ts` exports provider builders,
-      default-model helpers, and realtime provider builders
-    - `@openclaw/openrouter-provider`: `api.ts` exports the provider builder
-      plus onboarding/config helpers
-
-    <Tabs>
-      <Tab title="Token exchange">
-        For providers that need a token exchange before each inference call:
-
-        ```typescript
-        prepareRuntimeAuth: async (ctx) => {
-          const exchanged = await exchangeToken(ctx.apiKey);
-          return {
-            apiKey: exchanged.token,
-            baseUrl: exchanged.baseUrl,
-            expiresAt: exchanged.expiresAt,
-          };
-        },
-        ```
-      </Tab>
-      <Tab title="Custom headers">
-        For providers that need custom request headers or body modifications:
-
-        ```typescript
-        // wrapStreamFn returns a StreamFn derived from ctx.streamFn
-        wrapStreamFn: (ctx) => {
-          if (!ctx.streamFn) return undefined;
-          const inner = ctx.streamFn;
-          return async (params) => {
-            params.headers = {
-              ...params.headers,
-              "X-Acme-Version": "2",
-            };
-            return inner(params);
-          };
-        },
-        ```
-      </Tab>
-      <Tab title="Native transport identity">
-        For providers that need native request/session headers or metadata on
-        generic HTTP or WebSocket transports:
-
-        ```typescript
-        resolveTransportTurnState: (ctx) => ({
-          headers: {
-            "x-request-id": ctx.turnId,
-          },
-          metadata: {
-            session_id: ctx.sessionId ?? "",
-            turn_id: ctx.turnId,
-          },
-        }),
-        resolveWebSocketSessionPolicy: (ctx) => ({
-          headers: {
-            "x-session-id": ctx.sessionId ?? "",
-          },
-          degradeCooldownMs: 60_000,
-        }),
-        ```
-      </Tab>
-      <Tab title="Usage and billing">
-        For providers that expose usage/billing data:
-
-        ```typescript
-        resolveUsageAuth: async (ctx) => {
-          const auth = await ctx.resolveOAuthToken();
-          return auth ? { token: auth.token } : null;
-        },
-        fetchUsageSnapshot: async (ctx) => {
-          return await fetchAcmeUsage(ctx.token, ctx.timeoutMs);
-        },
-        ```
-      </Tab>
-    </Tabs>
-
-    <Accordion title="All available provider hooks">
-      OpenClaw calls hooks in this order. Most providers only use 2-3:
-
-      | # | Hook | When to use |
-      | --- | --- | --- |
-      | 1 | `catalog` | Model catalog or base URL defaults |
-      | 2 | `applyConfigDefaults` | Provider-owned global defaults during config materialization |
-      | 3 | `normalizeModelId` | Legacy/preview model-id alias cleanup before lookup |
-      | 4 | `normalizeTransport` | Provider-family `api` / `baseUrl` cleanup before generic model assembly |
-      | 5 | `normalizeConfig` | Normalize `models.providers.<id>` config |
-      | 6 | `applyNativeStreamingUsageCompat` | Native streaming-usage compat rewrites for config providers |
-      | 7 | `resolveConfigApiKey` | Provider-owned env-marker auth resolution |
-      | 8 | `resolveSyntheticAuth` | Local/self-hosted or config-backed synthetic auth |
-      | 9 | `shouldDeferSyntheticProfileAuth` | Lower synthetic stored-profile placeholders behind env/config auth |
-      | 10 | `resolveDynamicModel` | Accept arbitrary upstream model IDs |
-      | 11 | `prepareDynamicModel` | Async metadata fetch before resolving |
-      | 12 | `normalizeResolvedModel` | Transport rewrites before the runner |
-
-    Runtime fallback notes:
-
-    - `normalizeConfig` checks the matched provider first, then other
-      hook-capable provider plugins until one actually changes the config.
-      If no provider hook rewrites a supported Google-family config entry, the
-      bundled Google config normalizer still applies.
-    - `resolveConfigApiKey` uses the provider hook when exposed. The bundled
-      `amazon-bedrock` path also has a built-in AWS env-marker resolver here,
-      even though Bedrock runtime auth itself still uses the AWS SDK default
-      chain.
-      | 13 | `contributeResolvedModelCompat` | Compat flags for vendor models behind another compatible transport |
-      | 14 | `capabilities` | Legacy static capability bag; compatibility only |
-      | 15 | `normalizeToolSchemas` | Provider-owned tool-schema cleanup before registration |
-      | 16 | `inspectToolSchemas` | Provider-owned tool-schema diagnostics |
-      | 17 | `resolveReasoningOutputMode` | Tagged vs native reasoning-output contract |
-      | 18 | `prepareExtraParams` | Default request params |
-      | 19 | `createStreamFn` | Fully custom StreamFn transport |
-      | 20 | `wrapStreamFn` | Custom headers/body wrappers on the normal stream path |
-      | 21 | `resolveTransportTurnState` | Native per-turn headers/metadata |
-      | 22 | `resolveWebSocketSessionPolicy` | Native WS session headers/cool-down |
-      | 23 | `formatApiKey` | Custom runtime token shape |
-      | 24 | `refreshOAuth` | Custom OAuth refresh |
-      | 25 | `buildAuthDoctorHint` | Auth repair guidance |
-      | 26 | `matchesContextOverflowError` | Provider-owned overflow detection |
-      | 27 | `classifyFailoverReason` | Provider-owned rate-limit/overload classification |
-      | 28 | `isCacheTtlEligible` | Prompt cache TTL gating |
-      | 29 | `buildMissingAuthMessage` | Custom missing-auth hint |
-      | 30 | `suppressBuiltInModel` | Hide stale upstream rows |
-      | 31 | `augmentModelCatalog` | Synthetic forward-compat rows |
-      | 32 | `isBinaryThinking` | Binary thinking on/off |
-      | 33 | `supportsXHighThinking` | `xhigh` reasoning support |
-      | 34 | `resolveDefaultThinkingLevel` | Default `/think` policy |
-      | 35 | `isModernModelRef` | Live/smoke model matching |
-      | 36 | `prepareRuntimeAuth` | Token exchange before inference |
-      | 37 | `resolveUsageAuth` | Custom usage credential parsing |
-      | 38 | `fetchUsageSnapshot` | Custom usage endpoint |
-      | 39 | `createEmbeddingProvider` | Provider-owned embedding adapter for memory/search |
-      | 40 | `buildReplayPolicy` | Custom transcript replay/compaction policy |
-      | 41 | `sanitizeReplayHistory` | Provider-specific replay rewrites after generic cleanup |
-      | 42 | `validateReplayTurns` | Strict replay-turn validation before the embedded runner |
-      | 43 | `onModelSelected` | Post-selection callback (e.g. telemetry) |
-
-      Prompt tuning note:
-
-      - `resolveSystemPromptContribution` lets a provider inject cache-aware
-        system-prompt guidance for a model family. Prefer it over
-        `before_prompt_build` when the behavior belongs to one provider/model
-        family and should preserve the stable/dynamic cache split.
-
-      For detailed descriptions and real-world examples, see
-      [Internals: Provider Runtime Hooks](/plugins/architecture#provider-runtime-hooks).
-    </Accordion>
+    Start with the shared family builders in [Provider hook
+    families](/plugins/sdk-provider-plugins/hook-families), then wire individual
+    hooks with [Provider hook wiring](/plugins/sdk-provider-plugins/runtime-hooks).
 
   </Step>
 
   <Step title="Add extra capabilities (optional)">
-    <a id="step-5-add-extra-capabilities"></a>
-    A provider plugin can register speech, realtime transcription, realtime
-    voice, media understanding, image generation, video generation, web fetch,
-    and web search alongside text inference:
+    ### Step 5: Add extra capabilities
 
-    ```typescript
-    register(api) {
-      api.registerProvider({ id: "acme-ai", /* ... */ });
-
-      api.registerSpeechProvider({
-        id: "acme-ai",
-        label: "Acme Speech",
-        isConfigured: ({ config }) => Boolean(config.messages?.tts),
-        synthesize: async (req) => ({
-          audioBuffer: Buffer.from(/* PCM data */),
-          outputFormat: "mp3",
-          fileExtension: ".mp3",
-          voiceCompatible: false,
-        }),
-      });
-
-      api.registerRealtimeTranscriptionProvider({
-        id: "acme-ai",
-        label: "Acme Realtime Transcription",
-        isConfigured: () => true,
-        createSession: (req) => ({
-          connect: async () => {},
-          sendAudio: () => {},
-          close: () => {},
-          isConnected: () => true,
-        }),
-      });
-
-      api.registerRealtimeVoiceProvider({
-        id: "acme-ai",
-        label: "Acme Realtime Voice",
-        isConfigured: ({ providerConfig }) => Boolean(providerConfig.apiKey),
-        createBridge: (req) => ({
-          connect: async () => {},
-          sendAudio: () => {},
-          setMediaTimestamp: () => {},
-          submitToolResult: () => {},
-          acknowledgeMark: () => {},
-          close: () => {},
-          isConnected: () => true,
-        }),
-      });
-
-      api.registerMediaUnderstandingProvider({
-        id: "acme-ai",
-        capabilities: ["image", "audio"],
-        describeImage: async (req) => ({ text: "A photo of..." }),
-        transcribeAudio: async (req) => ({ text: "Transcript..." }),
-      });
-
-      api.registerImageGenerationProvider({
-        id: "acme-ai",
-        label: "Acme Images",
-        generate: async (req) => ({ /* image result */ }),
-      });
-
-      api.registerVideoGenerationProvider({
-        id: "acme-ai",
-        label: "Acme Video",
-        capabilities: {
-          generate: {
-            maxVideos: 1,
-            maxDurationSeconds: 10,
-            supportsResolution: true,
-          },
-          imageToVideo: {
-            enabled: true,
-            maxVideos: 1,
-            maxInputImages: 1,
-            maxDurationSeconds: 5,
-          },
-          videoToVideo: {
-            enabled: false,
-          },
-        },
-        generateVideo: async (req) => ({ videos: [] }),
-      });
-
-      api.registerWebFetchProvider({
-        id: "acme-ai-fetch",
-        label: "Acme Fetch",
-        hint: "Fetch pages through Acme's rendering backend.",
-        envVars: ["ACME_FETCH_API_KEY"],
-        placeholder: "acme-...",
-        signupUrl: "https://acme.example.com/fetch",
-        credentialPath: "plugins.entries.acme.config.webFetch.apiKey",
-        getCredentialValue: (fetchConfig) => fetchConfig?.acme?.apiKey,
-        setCredentialValue: (fetchConfigTarget, value) => {
-          const acme = (fetchConfigTarget.acme ??= {});
-          acme.apiKey = value;
-        },
-        createTool: () => ({
-          description: "Fetch a page through Acme Fetch.",
-          parameters: {},
-          execute: async (args) => ({ content: [] }),
-        }),
-      });
-
-      api.registerWebSearchProvider({
-        id: "acme-ai-search",
-        label: "Acme Search",
-        search: async (req) => ({ content: [] }),
-      });
-    }
-    ```
-
-    OpenClaw classifies this as a **hybrid-capability** plugin. This is the
-    recommended pattern for company plugins (one plugin per vendor). See
+    A provider plugin can also register embeddings, speech, realtime transcription, realtime voice,
+    media understanding, image generation, video generation, web fetch, and web search. One such
+    **hybrid-capability** plugin per vendor is the recommended pattern; see
     [Internals: Capability Ownership](/plugins/architecture#capability-ownership-model).
 
-    For video generation, prefer the mode-aware capability shape shown above:
-    `generate`, `imageToVideo`, and `videoToVideo`. Flat aggregate fields such
-    as `maxInputImages`, `maxInputVideos`, and `maxDurationSeconds` are not
-    enough to advertise transform-mode support or disabled modes cleanly.
-
-    Music-generation providers should follow the same pattern:
-    `generate` for prompt-only generation and `edit` for reference-image-based
-    generation. Flat aggregate fields such as `maxInputImages`,
-    `supportsLyrics`, and `supportsFormat` are not enough to advertise edit
-    support; explicit `generate` / `edit` blocks are the expected contract.
+    See [Provider voice capabilities](/plugins/sdk-provider-plugins/voice-and-audio) and
+    [Provider media and search](/plugins/sdk-provider-plugins/media-and-search).
 
   </Step>
 
   <Step title="Test">
-    <a id="step-6-test"></a>
+    ### Step 6: Test
+
     ```typescript src/provider.test.ts
     import { describe, it, expect } from "vitest";
     // Export your provider config object from index.ts or a dedicated file
@@ -725,15 +491,12 @@ API key auth, and dynamic model resolution.
 
 ## Publish to ClawHub
 
-Provider plugins publish the same way as any other external code plugin:
-
 ```bash
 clawhub package publish your-org/your-plugin --dry-run
 clawhub package publish your-org/your-plugin
 ```
 
-Do not use the legacy skill-only publish alias here; plugin packages should use
-`clawhub package publish`.
+`clawhub skill publish <path>` publishes a skill folder, not a plugin. Do not use it here.
 
 ## File structure
 
@@ -749,8 +512,7 @@ Do not use the legacy skill-only publish alias here; plugin packages should use
 
 ## Catalog order reference
 
-`catalog.order` controls when your catalog merges relative to built-in
-providers:
+`catalog.order` controls when your catalog merges relative to built-in providers:
 
 | Order     | When          | Use case                                        |
 | --------- | ------------- | ----------------------------------------------- |
@@ -759,9 +521,130 @@ providers:
 | `paired`  | After profile | Synthesize multiple related entries             |
 | `late`    | Last pass     | Override existing providers (wins on collision) |
 
+## Per-request credentials in custom transports
+
+`createStreamFn` receives an optional `requestAuth` capability with `version: 1` and
+`resolve({ signal }): Promise<{ apiKey: string; assertCurrent(): void }>`, supplied for a selected
+stored OAuth profile.
+
+Before **every physical request**, including continuation and stream-recovery requests:
+
+1. Await `resolve()`.
+2. Call the result's `assertCurrent()` and check cancellation.
+3. Dispatch. Do not cache the bearer, and do not fall back to `StreamOptions.apiKey` on rejection.
+
+It rejects after the run closes, the auth selection changes, or cancellation. It does not retry HTTP 401. When it is absent, use the static `apiKey`. It is absent:
+
+- on older hosts and other completion entrypoints
+- for static keys, env-only credentials, and runtime-only external OAuth profiles
+- for `openclaw agent exec` with shared auth stored in the state database
+- while setup verifies a replacement sign-in
+
+## Provider stream decorators
+
+Two optional synchronous hooks, also available from the `provider-policy-api` artifact, adjust model
+profiles. Neither may perform I/O:
+
+| Hook                             | Contract                                                                                                                                                                                                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `resolveModelProfileClasses`     | Receives the provider, original model ID, runtime, task, and classes. Return replacement classes, keeping unrelated ones, or `undefined`.                                                                                                                    |
+| `prepareModelProfileExtraParams` | Receives chat defaults and configured params. Return the full params object. Lower a default only when neither accepted spelling is an own property; explicit `undefined`, `null`, and `false` keep their meaning. Per-call overrides are applied afterward. |
+
+`wrapStreamFn` receives optional request context:
+
+- `modelParams`: per-model params only, with the agent's taking precedence. `extraParams` has the merged
+  request params.
+- `fallbackActive`: true when the attempt uses a fallback model.
+- `modelCallUrgency`: `foreground`, `normal`, or `background`. Translate it only when the endpoint
+  supports it and the operator enabled the behavior.
+
+A wrapper that only decorates requests should return
+`Object.assign(decoratedStream, { preservesGenericCompatibility: true })`. Without the flag, your
+stream must do all request shaping and output normalization itself.
+
+Providers that route OpenAI Responses through a proxy can use
+`buildProviderStreamFamilyHooks("openai-responses-service-tier")` from
+`openclaw/plugin-sdk/provider-stream-family`, only when the upstream is OpenAI and the API is
+`openai-responses`. It applies the Fast and service-tier settings and keeps explicit payload tiers.
+
+| Helper or callback                                  | Source                                           | Use                                                                                                                                                                                             |
+| --------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applyProviderPayloadHook(options, payload, model)` | `openclaw/plugin-sdk/provider-stream-shared`     | For native transports that run `onPayload` themselves. Returns the replacement or original payload and stops when the signal aborts.                                                            |
+| `StreamOptions.onProviderWait`                      | Stream options                                   | Report a wait with `"response"`, or `"slot"` only with evidence for this request. `null` clears it.                                                                                             |
+| `createProviderWaitObserver`                        | `openclaw/plugin-sdk/provider-transport-runtime` | Delayed wait status after one second. Call `start()` at dispatch, `stop()` at the first response event and in cleanup, and `report("slot")` with evidence. Bound backend probes to the request. |
+
+Anthropic Messages providers that need another SDK class or auth (Vertex, Bedrock Mantle) pass
+`createClient({ fetch, baseURL, maxRetries })` to `stream`. Pass the given `fetch` to the SDK client so
+requests keep OpenClaw's proxy, SSRF, and redirect policy. The older `client` option is deprecated: a
+prebuilt client bypasses that policy.
+
 ## Next steps
 
-- [Channel Plugins](/plugins/sdk-channel-plugins) — if your plugin also provides a channel
-- [SDK Runtime](/plugins/sdk-runtime) — `api.runtime` helpers (TTS, search, subagent)
-- [SDK Overview](/plugins/sdk-overview) — full subpath import reference
-- [Plugin Internals](/plugins/architecture#provider-runtime-hooks) — hook details and bundled examples
+- [Channel Plugins](/plugins/sdk-channel-plugins) - if your plugin also provides a channel
+- [SDK Runtime](/plugins/sdk-runtime) - `api.runtime` helpers (TTS, search, subagent)
+- [SDK Overview](/plugins/sdk-overview) - full subpath import reference
+- [Plugin Internals](/plugins/architecture-internals#provider-runtime-hooks) - hook details and bundled examples
+
+## Where each section moved
+
+These links keep older anchors working:
+
+- <a id="live-model-discovery"></a>[Live model discovery](/plugins/sdk-provider-plugins/model-catalogs#live-model-discovery)
+- <a id="sdk-seams-powering-the-family-builders"></a>[SDK interfaces behind the family builders](/plugins/sdk-provider-plugins/hook-families#sdk-seams-powering-the-family-builders)
+- <a id="token-exchange"></a>[Token exchange](/plugins/sdk-provider-plugins/runtime-hooks#token-exchange)
+- <a id="custom-headers"></a>[Custom headers](/plugins/sdk-provider-plugins/runtime-hooks#custom-headers)
+- <a id="native-transport-identity"></a>[Native transport identity](/plugins/sdk-provider-plugins/runtime-hooks#native-transport-identity)
+- <a id="usage-and-billing"></a>[Usage and billing](/plugins/sdk-provider-plugins/runtime-hooks#usage-and-billing)
+- <a id="common-provider-hooks"></a>[Common provider hooks](/plugins/sdk-provider-plugins/runtime-hooks#common-provider-hooks)
+- <a id="speech-tts"></a>[Speech (TTS)](/plugins/sdk-provider-plugins/voice-and-audio#speech-tts)
+- <a id="realtime-transcription"></a>[Realtime transcription](/plugins/sdk-provider-plugins/voice-and-audio#realtime-transcription)
+- <a id="realtime-voice"></a>[Realtime voice](/plugins/sdk-provider-plugins/voice-and-audio#realtime-voice)
+- <a id="media-understanding"></a>[Media understanding](/plugins/sdk-provider-plugins/voice-and-audio#media-understanding)
+- <a id="embeddings"></a>[Embeddings](/plugins/sdk-provider-plugins/media-and-search#embeddings)
+- <a id="image-and-video-generation"></a>[Image and video generation](/plugins/sdk-provider-plugins/media-and-search#image-and-video-generation)
+- <a id="web-fetch-and-search"></a>[Web fetch and search](/plugins/sdk-provider-plugins/media-and-search#web-fetch-and-search)
+- <a id="provider-model-catalogs" />[Provider model catalogs](/plugins/sdk-provider-plugins/model-catalogs)
+- <a id="provider-hook-families" />[Provider hook families](/plugins/sdk-provider-plugins/hook-families)
+- <a id="provider-hook-wiring" />[Provider hook wiring](/plugins/sdk-provider-plugins/runtime-hooks)
+- <a id="provider-voice-capabilities" />[Provider voice capabilities](/plugins/sdk-provider-plugins/voice-and-audio)
+- <a id="provider-media-and-search" />[Provider media and search](/plugins/sdk-provider-plugins/media-and-search)
+
+## Worker resource receipts
+
+A worker provider may set `supportsResourceReceipts: true` on its `WorkerProvider` registration. It
+then handles one exact resource through provisioning, inspection, and deletion.
+
+`WorkerResourceReceipt` has version `1`, the exact `leaseId`, and an `identity` map of immutable provider
+fields: 1–16 ASCII identifier keys (up to 64 characters) with nonempty trimmed string values up to 2,048
+characters and no control characters. Never include credentials or bearer URLs.
+
+- During provisioning, await `options.recordResourceReceipt(receipt)` as soon as the resource can be
+  identified, before setup, enrollment, or cleanup affects it. Return the same receipt with the lease.
+- Later calls carry `resourceReceipt`. Verify it against provider facts; never replace it or allocate a
+  successor.
+- Inspection returns the same receipt with the status, including `destroyed`. Throw when the observation is
+  unavailable or mismatched.
+- Destruction checks `assertCurrent` before each effect and resolves only after deletion of that exact
+  resource is confirmed. The host can retry it after a restart.
+- Leases with a receipt refuse providers that no longer advertise this capability.
+
+### Native web search codecs
+
+`openclaw/plugin-sdk/provider-web-search` exports `nativeWebSearchCodecs` for Brave web search, Exa search,
+Parallel REST search, and SearXNG JSON search. Each declares its HTTP method, builds the query or body, and
+projects results with untrusted-content marking.
+
+It also exports `buildResponsesSearchRequest`, `buildResponsesSearchPayload`,
+`requireResponsesSearchTextAndCitations`, `requireResponsesSearchTextCitationsAndInline`, and
+`ResponsesSearchResponse` for Responses-style search. The request builder sets `store:false`. Inline offsets
+are opt-in.
+
+Your code handles credentials, endpoint checks, SSRF policy, cancellation, response limits, caching,
+and billing.
+
+## Related
+
+- [Plugin SDK setup](/plugins/sdk-setup)
+- [Building plugins](/plugins/building-plugins)
+- [Building channel plugins](/plugins/sdk-channel-plugins)
+- [Model providers](/concepts/model-providers)

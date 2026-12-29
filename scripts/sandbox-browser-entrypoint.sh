@@ -9,7 +9,7 @@ export XDG_CONFIG_HOME="${HOME}/.config"
 export XDG_CACHE_HOME="${HOME}/.cache"
 
 CDP_PORT="${OPENCLAW_BROWSER_CDP_PORT:-9222}"
-CDP_SOURCE_RANGE="${OPENCLAW_BROWSER_CDP_SOURCE_RANGE:-}"
+CDP_AUTH_TOKEN="${OPENCLAW_BROWSER_CDP_AUTH_TOKEN:-}"
 VNC_PORT="${OPENCLAW_BROWSER_VNC_PORT:-5900}"
 NOVNC_PORT="${OPENCLAW_BROWSER_NOVNC_PORT:-6080}"
 ENABLE_NOVNC="${OPENCLAW_BROWSER_ENABLE_NOVNC:-1}"
@@ -53,7 +53,7 @@ cleanup() {
   local pids=()
   local pid
 
-  for pid in "${WEBSOCKIFY_PID:-}" "${X11VNC_PID:-}" "${SOCAT_PID:-}" "${CHROME_PID:-}" "${XVFB_PID:-}"; do
+  for pid in "${NOVNC_RELAY_PID:-}" "${X11VNC_PID:-}" "${CDP_RELAY_PID:-}" "${CHROME_PID:-}" "${XVFB_PID:-}"; do
     if [[ -n "${pid:-}" ]]; then
       pids+=("$pid")
     fi
@@ -89,9 +89,13 @@ trap 'cleanup 143' TERM
 
 mkdir -p "${HOME}" "${HOME}/.chrome" "${XDG_CONFIG_HOME}" "${XDG_CACHE_HOME}"
 
-Xvfb :1 -screen 0 1280x800x24 -ac -nolisten tcp &
-XVFB_PID=$!
-echo "[sandbox] Xvfb started (PID: ${XVFB_PID})"
+
+
+if [[ "${HEADLESS}" != "1" ]]; then
+  Xvfb :1 -screen 0 1280x800x24 -ac -nolisten tcp &
+  XVFB_PID=$!
+  echo "[sandbox] Xvfb started (PID: ${XVFB_PID})"
+fi
 
 if [[ "${CDP_PORT}" -ge 65535 ]]; then
   CHROME_CDP_PORT="$((CDP_PORT - 1))"
@@ -172,17 +176,14 @@ if [[ "${CDP_READY}" == "0" ]]; then
   exit 1
 fi
 
-echo "[sandbox] CDP ready. Starting socat..."
+echo "[sandbox] CDP ready. Starting relay..."
 
-if [[ -z "${CDP_SOURCE_RANGE}" ]]; then
-  echo "[sandbox-browser] WARNING: CDP_SOURCE_RANGE unset; socat CDP relay will not start." >&2
-  echo "[sandbox-browser] Set OPENCLAW_BROWSER_CDP_SOURCE_RANGE to an explicit CIDR to enable CDP access." >&2
+if [[ -z "${CDP_AUTH_TOKEN}" ]]; then
+  echo "[sandbox-browser] WARNING: CDP auth token unset; CDP relay will not start." >&2
 else
-  SOCAT_LISTEN_ADDR="TCP-LISTEN:${CDP_PORT},fork,reuseaddr,bind=0.0.0.0"
-  SOCAT_LISTEN_ADDR="${SOCAT_LISTEN_ADDR},range=${CDP_SOURCE_RANGE}"
-  socat "${SOCAT_LISTEN_ADDR}" "TCP:127.0.0.1:${CHROME_CDP_PORT}" &
-  SOCAT_PID=$!
-  echo "[sandbox] socat started (PID: ${SOCAT_PID})"
+  openclaw-sandbox-browser-relay cdp "${CDP_PORT}" "${CHROME_CDP_PORT}" &
+  CDP_RELAY_PID=$!
+  echo "[sandbox] CDP relay started (PID: ${CDP_RELAY_PID})"
 fi
 
 if [[ "${ENABLE_NOVNC}" == "1" && "${HEADLESS}" != "1" ]]; then
@@ -200,9 +201,9 @@ if [[ "${ENABLE_NOVNC}" == "1" && "${HEADLESS}" != "1" ]]; then
   X11VNC_PID=$!
   echo "[sandbox] x11vnc started (PID: ${X11VNC_PID})"
 
-  websockify --web /usr/share/novnc/ "${NOVNC_PORT}" "localhost:${VNC_PORT}" &
-  WEBSOCKIFY_PID=$!
-  echo "[sandbox] websockify started (PID: ${WEBSOCKIFY_PID})"
+  openclaw-sandbox-browser-relay viewer "${NOVNC_PORT}" "${VNC_PORT}" &
+  NOVNC_RELAY_PID=$!
+  echo "[sandbox] noVNC relay started (PID: ${NOVNC_RELAY_PID})"
 fi
 
 echo "[sandbox] Container running. Monitoring all sub-processes..."

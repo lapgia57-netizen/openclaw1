@@ -7,8 +7,6 @@ read_when:
 title: "Oracle Cloud"
 ---
 
-# Oracle Cloud
-
 Run a persistent OpenClaw Gateway on Oracle Cloud's **Always Free** ARM tier (up to 4 OCPU, 24 GB RAM, 200 GB storage) at no cost.
 
 ## Prerequisites
@@ -79,7 +77,8 @@ Run a persistent OpenClaw Gateway on Oracle Cloud's **Always Free** ARM tier (up
     source ~/.bashrc
     ```
 
-    When prompted "How do you want to hatch your bot?", select **Do this later**.
+    When the installer offers to hatch an agent, defer it — the gateway steps
+    below configure the host first.
 
   </Step>
 
@@ -93,10 +92,13 @@ Run a persistent OpenClaw Gateway on Oracle Cloud's **Always Free** ARM tier (up
     openclaw config set gateway.tailscale.mode serve
     openclaw config set gateway.trustedProxies '["127.0.0.1"]'
 
+    openclaw gateway install
     systemctl --user restart openclaw-gateway.service
     ```
 
-    `gateway.trustedProxies=["127.0.0.1"]` here is only for the local Tailscale Serve proxy's forwarded-IP/local-client handling. It is **not** `gateway.auth.mode: "trusted-proxy"`. Diff viewer routes keep fail-closed behavior in this setup: raw `127.0.0.1` viewer requests without forwarded proxy headers can return `Diff not found`. Use `mode=file` / `mode=both` for attachments, or intentionally enable remote viewers and set `plugins.entries.diffs.config.viewerBaseUrl` (or pass a proxy `baseUrl`) if you need shareable viewer links.
+    `gateway.trustedProxies` here only covers the local Tailscale Serve proxy. It is **not** `gateway.auth.mode: "trusted-proxy"`.
+
+    In this setup, [diff viewer](/tools/diffs) links opened directly on `127.0.0.1` return `Diff not found`. Use `mode=file` or `mode=both` for attachments. For shareable links, enable remote viewers and set `plugins.entries.diffs.config.viewerBaseUrl`.
 
   </Step>
 
@@ -131,6 +133,61 @@ Run a persistent OpenClaw Gateway on Oracle Cloud's **Always Free** ARM tier (up
   </Step>
 </Steps>
 
+## Verify the security posture
+
+The VCN blocks public traffic and admin access is tailnet-only, so you can skip several common VPS hardening steps:
+
+| Traditional step   | Needed?     | Why                                                                       |
+| ------------------ | ----------- | ------------------------------------------------------------------------- |
+| UFW firewall       | No          | The VCN blocks traffic before it reaches the instance.                    |
+| fail2ban           | No          | Port 22 is blocked at the VCN; no brute-force surface.                    |
+| sshd hardening     | No          | Tailscale SSH does not use sshd.                                          |
+| Disable root login | No          | Tailscale authenticates by tailnet identity, not system users.            |
+| SSH key-only auth  | No          | Same -- tailnet identity replaces system SSH keys.                        |
+| IPv6 hardening     | Usually not | Depends on VCN/subnet settings; verify what is actually assigned/exposed. |
+
+Still recommended:
+
+- `chmod 700 ~/.openclaw` to restrict credential file permissions.
+- `openclaw security audit` for an OpenClaw-specific posture check.
+- Regular `sudo apt update && sudo apt upgrade` for OS patches.
+- Review devices in the [Tailscale admin console](https://login.tailscale.com/admin) periodically.
+
+Quick verification commands:
+
+```bash
+# Confirm no public ports are listening
+sudo ss -tlnp | grep -v '127.0.0.1\|::1'
+
+# Verify Tailscale SSH is active
+tailscale status | grep -q 'offers: ssh' && echo "Tailscale SSH active"
+
+# Optional: disable sshd entirely once Tailscale SSH is confirmed working
+sudo systemctl disable --now ssh
+```
+
+## ARM notes
+
+The Always Free tier is ARM (`aarch64`; check with `uname -m`). Most OpenClaw features and npm packages work. Optional CLI tools shipped by skills may lack an ARM build: look for an `aarch64` or `linux-arm64` release, build from source, or skip them.
+
+## Persistence and backups
+
+OpenClaw state lives under:
+
+- `~/.openclaw/` -- `openclaw.json`, shared and per-agent SQLite auth stores, channel/provider state, and session data.
+- `~/.openclaw/workspace/` -- the agent workspace (SOUL.md, memory, artifacts).
+
+These survive reboots. To create a backup archive:
+
+```bash
+openclaw backup create
+openclaw backup restore <archive.tar.gz> --target <fresh-directory>
+```
+
+Restore extracts into a fresh staging directory and does not activate it. Follow
+[Restore a full archive](/install/backups#restore-a-full-archive) for the remaining
+steps, rollback warnings, and symbolic-link checks.
+
 ## Fallback: SSH tunnel
 
 If Tailscale Serve is not working, use an SSH tunnel from your local machine:
@@ -149,10 +206,14 @@ Then open `http://localhost:18789`.
 
 **Gateway will not start** -- Run `openclaw doctor --non-interactive` and check logs with `journalctl --user -u openclaw-gateway.service -n 50`.
 
-**ARM binary issues** -- Most npm packages work on ARM64. For native binaries, look for `linux-arm64` or `aarch64` releases. Verify architecture with `uname -m`.
-
 ## Next steps
 
 - [Channels](/channels) -- connect Telegram, WhatsApp, Discord, and more
 - [Gateway configuration](/gateway/configuration) -- all config options
 - [Updating](/install/updating) -- keep OpenClaw up to date
+
+## Related
+
+- [Install overview](/install)
+- [GCP](/install/gcp)
+- [VPS hosting](/vps)

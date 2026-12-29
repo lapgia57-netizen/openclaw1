@@ -1,190 +1,197 @@
-import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-runtime";
-import { chunkMarkdownTextWithMode, type ChunkMode } from "openclaw/plugin-sdk/reply-chunking";
-import type { ReplyPayload } from "openclaw/plugin-sdk/reply-chunking";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
+import type { MarkdownTableMode } from "openclaw/plugin-sdk/config-contracts";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import {
-  resolveOutboundMediaUrls,
+  buildOutboundMediaLoadOptions,
+  resolveFfmpegBin,
+  type OutboundMediaAccess,
+} from "openclaw/plugin-sdk/media-runtime";
+import type { ChunkMode, ReplyPayload } from "openclaw/plugin-sdk/reply-chunking";
+import {
+  isReasoningReplyPayload,
+  resolveTextChunksWithFallback,
   sendMediaWithLeadingCaption,
 } from "openclaw/plugin-sdk/reply-payload";
-import { logVerbose, shouldLogVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/text-runtime";
-import { loadWebMedia } from "../media.js";
+import {
+  hasExplicitReplyTarget,
+  isSingleUseReplyToMode,
+} from "openclaw/plugin-sdk/reply-reference";
+import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
+import { withWhatsAppLogicalDeliveryActivity } from "../inbound/send-result.js";
+import type { AdmittedWebInboundMessage } from "../inbound/types.js";
+import {
+  type DeliverableWhatsAppOutboundPayload,
+  normalizeWhatsAppOutboundPayload,
+  normalizeWhatsAppPayloadTextPreservingIndentation,
+  prepareWhatsAppOutboundMedia,
+} from "../outbound-media-contract.js";
+import { buildQuotedMessageOptions, lookupInboundMessageMeta } from "../quoted-message.js";
 import { newConnectionId } from "../reconnect.js";
-import { formatError } from "../session.js";
-import { convertMarkdownTables, sleep } from "../text-runtime.js";
-import { markdownToWhatsApp } from "../text-runtime.js";
+import { markdownToWhatsAppChunks } from "../targets-runtime.js";
 import { whatsappOutboundLog } from "./loggers.js";
-import type { WebInboundMsg } from "./types.js";
-import { elide } from "./util.js";
+import { createReplyDeliveryResults } from "./reply-delivery-results.js";
 
-const REASONING_PREFIX = "reasoning:";
+export type WhatsAppReplyDeliveryResult = Awaited<ReturnType<typeof deliverWebReply>>;
 
-function shouldSuppressReasoningReply(payload: ReplyPayload): boolean {
-  if (payload.isReasoning === true) {
-    return true;
-  }
-  const text = payload.text;
-  if (typeof text !== "string") {
-    return false;
-  }
-  return normalizeLowercaseStringOrEmpty(text.trimStart()).startsWith(REASONING_PREFIX);
+export type WhatsAppReplyTransportContext = Omit<
+  ReturnType<typeof createWhatsAppReplyTransportContext>,
+  "senderJid" | "correlationId"
+> & {
+  senderJid?: string;
+  correlationId?: string;
+};
+
+export function createWhatsAppReplyTransportContext(msg: AdmittedWebInboundMessage) {
+  const admission = msg.admission;
+  return {
+    accountId: admission.accountId,
+    replyToMode: admission.account.replyToMode,
+    conversationId: admission.conversation.id,
+    conversationKind: admission.conversation.kind,
+    chatJid: msg.platform.chatJid,
+    senderJid: msg.platform.senderJid,
+    recipientJid: msg.platform.recipientJid,
+    correlationId: msg.event.id,
+    reply: msg.platform.reply,
+    sendMedia: msg.platform.sendMedia,
+  };
 }
 
-export async function deliverWebReply(params: {
+type WhatsAppReplyDeliveryParams = {
   replyResult: ReplyPayload;
-  msg: WebInboundMsg;
+  normalizedReplyResult?: DeliverableWhatsAppOutboundPayload<ReplyPayload>;
+  transport: WhatsAppReplyTransportContext;
   mediaLocalRoots?: readonly string[];
+  mediaAccess?: OutboundMediaAccess;
   maxMediaBytes: number;
   textLimit: number;
   chunkMode?: ChunkMode;
   replyLogger: {
-    info: (obj: unknown, msg: string) => void;
-    warn: (obj: unknown, msg: string) => void;
+    info: (obj: object, msg: string) => void;
+    warn: (obj: object, msg: string) => void;
   };
   connectionId?: string;
-  skipLog?: boolean;
   tableMode?: MarkdownTableMode;
-}) {
-  const { replyResult, msg, maxMediaBytes, textLimit, replyLogger, connectionId, skipLog } = params;
+  onMediaAccepted?: (mediaUrl: string) => void;
+};
+
+export async function deliverWebReply(params: WhatsAppReplyDeliveryParams) {
+  return await withWhatsAppLogicalDeliveryActivity(() => deliverWebReplyInActivityScope(params));
+}
+
+async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParams) {
+  const { replyResult, transport, maxMediaBytes, textLimit, replyLogger, connectionId } = params;
+  const conversationId = transport.conversationId;
+  const isGroupConversation = transport.conversationKind === "group";
   const replyStarted = Date.now();
-  if (shouldSuppressReasoningReply(replyResult)) {
-    whatsappOutboundLog.debug(`Suppressed reasoning payload to ${msg.from}`);
-    return;
+  const { send, finishDelivery, hasAcceptedSend, hasAcceptedMedia, preserveAcceptedDeliveryError } =
+    createReplyDeliveryResults(transport.accountId, params.onMediaAccepted);
+  if (isReasoningReplyPayload(replyResult)) {
+    whatsappOutboundLog.debug(`Suppressed reasoning payload to ${conversationId}`);
+    return finishDelivery();
   }
   const tableMode = params.tableMode ?? "code";
   const chunkMode = params.chunkMode ?? "length";
-  const convertedText = markdownToWhatsApp(
-    convertMarkdownTables(replyResult.text || "", tableMode),
+  const normalizedReply =
+    params.normalizedReplyResult ??
+    normalizeWhatsAppOutboundPayload(replyResult, {
+      normalizeText: normalizeWhatsAppPayloadTextPreservingIndentation,
+    });
+  const text = normalizedReply.text ?? "";
+  const textChunks = resolveTextChunksWithFallback(
+    text,
+    markdownToWhatsAppChunks(text, textLimit, tableMode, chunkMode),
   );
-  const textChunks = chunkMarkdownTextWithMode(convertedText, textLimit, chunkMode);
-  const mediaList = resolveOutboundMediaUrls(replyResult);
+  const mediaList = normalizedReply.mediaUrls ?? [];
 
-  const sendWithRetry = async (fn: () => Promise<unknown>, label: string, maxAttempts = 3) => {
-    let lastErr: unknown;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        return await fn();
-      } catch (err) {
-        lastErr = err;
-        const errText = formatError(err);
-        const isLast = attempt === maxAttempts;
-        const shouldRetry = /closed|reset|timed\s*out|disconnect/i.test(errText);
-        if (!shouldRetry || isLast) {
-          throw err;
-        }
-        const backoffMs = 500 * attempt;
-        logVerbose(
-          `Retrying ${label} to ${msg.from} after failure (${attempt}/${maxAttempts - 1}) in ${backoffMs}ms: ${errText}`,
-        );
-        await sleep(backoffMs);
-      }
+  const quoteFirstOnly =
+    isSingleUseReplyToMode(transport.replyToMode ?? "off") && !hasExplicitReplyTarget(replyResult);
+  const getQuote = () => {
+    if (!replyResult.replyToId || (quoteFirstOnly && hasAcceptedSend())) {
+      return undefined;
     }
-    throw lastErr;
+    const cached = lookupInboundMessageMeta(
+      transport.accountId,
+      transport.chatJid,
+      replyResult.replyToId,
+    );
+    return buildQuotedMessageOptions({
+      messageId: replyResult.replyToId,
+      remoteJid: transport.chatJid,
+      fromMe: cached?.fromMe ?? false,
+      participant: cached?.participant ?? (isGroupConversation ? transport.senderJid : undefined),
+      messageText: cached?.body ?? "",
+      media: cached?.media,
+    });
   };
 
-  // Text-only replies
+  const sendText = async (chunk: string) => {
+    await send(() => transport.reply(chunk, getQuote()), "text");
+  };
+
   if (mediaList.length === 0 && textChunks.length) {
-    const totalChunks = textChunks.length;
-    for (const [index, chunk] of textChunks.entries()) {
-      const chunkStarted = Date.now();
-      await sendWithRetry(() => msg.reply(chunk), "text");
-      if (!skipLog) {
-        const durationMs = Date.now() - chunkStarted;
-        whatsappOutboundLog.debug(
-          `Sent chunk ${index + 1}/${totalChunks} to ${msg.from} (${durationMs.toFixed(0)}ms)`,
-        );
-      }
+    for (const chunk of textChunks) {
+      await sendText(chunk);
     }
-    replyLogger.info(
-      {
-        correlationId: msg.id ?? newConnectionId(),
-        connectionId: connectionId ?? null,
-        to: msg.from,
-        from: msg.to,
-        text: elide(replyResult.text, 240),
-        mediaUrl: null,
-        mediaSizeBytes: null,
-        mediaKind: null,
-        durationMs: Date.now() - replyStarted,
-      },
-      "auto-reply sent (text)",
-    );
-    return;
+    const delivery = finishDelivery();
+    const logPayload = {
+      correlationId: transport.correlationId ?? newConnectionId(),
+      connectionId: connectionId ?? null,
+      to: conversationId,
+      from: transport.recipientJid,
+      textLength: text.length,
+      mediaSizeBytes: null,
+      mediaKind: null,
+      durationMs: Date.now() - replyStarted,
+    };
+    if (delivery.providerAccepted) {
+      replyLogger.info(logPayload, "auto-reply sent (text)");
+    } else {
+      replyLogger.warn(logPayload, "auto-reply text was not accepted by WhatsApp provider");
+    }
+    return delivery;
   }
 
   const remainingText = [...textChunks];
 
-  // Media (with optional caption on first item)
   const leadingCaption = remainingText.shift() || "";
+  let mediaStep: "loading" | "preparing" | "uploading" = "loading";
   await sendMediaWithLeadingCaption({
     mediaUrls: mediaList,
     caption: leadingCaption,
     send: async ({ mediaUrl, caption }) => {
-      const media = await loadWebMedia(mediaUrl, {
+      mediaStep = "loading";
+      const loaded = await loadWebMedia(mediaUrl, {
         maxBytes: maxMediaBytes,
         localRoots: params.mediaLocalRoots,
+        ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess: params.mediaAccess }).ssrfPolicy,
       });
-      if (shouldLogVerbose()) {
-        logVerbose(
-          `Web auto-reply media size: ${(media.buffer.length / (1024 * 1024)).toFixed(2)}MB`,
-        );
-        logVerbose(`Web auto-reply media source: ${mediaUrl} (kind ${media.kind})`);
-      }
-      if (media.kind === "image") {
-        await sendWithRetry(
-          () =>
-            msg.sendMedia({
-              image: media.buffer,
-              caption,
-              mimetype: media.contentType,
-            }),
-          "media:image",
-        );
-      } else if (media.kind === "audio") {
-        await sendWithRetry(
-          () =>
-            msg.sendMedia({
-              audio: media.buffer,
-              ptt: true,
-              mimetype: media.contentType,
-              caption,
-            }),
-          "media:audio",
-        );
-      } else if (media.kind === "video") {
-        await sendWithRetry(
-          () =>
-            msg.sendMedia({
-              video: media.buffer,
-              caption,
-              mimetype: media.contentType,
-            }),
-          "media:video",
-        );
-      } else {
-        const fileName = media.fileName ?? mediaUrl.split("/").pop() ?? "file";
-        const mimetype = media.contentType ?? "application/octet-stream";
-        await sendWithRetry(
-          () =>
-            msg.sendMedia({
-              document: media.buffer,
-              fileName,
-              caption,
-              mimetype,
-            }),
-          "media:document",
-        );
-      }
-      whatsappOutboundLog.info(
-        `Sent media reply to ${msg.from} (${(media.buffer.length / (1024 * 1024)).toFixed(2)}MB)`,
+      mediaStep = "preparing";
+      const media = await prepareWhatsAppOutboundMedia(loaded, mediaUrl);
+      mediaStep = "uploading";
+      const mediaContent =
+        media.kind === "image"
+          ? { image: media.buffer, caption }
+          : media.kind === "audio"
+            ? { audio: media.buffer, ptt: true }
+            : media.kind === "video"
+              ? { video: media.buffer, caption }
+              : { document: media.buffer, fileName: media.fileName, caption };
+      await send(
+        () => transport.sendMedia({ ...mediaContent, mimetype: media.mimetype }, getQuote()),
+        "media",
+        mediaUrl,
       );
+      if (media.kind === "audio" && caption) {
+        await sendText(caption);
+      }
       replyLogger.info(
         {
-          correlationId: msg.id ?? newConnectionId(),
+          correlationId: transport.correlationId ?? newConnectionId(),
           connectionId: connectionId ?? null,
-          to: msg.from,
-          from: msg.to,
-          text: caption ?? null,
-          mediaUrl,
+          to: conversationId,
+          from: transport.recipientJid,
+          textLength: caption?.length ?? 0,
           mediaSizeBytes: media.buffer.length,
           mediaKind: media.kind,
           durationMs: Date.now() - replyStarted,
@@ -193,25 +200,61 @@ export async function deliverWebReply(params: {
       );
     },
     onError: async ({ error, mediaUrl, caption, isFirst }) => {
-      whatsappOutboundLog.error(`Failed sending web media to ${msg.from}: ${formatError(error)}`);
-      replyLogger.warn({ err: error, mediaUrl }, "failed to send web media reply");
-      if (!isFirst) {
-        return;
+      if (hasAcceptedMedia(mediaUrl)) {
+        throw preserveAcceptedDeliveryError(error);
       }
-      const warning =
-        error instanceof Error ? `⚠️ Media failed: ${error.message}` : "⚠️ Media failed.";
-      const fallbackTextParts = [remainingText.shift() ?? caption ?? "", warning].filter(Boolean);
-      const fallbackText = fallbackTextParts.join("\n");
-      if (!fallbackText) {
-        return;
+      const ffmpegHint = mediaStep === "preparing" ? missingFfmpegHint() : undefined;
+      whatsappOutboundLog.error(
+        `Failed sending web media to ${conversationId} while ${mediaStep}${ffmpegHint ? `: ${ffmpegHint}` : ""}`,
+      );
+      replyLogger.warn({ to: conversationId, step: mediaStep }, "failed to send web media reply");
+      const fallbackText = isFirst
+        ? [caption ?? "", "⚠️ Media failed."].filter(Boolean).join("\n")
+        : "⚠️ Media unavailable.";
+      try {
+        await sendText(fallbackText);
+      } catch (fallbackError) {
+        if (mediaStep !== "uploading" || isChannelPartialDeliveryError(fallbackError)) {
+          throw fallbackError;
+        }
+        const failure = new AggregateError(
+          [error, fallbackError],
+          "WhatsApp media and text fallback failed",
+          { cause: fallbackError },
+        );
+        if (
+          error instanceof PlatformMessageNotDispatchedError &&
+          fallbackError instanceof PlatformMessageNotDispatchedError
+        ) {
+          throw new PlatformMessageNotDispatchedError(failure.message, {
+            cause: failure,
+            retryable:
+              error.retryWhenConnected && fallbackError.retryWhenConnected
+                ? "when_connected"
+                : error.retryable && fallbackError.retryable,
+          });
+        }
+        throw failure;
       }
-      whatsappOutboundLog.warn(`Media skipped; sent text-only to ${msg.from}`);
-      await msg.reply(fallbackText);
+      whatsappOutboundLog.warn(
+        isFirst
+          ? `Media skipped; sent text-only to ${conversationId}`
+          : `Trailing media failed; sent warning to ${conversationId}`,
+      );
     },
   });
 
-  // Remaining text chunks after media
   for (const chunk of remainingText) {
-    await msg.reply(chunk);
+    await sendText(chunk);
+  }
+  return finishDelivery();
+}
+
+function missingFfmpegHint(): string | undefined {
+  try {
+    resolveFfmpegBin();
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
   }
 }

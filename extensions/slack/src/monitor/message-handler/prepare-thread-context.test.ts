@@ -1,36 +1,21 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import type { App } from "@slack/bolt";
 import { resolveEnvelopeFormatOptions } from "openclaw/plugin-sdk/channel-inbound";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-runtime";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SlackMessageEvent } from "../../types.js";
+import * as mediaModule from "../media.js";
 import { resolveSlackThreadContextData } from "./prepare-thread-context.js";
-import { createInboundSlackTestContext, createSlackTestAccount } from "./prepare.test-helpers.js";
+import {
+  createInboundSlackTestContext,
+  createSlackSessionStoreFixture,
+  createSlackTestAccount,
+} from "./prepare.test-helpers.js";
 
 describe("resolveSlackThreadContextData", () => {
-  let fixtureRoot = "";
-  let caseId = 0;
+  const storeFixture = createSlackSessionStoreFixture("openclaw-slack-thread-context-");
 
-  function makeTmpStorePath() {
-    if (!fixtureRoot) {
-      throw new Error("fixtureRoot missing");
-    }
-    const dir = path.join(fixtureRoot, `case-${caseId++}`);
-    fs.mkdirSync(dir);
-    return { dir, storePath: path.join(dir, "sessions.json") };
-  }
-
-  beforeAll(() => {
-    fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-slack-thread-context-"));
-  });
-
-  afterAll(() => {
-    if (fixtureRoot) {
-      fs.rmSync(fixtureRoot, { recursive: true, force: true });
-      fixtureRoot = "";
-    }
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   function createThreadContext(params: { replies: unknown }) {
@@ -42,6 +27,27 @@ describe("resolveSlackThreadContextData", () => {
       defaultRequireMention: false,
       replyToMode: "all",
     });
+  }
+
+  function userThreadStarter(text: string, userId: string) {
+    return { text, userId, ts: "100.000" };
+  }
+
+  function threadWithReplies(
+    starter: { text: string; user: string } | { text: string; bot_id: string },
+    ...followUps: Record<string, string>[]
+  ) {
+    return {
+      repliesMessages: [
+        { ...starter, ts: "100.000" },
+        ...followUps,
+        { text: "current message", user: "U1", ts: "101.000" },
+      ],
+      threadStarter:
+        "user" in starter
+          ? userThreadStarter(starter.text, starter.user)
+          : { text: starter.text, botId: starter.bot_id, ts: "100.000" },
+    };
   }
 
   function createThreadMessage(overrides: Partial<SlackMessageEvent> = {}): SlackMessageEvent {
@@ -56,93 +62,358 @@ describe("resolveSlackThreadContextData", () => {
     } as SlackMessageEvent;
   }
 
-  it("omits non-allowlisted starter text and thread history messages", async () => {
-    const { storePath } = makeTmpStorePath();
+  async function resolveAllowlistedThreadContext(params: {
+    repliesMessages: Array<Record<string, string>>;
+    threadStarter: {
+      text: string;
+      userId?: string;
+      ts?: string;
+      botId?: string;
+      files?: NonNullable<SlackMessageEvent["files"]>;
+    };
+    allowFromLower?: string[];
+    allowNameMatching?: boolean;
+    sessionState?: "missing" | "fresh" | "stale";
+    sessionLastInteractionAt?: number;
+    sessionUpdatedAt?: number;
+    isGroupDm?: boolean;
+    initialHistoryLimit?: number;
+    message?: Partial<SlackMessageEvent>;
+    roomLabel?: string;
+    contextVisibilityMode?: ContextVisibilityMode;
+  }) {
+    const { storePath } = storeFixture.makeTmpStorePath();
     const replies = vi.fn().mockResolvedValue({
-      messages: [
-        { text: "starter secret", user: "U2", ts: "100.000" },
-        { text: "assistant reply", bot_id: "B1", ts: "100.500" },
-        { text: "blocked follow-up", user: "U2", ts: "100.700" },
-        { text: "allowed follow-up", user: "U1", ts: "100.800" },
-        { text: "current message", user: "U1", ts: "101.000" },
-      ],
+      messages: params.repliesMessages,
       response_metadata: { next_cursor: "" },
     });
     const ctx = createThreadContext({ replies });
+    if (params.sessionState) {
+      ctx.channelRuntime = {
+        ...ctx.channelRuntime!,
+        session: {
+          resolveEntryResetFreshnessAsync: async () =>
+            params.sessionState === "missing"
+              ? { state: "missing", entry: undefined }
+              : {
+                  state: params.sessionState,
+                  entry: {
+                    ...(params.sessionLastInteractionAt !== undefined
+                      ? { lastInteractionAt: params.sessionLastInteractionAt }
+                      : {}),
+                    ...(params.sessionUpdatedAt !== undefined
+                      ? { updatedAt: params.sessionUpdatedAt }
+                      : {}),
+                  },
+                },
+        },
+      };
+    }
+    ctx.botUserId = "U_BOT";
+    ctx.botId = "B1";
     ctx.resolveUserName = async (id: string) => ({
       name: id === "U1" ? "Alice" : "Mallory",
     });
 
     const result = await resolveSlackThreadContextData({
       ctx,
-      account: createSlackTestAccount({ thread: { initialHistoryLimit: 20 } }),
-      message: createThreadMessage(),
+      agentId: "main",
+      account: createSlackTestAccount({
+        thread: { initialHistoryLimit: params.initialHistoryLimit ?? 20 },
+      }),
+      message: createThreadMessage(params.message),
+      isGroupDm: params.isGroupDm ?? false,
       isThreadReply: true,
       threadTs: "100.000",
-      threadStarter: {
-        text: "starter secret",
-        userId: "U2",
-        ts: "100.000",
-      },
-      roomLabel: "#general",
+      threadStarter: params.threadStarter,
+      roomLabel: params.roomLabel ?? "#general",
       storePath,
       sessionKey: "thread-session",
-      allowFromLower: ["u1"],
-      allowNameMatching: false,
-      contextVisibilityMode: "allowlist",
+      allowFromLower: params.allowFromLower ?? ["u1"],
+      allowNameMatching: params.allowNameMatching ?? false,
+      contextVisibilityMode: params.contextVisibilityMode ?? "allowlist",
       envelopeOptions: resolveEnvelopeFormatOptions({} as OpenClawConfig),
       effectiveDirectMedia: null,
     });
 
+    return { replies, result };
+  }
+
+  const starterFiles = [
+    {
+      id: "FROOT",
+      name: "root.png",
+      mimetype: "image/png",
+      url_private: "https://files.slack.com/root.png",
+    },
+  ];
+  const starterMedia = [
+    {
+      path: "/tmp/root.png",
+      size: 1,
+      contentType: "image/png",
+      placeholder: "[Slack file: root.png (fileId: FROOT)]",
+    },
+  ];
+
+  it.each([
+    {
+      title: "hydrates starter media for a new thread session",
+      sessionState: "missing" as const,
+      hydrates: true,
+    },
+    {
+      title: "does not hydrate starter media for an existing thread session",
+      sessionState: "fresh" as const,
+      sessionLastInteractionAt: 100,
+      hydrates: false,
+    },
+    {
+      title: "hydrates starter media for an outbound-only thread session",
+      sessionState: "fresh" as const,
+      hydrates: true,
+    },
+  ])("$title", async ({ sessionState, sessionLastInteractionAt, hydrates }) => {
+    const resolveSlackAttachmentContent = vi
+      .spyOn(mediaModule, "resolveSlackAttachmentContent")
+      .mockResolvedValue({
+        textByAttachment: new Map(),
+        media: starterMedia,
+        unavailableMediaCount: 0,
+      });
+    const { result } = await resolveAllowlistedThreadContext({
+      repliesMessages: [],
+      threadStarter: { text: "starter with image", userId: "U1", files: starterFiles },
+      sessionState,
+      sessionLastInteractionAt,
+    });
+
+    expect(result.threadStarterMedia).toEqual(hydrates ? starterMedia : null);
+    expect(resolveSlackAttachmentContent).toHaveBeenCalledTimes(hydrates ? 1 : 0);
+  });
+
+  it("omits non-allowlisted starter, follow-ups, and unrelated current-bot replies", async () => {
+    const { replies, result } = await resolveAllowlistedThreadContext(
+      threadWithReplies(
+        { text: "starter secret", user: "U2" },
+        { text: "assistant reply", bot_id: "B1", ts: "100.500" },
+        { text: "blocked follow-up", user: "U2", ts: "100.700" },
+        { text: "allowed follow-up", user: "U1", ts: "100.800" },
+      ),
+    );
+
     expect(result.threadStarterBody).toBeUndefined();
     expect(result.threadLabel).toBe("Slack thread #general");
-    expect(result.threadHistoryBody).toContain("assistant reply");
     expect(result.threadHistoryBody).toContain("allowed follow-up");
+    expect(result.threadHistoryBody).not.toContain("assistant reply");
     expect(result.threadHistoryBody).not.toContain("starter secret");
     expect(result.threadHistoryBody).not.toContain("blocked follow-up");
     expect(result.threadHistoryBody).not.toContain("current message");
     expect(replies).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps starter text and history when allowNameMatching authorizes the sender", async () => {
-    const { storePath } = makeTmpStorePath();
-    const replies = vi.fn().mockResolvedValue({
-      messages: [
-        { text: "starter from Alice", user: "U1", ts: "100.000" },
-        { text: "blocked follow-up", user: "U2", ts: "100.700" },
-        { text: "current message", user: "U1", ts: "101.000" },
-      ],
-      response_metadata: { next_cursor: "" },
-    });
-    const ctx = createThreadContext({ replies });
-    ctx.resolveUserName = async (id: string) => ({
-      name: id === "U1" ? "Alice" : "Mallory",
+  it.each([
+    {
+      title: "filters them after an inbound MPIM interaction",
+      isGroupDm: true,
+      sessionState: "stale" as const,
+      sessionLastInteractionAt: 100,
+      retained: false,
+    },
+    {
+      title: "filters them after an explicit MPIM reset",
+      isGroupDm: true,
+      sessionState: "stale" as const,
+      sessionUpdatedAt: 0,
+      retained: false,
+    },
+  ])(
+    "$title",
+    async ({ isGroupDm, sessionState, sessionLastInteractionAt, sessionUpdatedAt, retained }) => {
+      const { result } = await resolveAllowlistedThreadContext({
+        ...threadWithReplies(
+          { text: "starter from Alice", user: "U1" },
+          { text: "assistant progress update", bot_id: "B1", ts: "100.200" },
+          { text: "allowed follow-up", user: "U1", ts: "100.800" },
+        ),
+        sessionState,
+        sessionLastInteractionAt,
+        sessionUpdatedAt,
+        isGroupDm,
+      });
+
+      expect(result.threadStarterBody).toBe("starter from Alice");
+      expect(result.threadHistoryBody).toContain("starter from Alice");
+      expect(result.threadHistoryBody).toContain("allowed follow-up");
+      if (retained) {
+        expect(result.threadHistoryBody).toContain("assistant progress update");
+        expect(result.threadHistoryBody).toContain("Bot (this assistant) (assistant)");
+      } else {
+        expect(result.threadHistoryBody).not.toContain("assistant progress update");
+      }
+      expect(result.threadHistoryBody).not.toContain("current message");
+    },
+  );
+
+  it("keeps the 20-message cap and excludes the current MPIM message", async () => {
+    const priorMessages = Array.from({ length: 22 }, (_, index) => ({
+      text: index === 20 ? "assistant answer to retain" : `prior user message ${index}`,
+      ...(index === 20 ? { bot_id: "B1" } : { user: "U1" }),
+      ts: `100.${String(index).padStart(3, "0")}`,
+    }));
+    const { result } = await resolveAllowlistedThreadContext({
+      repliesMessages: [...priorMessages, { text: "current message", user: "U1", ts: "101.000" }],
+      threadStarter: userThreadStarter("prior user message 0", "U1"),
+      sessionState: "fresh",
+      isGroupDm: true,
     });
 
-    const result = await resolveSlackThreadContextData({
-      ctx,
-      account: createSlackTestAccount({ thread: { initialHistoryLimit: 20 } }),
-      message: createThreadMessage(),
-      isThreadReply: true,
-      threadTs: "100.000",
-      threadStarter: {
-        text: "starter from Alice",
-        userId: "U1",
-        ts: "100.000",
-      },
-      roomLabel: "#general",
-      storePath,
-      sessionKey: "thread-session",
+    const history = result.threadHistoryBody ?? "";
+    expect(history.match(/\[slack message id:/g)).toHaveLength(20);
+    expect(history).not.toContain("[slack message id: 100.000 channel: C123]");
+    expect(history).not.toContain("[slack message id: 100.001 channel: C123]");
+    expect(history).toContain("prior user message 21");
+    expect(history).toContain("assistant answer to retain");
+    expect(history).toContain("Bot (this assistant) (assistant)");
+    expect(history).not.toContain("current message");
+  });
+
+  it("keeps starter text and history when allowNameMatching authorizes the sender", async () => {
+    const { result } = await resolveAllowlistedThreadContext({
+      ...threadWithReplies(
+        { text: "starter from Alice", user: "U1" },
+        { text: "blocked follow-up", user: "U2", ts: "100.700" },
+      ),
       allowFromLower: ["alice"],
       allowNameMatching: true,
-      contextVisibilityMode: "allowlist",
-      envelopeOptions: resolveEnvelopeFormatOptions({} as OpenClawConfig),
-      effectiveDirectMedia: null,
     });
 
     expect(result.threadStarterBody).toBe("starter from Alice");
     expect(result.threadLabel).toContain("starter from Alice");
     expect(result.threadHistoryBody).toContain("starter from Alice");
     expect(result.threadHistoryBody).not.toContain("blocked follow-up");
+  });
+
+  it("keeps a user-started thread label UTF-16 safe at the snippet limit", async () => {
+    const starterText = `${"a".repeat(79)}🐱tail`;
+    const { result } = await resolveAllowlistedThreadContext({
+      repliesMessages: [],
+      threadStarter: userThreadStarter(starterText, "U1"),
+    });
+
+    expect(result.threadLabel).toBe(`Slack thread #general: ${"a".repeat(79)}`);
+  });
+
+  it.each([["whitespace", "   ", "Slack thread #general"]])(
+    "formats a %s bot-root label through thread preparation",
+    async (_name, text, label) => {
+      const { result } = await resolveAllowlistedThreadContext({
+        repliesMessages: [],
+        threadStarter: { text, botId: "B1", ts: "100.000" },
+      });
+
+      expect(result.threadLabel).toBe(label);
+    },
+  );
+
+  it("injects bot-authored starter when initial history trimming drops the root", async () => {
+    const { result } = await resolveAllowlistedThreadContext({
+      initialHistoryLimit: 1,
+      ...threadWithReplies(
+        { text: "bot starter", bot_id: "B1" },
+        { text: "old user follow-up", user: "U1", ts: "100.100" },
+        { text: "recent user follow-up", user: "U1", ts: "100.900" },
+      ),
+    });
+
+    expect(result.threadHistoryBody).toContain("bot starter");
+    expect(result.threadHistoryBody).toContain("recent user follow-up");
+    expect(result.threadHistoryBody).not.toContain("old user follow-up");
+    expect(result.threadHistoryBody).not.toContain("current message");
+  });
+
+  it("keeps explicitly allowlisted third-party bot starter text in a new thread session", async () => {
+    const { result } = await resolveAllowlistedThreadContext({
+      ...threadWithReplies(
+        { text: "other bot starter", bot_id: "B2" },
+        { text: "allowed follow-up", user: "U1", ts: "100.800" },
+      ),
+      allowFromLower: ["u1", "b2"],
+    });
+
+    expect(result.threadStarterBody).toBe("other bot starter");
+    expect(result.threadLabel).toContain("other bot starter");
+    expect(result.threadHistoryBody).toContain("other bot starter");
+    expect(result.threadHistoryBody).toContain("Bot (B2) (assistant)");
+    expect(result.threadHistoryBody).toContain("allowed follow-up");
+    expect(result.threadHistoryBody).not.toContain("Unknown (user)");
+  });
+
+  it("does not coerce malformed thread history timestamps into event times", async () => {
+    const { result } = await resolveAllowlistedThreadContext(
+      threadWithReplies(
+        { text: "starter from Alice", user: "U1" },
+        { text: "malformed timestamp follow-up", user: "U1", ts: "0x65" },
+      ),
+    );
+
+    const malformedHistoryEntry = result.threadHistoryBody
+      ?.split("\n\n")
+      .find((entry) => entry.includes("malformed timestamp follow-up"));
+    expect(malformedHistoryEntry).toContain("[slack message id: 0x65 channel: C123]");
+    expect(malformedHistoryEntry).not.toContain("1970-01-01");
+  });
+
+  it("includes self-authored starter (identified by bot user id) for a new thread session (default)", async () => {
+    const { result } = await resolveAllowlistedThreadContext(
+      threadWithReplies(
+        { text: "self starter", user: "U_BOT" },
+        { text: "allowed follow-up", user: "U1", ts: "100.800" },
+      ),
+    );
+
+    expect(result.threadStarterBody).toBeUndefined();
+    expect(result.threadLabel).toBe("Slack thread #general (assistant root): self starter");
+    expect(result.threadHistoryBody).toContain("allowed follow-up");
+    expect(result.threadHistoryBody).toContain("self starter");
+    expect(result.threadHistoryBody).toContain("Bot (this assistant) (assistant)");
+  });
+
+  it("issue #79338: bot DM confirmation root is included so reply has parent context", async () => {
+    const { result } = await resolveAllowlistedThreadContext({
+      repliesMessages: [
+        {
+          text: "Confirmed Saturday 12:30pm meeting with Alice",
+          bot_id: "B1",
+          ts: "100.000",
+        },
+        {
+          text: "actually it's Sunday 12:30 pm - apologize and correct",
+          user: "U1",
+          ts: "101.000",
+        },
+      ],
+      message: {
+        channel: "D123",
+        channel_type: "im",
+        text: "actually it's Sunday 12:30 pm - apologize and correct",
+        ts: "101.000",
+      },
+      threadStarter: {
+        text: "Confirmed Saturday 12:30pm meeting with Alice",
+        botId: "B1",
+        ts: "100.000",
+      },
+      roomLabel: "DM",
+      allowFromLower: [],
+      contextVisibilityMode: "all",
+    });
+
+    expect(result.threadHistoryBody).toContain("Confirmed Saturday 12:30pm meeting with Alice");
+    expect(result.threadHistoryBody).toContain("Bot (this assistant) (assistant)");
+    expect(result.threadHistoryBody).not.toContain(
+      "actually it's Sunday 12:30 pm - apologize and correct",
+    );
+    expect(result.threadLabel).toContain("Confirmed Saturday 12:30pm");
   });
 });

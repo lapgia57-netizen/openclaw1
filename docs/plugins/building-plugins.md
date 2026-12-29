@@ -1,103 +1,139 @@
 ---
-title: "Building Plugins"
-sidebarTitle: "Getting Started"
 summary: "Create your first OpenClaw plugin in minutes"
+title: "Building plugins"
+sidebarTitle: "Getting Started"
+doc-schema-version: 1
 read_when:
   - You want to create a new OpenClaw plugin
   - You need a quick-start for plugin development
-  - You are adding a new channel, provider, tool, or other capability to OpenClaw
+  - You are choosing between channel, provider, CLI backend, tool, or hook docs
 ---
 
-# Building Plugins
+Plugins extend OpenClaw without changing core. A plugin can add a messaging
+channel, model provider, local CLI backend, agent tool, hook, media provider,
+or another plugin-owned capability.
 
-Plugins extend OpenClaw with new capabilities: channels, model providers,
-speech, realtime transcription, realtime voice, media understanding, image
-generation, video generation, web fetch, web search, agent tools, or any
-combination.
+You do not need to add an external plugin to the OpenClaw repository. Publish
+the package to [ClawHub](/clawhub) and users install it with:
 
-You do not need to add your plugin to the OpenClaw repository. Publish to
-[ClawHub](/tools/clawhub) or npm and users install with
-`openclaw plugins install <package-name>`. OpenClaw tries ClawHub first and
-falls back to npm automatically.
+```bash
+openclaw plugins install <package-name>
+```
 
-## Prerequisites
+Package specs install from ClawHub by default. Use `npm:<package>` to install
+from npm, or `clawhub:<package>` to select ClawHub explicitly.
 
-- Node >= 22 and a package manager (npm or pnpm)
-- Familiarity with TypeScript (ESM)
-- For in-repo plugins: repository cloned and `pnpm install` done
+## Requirements
 
-## What kind of plugin?
+- All plugin APIs are [experimental](/plugins/sdk-overview#api-stability).
+  Pin your OpenClaw host version and test each version you declare compatible.
+- [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a WAL-reset-safe
+  linked SQLite library. Node 26 is recommended. For security, Node 24.24.0+
+  on 24.x or Node 26.15.1+ is strongly recommended.
+- `npm` or `pnpm`.
+- TypeScript ESM modules.
+- For in-repo bundled plugin work, clone the repository and run `pnpm install`.
+  Source-checkout plugin development is pnpm-only because OpenClaw discovers
+  bundled plugins from `extensions/*` workspace packages.
 
-<CardGroup cols={3}>
+## Choose the plugin shape
+
+<CardGroup cols={2}>
   <Card title="Channel plugin" icon="messages-square" href="/plugins/sdk-channel-plugins">
-    Connect OpenClaw to a messaging platform (Discord, IRC, etc.)
+    Connect OpenClaw to a messaging platform.
   </Card>
   <Card title="Provider plugin" icon="cpu" href="/plugins/sdk-provider-plugins">
-    Add a model provider (LLM, proxy, or custom endpoint)
+    Add a model, media, search, fetch, speech, or realtime provider.
   </Card>
-  <Card title="Tool / hook plugin" icon="wrench">
-    Register agent tools, event hooks, or services — continue below
+  <Card title="CLI backend plugin" icon="terminal" href="/plugins/cli-backend-plugins">
+    Run a local AI CLI through OpenClaw model fallback.
+  </Card>
+  <Card title="Tool plugin" icon="wrench" href="/plugins/tool-plugins">
+    Register agent tools.
+  </Card>
+  <Card title="Feature plugin" icon="panels-top-left" href="/plugins/feature-plugins">
+    Build typed operations, native pages, and Control UI replacements.
   </Card>
 </CardGroup>
 
-If a channel plugin is optional and may not be installed when onboarding/setup
-runs, use `createOptionalChannelSetupSurface(...)` from
-`openclaw/plugin-sdk/channel-setup`. It produces a setup adapter + wizard pair
-that advertises the install requirement and fails closed on real config writes
-until the plugin is installed.
+## Quickstart
 
-## Quick start: tool plugin
-
-This walkthrough creates a minimal plugin that registers an agent tool. Channel
-and provider plugins have dedicated guides linked above.
+Build a minimal plugin that registers one required agent tool.
 
 <Steps>
-  <Step title="Create the package and manifest">
+  <Step title="Create package metadata">
     <CodeGroup>
-    ```json package.json
-    {
-      "name": "@myorg/openclaw-my-plugin",
-      "version": "1.0.0",
-      "type": "module",
-      "openclaw": {
-        "extensions": ["./index.ts"],
-        "compat": {
-          "pluginApi": ">=2026.3.24-beta.2",
-          "minGatewayVersion": "2026.3.24-beta.2"
-        },
-        "build": {
-          "openclawVersion": "2026.3.24-beta.2",
-          "pluginSdkVersion": "2026.3.24-beta.2"
-        }
-      }
-    }
-    ```
 
-    ```json openclaw.plugin.json
-    {
-      "id": "my-plugin",
-      "name": "My Plugin",
-      "description": "Adds a custom tool to OpenClaw",
-      "configSchema": {
-        "type": "object",
-        "additionalProperties": false
-      }
+```json package.json
+{
+  "name": "@myorg/openclaw-my-plugin",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "typebox": "1.4.3"
+  },
+  "peerDependencies": {
+    "openclaw": ">=2026.3.24-beta.2"
+  },
+  "openclaw": {
+    "extensions": ["./index.ts"],
+    "compat": {
+      "pluginApi": ">=2026.3.24-beta.2",
+      "minGatewayVersion": "2026.3.24-beta.2"
+    },
+    "build": {
+      "openclawVersion": "2026.3.24-beta.2",
+      "pluginSdkVersion": "2026.3.24-beta.2"
     }
-    ```
+  }
+}
+```
+
+```json openclaw.plugin.json
+{
+  "id": "my-plugin",
+  "name": "My Plugin",
+  "description": "Adds a custom tool to OpenClaw",
+  "categories": ["other"],
+  "contracts": {
+    "tools": ["my_tool"]
+  },
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false
+  }
+}
+```
+
     </CodeGroup>
 
-    Every plugin needs a manifest, even with no config. See
-    [Manifest](/plugins/manifest) for the full schema. The canonical ClawHub
-    publish snippets live in `docs/snippets/plugin-publish/`.
+    Published external plugins should point runtime entries at built JavaScript
+    files. See [SDK entry points](/plugins/sdk-entrypoints) for the full entry
+    point contract.
+
+    Choose one [catalog category](/plugins/manifest#catalog-categories) for the
+    plugin's main user purpose. This generic example uses `other`.
+
+    Every plugin needs a manifest, even with no config. List every runtime tool in
+    `contracts.tools`. Set `activation.onStartup` intentionally; this example loads
+    on Gateway startup.
+
+    Installed plugins must also declare host-trusted surfaces:
+    `api.registerAgentToolResultMiddleware(...)` needs each target runtime listed in
+    `contracts.agentToolResultMiddleware`, and `api.registerTrustedToolPolicy(...)`
+    needs each policy id in `contracts.trustedToolPolicies`.
+
+    For every manifest field, see [Plugin manifest](/plugins/manifest).
 
   </Step>
 
-  <Step title="Write the entry point">
-
-    ```typescript
-    // index.ts
+  <Step title="Register the tool">
+    ```typescript index.ts
+    import { Type } from "typebox";
     import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-    import { Type } from "@sinclair/typebox";
 
     export default definePluginEntry({
       id: "my-plugin",
@@ -106,197 +142,290 @@ and provider plugins have dedicated guides linked above.
       register(api) {
         api.registerTool({
           name: "my_tool",
-          description: "Do a thing",
+          description: "Echo one input value",
           parameters: Type.Object({ input: Type.String() }),
+          outputSchema: Type.Object(
+            { input: Type.String() },
+            { additionalProperties: false },
+          ),
           async execute(_id, params) {
-            return { content: [{ type: "text", text: `Got: ${params.input}` }] };
+            const details = { input: params.input };
+            return {
+              content: [{ type: "text", text: `Got: ${params.input}` }],
+              details,
+            };
           },
         });
       },
     });
     ```
 
-    `definePluginEntry` is for non-channel plugins. For channels, use
-    `defineChannelPluginEntry` — see [Channel Plugins](/plugins/sdk-channel-plugins).
-    For full entry point options, see [Entry Points](/plugins/sdk-entrypoints).
+    Use `definePluginEntry` for non-channel plugins. Channel plugins use
+    `defineChannelPluginEntry` from `openclaw/plugin-sdk/core` instead.
 
   </Step>
 
-  <Step title="Test and publish">
-
-    **External plugins:** validate and publish with ClawHub, then install:
+  <Step title="Test the runtime">
+    For an installed or external plugin, inspect the loaded runtime:
 
     ```bash
-    clawhub package publish your-org/your-plugin --dry-run
-    clawhub package publish your-org/your-plugin
-    openclaw plugins install clawhub:@myorg/openclaw-my-plugin
+    openclaw plugins inspect my-plugin --runtime --json
     ```
 
-    OpenClaw also checks ClawHub before npm for bare package specs like
-    `@myorg/openclaw-my-plugin`.
+    If the plugin registers a CLI command, run that command too and confirm
+    output, for example `openclaw demo-plugin ping`.
 
-    **In-repo plugins:** place under the bundled plugin workspace tree — automatically discovered.
+    For a bundled plugin in this repository, run the closest targeted test:
 
     ```bash
-    pnpm test -- <bundled-plugin-root>/my-plugin/
+    pnpm test extensions/my-plugin/
+    pnpm check
+    ```
+
+  </Step>
+
+  <Step title="Test the package install">
+    Before publishing, test the same install shape users will get. Add a build step,
+    point runtime entries such as `openclaw.extensions` at built JavaScript like
+    `./dist/index.js`, and make sure `npm pack` includes that `dist/` output.
+    TypeScript source entries are only for source checkouts and local development.
+
+    Then pack the plugin and install the tarball with `npm-pack:`:
+
+    ```bash
+    npm pack --pack-destination /tmp
+    openclaw plugins install npm-pack:/tmp/<plugin-package>.tgz --force
+    openclaw plugins inspect my-plugin --runtime --json
+    ```
+
+    This catches missing runtime dependencies that source checkout testing can hide.
+    Put runtime imports in `dependencies` or `optionalDependencies`; `devDependencies`
+    are not installed.
+
+    A tarball or path install does not prove official trust. If your plugin relies on
+    trusted official status, also test a catalog-backed official install. See
+    [Plugin dependency resolution](/plugins/dependency-resolution).
+
+  </Step>
+
+  <Step title="Publish">
+    Publishing uses the separate `clawhub` CLI. Install and sign in first, then
+    validate the package before publishing:
+
+    ```bash
+    npm i -g clawhub
+    clawhub login
+    clawhub package publish your-org/your-plugin --dry-run
+    clawhub package publish your-org/your-plugin
+    ```
+
+  </Step>
+
+  <Step title="Install">
+    Install the published package through ClawHub:
+
+    ```bash
+    openclaw plugins install your-org/your-plugin
     ```
 
   </Step>
 </Steps>
 
-## Plugin capabilities
+## Add plugin artwork
 
-A single plugin can register any number of capabilities via the `api` object:
+Ship `assets/icon.png` for plugin identity in catalogs, settings, and install
+cards. Use a separate monochrome `assets/activity.svg` for compact tool calls
+in chat. Check the activity shape at 16 px in both light and dark themes; avoid
+a filled square behind the mark.
 
-| Capability             | Registration method                              | Detailed guide                                                                  |
-| ---------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------- |
-| Text inference (LLM)   | `api.registerProvider(...)`                      | [Provider Plugins](/plugins/sdk-provider-plugins)                               |
-| CLI inference backend  | `api.registerCliBackend(...)`                    | [CLI Backends](/gateway/cli-backends)                                           |
-| Channel / messaging    | `api.registerChannel(...)`                       | [Channel Plugins](/plugins/sdk-channel-plugins)                                 |
-| Speech (TTS/STT)       | `api.registerSpeechProvider(...)`                | [Provider Plugins](/plugins/sdk-provider-plugins#step-5-add-extra-capabilities) |
-| Realtime transcription | `api.registerRealtimeTranscriptionProvider(...)` | [Provider Plugins](/plugins/sdk-provider-plugins#step-5-add-extra-capabilities) |
-| Realtime voice         | `api.registerRealtimeVoiceProvider(...)`         | [Provider Plugins](/plugins/sdk-provider-plugins#step-5-add-extra-capabilities) |
-| Media understanding    | `api.registerMediaUnderstandingProvider(...)`    | [Provider Plugins](/plugins/sdk-provider-plugins#step-5-add-extra-capabilities) |
-| Image generation       | `api.registerImageGenerationProvider(...)`       | [Provider Plugins](/plugins/sdk-provider-plugins#step-5-add-extra-capabilities) |
-| Music generation       | `api.registerMusicGenerationProvider(...)`       | [Provider Plugins](/plugins/sdk-provider-plugins#step-5-add-extra-capabilities) |
-| Video generation       | `api.registerVideoGenerationProvider(...)`       | [Provider Plugins](/plugins/sdk-provider-plugins#step-5-add-extra-capabilities) |
-| Web fetch              | `api.registerWebFetchProvider(...)`              | [Provider Plugins](/plugins/sdk-provider-plugins#step-5-add-extra-capabilities) |
-| Web search             | `api.registerWebSearchProvider(...)`             | [Provider Plugins](/plugins/sdk-provider-plugins#step-5-add-extra-capabilities) |
-| Agent tools            | `api.registerTool(...)`                          | Below                                                                           |
-| Custom commands        | `api.registerCommand(...)`                       | [Entry Points](/plugins/sdk-entrypoints)                                        |
-| Event hooks            | `api.registerHook(...)`                          | [Entry Points](/plugins/sdk-entrypoints)                                        |
-| HTTP routes            | `api.registerHttpRoute(...)`                     | [Internals](/plugins/architecture#gateway-http-routes)                          |
-| CLI subcommands        | `api.registerCli(...)`                           | [Entry Points](/plugins/sdk-entrypoints)                                        |
+One activity icon covers the plugin. Add `assets/activity/<tool-name>.svg` only
+for tools that need a distinct shape, using their exact `tools.effective` IDs.
+Include the assets in your published package and verify their presence with
+`npm pack --dry-run`. See the [activity icon contract](/plugins/manifest/surfaces#inline-activity-icons)
+for supported SVG geometry, size bounds, and fallback behavior.
 
-For the full registration API, see [SDK Overview](/plugins/sdk-overview#registration-api).
+<a id="registering-agent-tools"></a>
 
-If your plugin registers custom gateway RPC methods, keep them on a
-plugin-specific prefix. Core admin namespaces (`config.*`,
-`exec.approvals.*`, `wizard.*`, `update.*`) stay reserved and always resolve to
-`operator.admin`, even if a plugin asks for a narrower scope.
+## Registering tools
 
-Hook guard semantics to keep in mind:
+Required tools are available whenever the plugin is enabled. Optional tools need
+explicit user opt-in before OpenClaw loads the plugin runtime.
 
-- `before_tool_call`: `{ block: true }` is terminal and stops lower-priority handlers.
-- `before_tool_call`: `{ block: false }` is treated as no decision.
-- `before_tool_call`: `{ requireApproval: true }` pauses agent execution and prompts the user for approval via the exec approval overlay, Telegram buttons, Discord interactions, or the `/approve` command on any channel.
-- `before_install`: `{ block: true }` is terminal and stops lower-priority handlers.
-- `before_install`: `{ block: false }` is treated as no decision.
-- `message_sending`: `{ cancel: true }` is terminal and stops lower-priority handlers.
-- `message_sending`: `{ cancel: false }` is treated as no decision.
+Every tool must also be declared in the plugin manifest:
 
-The `/approve` command handles both exec and plugin approvals with bounded fallback: when an exec approval id is not found, OpenClaw retries the same id through plugin approvals. Plugin approval forwarding can be configured independently via `approvals.plugin` in config.
+```json
+{
+  "contracts": {
+    "tools": ["workflow_tool"]
+  },
+  "toolMetadata": {
+    "workflow_tool": {
+      "optional": true
+    }
+  }
+}
+```
 
-If custom approval plumbing needs to detect that same bounded fallback case,
-prefer `isApprovalNotFoundError` from `openclaw/plugin-sdk/error-runtime`
-instead of matching approval-expiry strings manually.
-
-See [SDK Overview hook decision semantics](/plugins/sdk-overview#hook-decision-semantics) for details.
-
-## Registering agent tools
-
-Tools are typed functions the LLM can call. They can be required (always
-available) or optional (user opt-in):
+Register an optional tool with a factory:
 
 ```typescript
 register(api) {
-  // Required tool — always available
-  api.registerTool({
-    name: "my_tool",
-    description: "Do a thing",
-    parameters: Type.Object({ input: Type.String() }),
-    async execute(_id, params) {
-      return { content: [{ type: "text", text: params.input }] };
-    },
-  });
-
-  // Optional tool — user must add to allowlist
   api.registerTool(
-    {
+    (toolContext) => ({
       name: "workflow_tool",
       description: "Run a workflow",
       parameters: Type.Object({ pipeline: Type.String() }),
+      outputSchema: Type.Object(
+        { pipeline: Type.String() },
+        { additionalProperties: false },
+      ),
       async execute(_id, params) {
-        return { content: [{ type: "text", text: params.pipeline }] };
+        await toolContext.delivery?.send({
+          text: `Workflow started: ${params.pipeline}`,
+        });
+        return {
+          content: [{ type: "text", text: params.pipeline }],
+          details: { pipeline: params.pipeline },
+        };
       },
-    },
-    { optional: true },
+    }),
+    { name: "workflow_tool", optional: true },
   );
 }
 ```
 
-Users enable optional tools in config:
+`outputSchema` is optional. It describes the structured `details` value used by
+[Code Mode](/tools/code-mode) and [Tool Search](/tools/tool-search). Omit it for
+tools without a stable JSON result. See
+[Tool plugins](/plugins/tool-plugins#output-contracts) for the full contract.
+
+Users opt in with `tools.allow`:
 
 ```json5
 {
-  tools: { allow: ["workflow_tool"] },
+  tools: { allow: ["workflow_tool"] }, // or ["my-plugin"] for every tool from one plugin
 }
 ```
 
-- Tool names must not clash with core tools (conflicts are skipped)
-- Use `optional: true` for tools with side effects or extra binary requirements
-- Users can enable all tools from a plugin by adding the plugin id to `tools.allow`
+Use optional tools for side effects, unusual binaries, or capabilities that should not
+be exposed by default. Keep `toolMetadata.<tool>.optional: true` aligned with
+`api.registerTool(..., { optional: true })`. To ask for approval after the model selects
+a tool and before it runs, use
+[plugin permission requests](/plugins/plugin-permission-requests).
+
+`toolMetadata.<tool>.profiles` adds a tool to built-in profile allowlists, for example
+`"profiles": ["coding", "messaging"]`. Operator allowlists and deny rules still apply.
+
+A tool is skipped and reported in plugin diagnostics when its name conflicts with a core
+tool, or when it lacks a non-empty `name`, an `execute` function, or a `parameters`
+object.
+
+### Tool factory context
+
+A tool factory receives a trusted context object. All fields can be missing, so check
+before use.
+
+| Field                                                                    | Purpose                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `deliveryContext`, `nativeChannelId`, `requesterSenderId`                | Where the turn came from and who sent it.                                                                                                                                                                                |
+| `delivery?.send({ text, mediaUrl })`                                     | Send to the current conversation. Unavailable outside an active channel turn or when the channel uses Gateway-owned delivery. Expires when the turn ends. Local media follows the calling tool's room and sender policy. |
+| `resolveUserMessageExcerpt?.(excerpt)`                                   | Return the original wording of a quote from the current speaker's messages in this turn, or `undefined`. Whitespace and punctuation can differ, except between digits: `$1200` does not match `$1,200`.                  |
+| `activeModel`                                                            | `provider`, `modelId`, and `modelRef` of the active model. Informational only, not a security boundary.                                                                                                                  |
+| `hasAuthForProvider(providerId)`, `resolveApiKeyForProvider(providerId)` | Check or resolve the agent's provider credentials. Pass `{ credentialType: "oauth" }` (or `"api_key"`, `"token"`) to use only stored profiles of that type, with no fallback to environment variables or other types.    |
+| `assertCompleteResult?.(text)`                                           | Throw when the output would exceed the active model's direct output budget.                                                                                                                                              |
+
+Register a version 2 factory with `{ contextVersion: 2, create: (ctx) => tool }` to also
+receive:
+
+| Field            | Purpose                                                                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sandbox`        | `run({ argv })` executes a literal argument vector in the turn's sandbox. `workspaceDir` is a sandbox path, not a host path. `installedSkillRoots` lists the exposed skill directories.                             |
+| `modelExecution` | `run(selection, action)` checks the selection against the caller's model policy, then passes the effective model, agent, and abort signal to `action`. `cliEntryPath` is the running host installation's CLI entry. |
+
+A sensitive local tool should still require explicit plugin or operator opt-in, and refuse to
+run when `activeModel` is missing or unsuitable.
+
+`sandbox` and `modelExecution` grant no new permissions and stop working after the run or
+plugin closes. See the bundled [Auto Review tool](/tools/autoreview) for an example.
+
+### Workspace access
+
+Set `workspaceAccess` in the registration options to say when a tool needs the session
+workspace. `defineToolPlugin` accepts the same option on each tool definition.
+
+| Value             | Use when                                                                                                                |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `true` or omitted | The factory reads working files. OpenClaw prepares the workspace before it calls the factory or starts the model.       |
+| `"execute"`       | Only execution reads working files, so the model can start during checkout. This is the default for plain tool objects. |
+| `false`           | Neither the factory nor execution uses the workspace.                                                                   |
+
+### Prompt guidance
+
+To tell the model when and how to use a tool, set `promptGuidance` in the registration
+options and name the tools with `name` or `names`. OpenClaw adds the text to the system
+prompt only while one of those tools is callable. Prefer this to a `before_prompt_build`
+hook, which adds its text even when the tool is denied.
+
+```typescript
+api.registerTool(createWorkflowTool, {
+  name: "workflow_tool",
+  promptGuidance: "## Workflows\nUse `workflow_tool` for multi-step pipelines.",
+});
+```
 
 ## Import conventions
 
-Always import from focused `openclaw/plugin-sdk/<subpath>` paths:
+Import from focused SDK subpaths:
 
 ```typescript
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
-
-// Wrong: monolithic root (deprecated, will be removed)
-import { ... } from "openclaw/plugin-sdk";
 ```
 
-For the full subpath reference, see [SDK Overview](/plugins/sdk-overview).
+Within your plugin package, use local barrel files such as `api.ts` and
+`runtime-api.ts` for internal imports. Do not import your own plugin through an
+SDK path. Provider-specific helpers should stay in the provider package unless
+the interface is truly generic.
 
-Within your plugin, use local barrel files (`api.ts`, `runtime-api.ts`) for
-internal imports — never import your own plugin through its SDK path.
+Custom Gateway RPC methods are an advanced entry point. Keep them on a
+plugin-specific prefix; core admin namespaces such as `config.*`,
+`exec.approvals.*`, `operator.admin.*`, `wizard.*`, and `update.*` stay reserved
+and resolve to `operator.admin`. The
+`openclaw/plugin-sdk/gateway-method-runtime` bridge is reserved for authenticated
+plugin HTTP routes and registered RPC handlers that declare
+`contracts.gatewayMethodDispatch: ["authenticated-request"]`. It keeps the caller's
+identity and still checks the target method's required scopes.
 
-For provider plugins, keep provider-specific helpers in those package-root
-barrels unless the seam is truly generic. Current bundled examples:
+For the full import map, see [Plugin SDK overview](/plugins/sdk-overview).
 
-- Anthropic: Claude stream wrappers and `service_tier` / beta helpers
-- OpenAI: provider builders, default-model helpers, realtime providers
-- OpenRouter: provider builder plus onboarding/config helpers
-
-If a helper is only useful inside one bundled provider package, keep it on that
-package-root seam instead of promoting it into `openclaw/plugin-sdk/*`.
-
-Some generated `openclaw/plugin-sdk/<bundled-id>` helper seams still exist for
-bundled-plugin maintenance and compatibility, for example
-`plugin-sdk/feishu-setup` or `plugin-sdk/zalo-setup`. Treat those as reserved
-surfaces, not as the default pattern for new third-party plugins.
+Deprecated SDK fields carry TypeScript `@deprecated` annotations, which editors show as
+migration warnings. To enforce them at build time, enable a type-aware rule such as
+[`@typescript-eslint/no-deprecated`](https://typescript-eslint.io/rules/no-deprecated/).
+Oxlint cannot enforce them.
 
 ## Pre-submission checklist
 
 <Check>**package.json** has correct `openclaw` metadata</Check>
 <Check>**openclaw.plugin.json** manifest is present and valid</Check>
+<Check>Manifest declares `reload.turnHandover` if the plugin keeps no per-turn in-memory state ([Reload-safe plugins](/plugins/sdk-runtime#reload-safe-plugins))</Check>
 <Check>Entry point uses `defineChannelPluginEntry` or `definePluginEntry`</Check>
 <Check>All imports use focused `plugin-sdk/<subpath>` paths</Check>
 <Check>Internal imports use local modules, not SDK self-imports</Check>
-<Check>Tests pass (`pnpm test -- <bundled-plugin-root>/my-plugin/`)</Check>
+<Check>Tests pass (`pnpm test extensions/my-plugin/`)</Check>
 <Check>`pnpm check` passes (in-repo plugins)</Check>
 
-## Beta Release Testing
+## Test against beta releases
 
-1. Watch for GitHub release tags on [openclaw/openclaw](https://github.com/openclaw/openclaw/releases) and subscribe via `Watch` > `Releases`. Beta tags look like `v2026.3.N-beta.1`. You can also turn on notifications for the official OpenClaw X account [@openclaw](https://x.com/openclaw) for release announcements.
+1. Watch [openclaw/openclaw](https://github.com/openclaw/openclaw/releases) releases (`Watch` > `Releases`). Beta tags look like `v2026.3.N-beta.1`. You can also follow [@openclaw](https://x.com/openclaw) on X for release announcements.
 2. Test your plugin against the beta tag as soon as it appears. The window before stable is typically only a few hours.
-3. Post in your plugin's thread in the `plugin-forum` Discord channel after testing with either `all good` or what broke. If you do not have a thread yet, create one.
-4. If something breaks, open or update an issue titled `Beta blocker: <plugin-name> - <summary>` and apply the `beta-blocker` label. Put the issue link in your thread.
-5. Open a PR to `main` titled `fix(<plugin-id>): beta blocker - <summary>` and link the issue in both the PR and your Discord thread. Contributors cannot label PRs, so the title is the PR-side signal for maintainers and automation. Blockers with a PR get merged; blockers without one might ship anyway. Maintainers watch these threads during beta testing.
-6. Silence means green. If you miss the window, your fix likely lands in the next cycle.
+3. Post in your plugin's thread in the `plugin-forum` Discord channel ([OpenClaw Discord](https://openclaw.ai/discord?from=docs-plugins-building-plugins)) after testing, with either `all good` or what broke. Create a thread if you do not have one yet.
+4. If something breaks, open or update an issue titled `Beta blocker: <plugin-name> - <summary>` and apply the `beta-blocker` label. Link the issue in your thread.
+5. Open a PR to `main` titled `fix(<plugin-id>): beta blocker - <summary>` and link the issue in both the PR and your Discord thread. Contributors cannot label PRs, so the title is the PR-side signal for maintainers and automation. Blockers with a PR get merged; blockers without one might ship anyway.
+6. Silence means green. Missing the window usually means your fix lands in the next cycle.
 
 ## Next steps
 
 <CardGroup cols={2}>
-  <Card title="Channel Plugins" icon="messages-square" href="/plugins/sdk-channel-plugins">
-    Build a messaging channel plugin
-  </Card>
-  <Card title="Provider Plugins" icon="cpu" href="/plugins/sdk-provider-plugins">
-    Build a model provider plugin
-  </Card>
   <Card title="SDK Overview" icon="book-open" href="/plugins/sdk-overview">
     Import map and registration API reference
   </Card>
@@ -313,8 +442,8 @@ surfaces, not as the default pattern for new third-party plugins.
 
 ## Related
 
-- [Plugin Architecture](/plugins/architecture) — internal architecture deep dive
-- [SDK Overview](/plugins/sdk-overview) — Plugin SDK reference
-- [Manifest](/plugins/manifest) — plugin manifest format
-- [Channel Plugins](/plugins/sdk-channel-plugins) — building channel plugins
-- [Provider Plugins](/plugins/sdk-provider-plugins) — building provider plugins
+- [Plugin hooks](/plugins/hooks)
+- [Plugin architecture](/plugins/architecture)
+- [Plugin architecture internals](/plugins/architecture-internals)
+- [Plugin SDK subpaths](/plugins/sdk-subpaths)
+- [Manage plugins](/plugins/manage-plugins)

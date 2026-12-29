@@ -1,11 +1,9 @@
-import { vi } from "vitest";
-import { __testing as queueCleanupTesting } from "../auto-reply/reply/queue/cleanup.js";
+import { beforeEach, vi } from "vitest";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import type { MockFn } from "../test-utils/vitest-mock-fn.js";
-import { __testing as subagentAnnounceTesting } from "./subagent-announce.js";
-import { __testing as subagentControlTesting } from "./subagent-control.js";
+import { announceTesting as subagentAnnounceTesting } from "./subagents/announce/subagent-announce-overrides.test-support.js";
 
-export type LoadedConfig = ReturnType<(typeof import("../config/config.js"))["loadConfig"]>;
+type LoadedConfig = ReturnType<(typeof import("../config/config.js"))["getRuntimeConfig"]>;
 
 export const callGatewayMock: MockFn = vi.fn();
 
@@ -33,19 +31,13 @@ export function resetSubagentsConfigOverride() {
 }
 
 function applySharedSubagentTestDeps() {
-  subagentControlTesting.setDepsForTest({
-    callGateway: callGatewayForTest,
-  });
   subagentAnnounceTesting.setDepsForTest({
     callGateway: callGatewayForTest,
-    loadConfig: () => configOverride,
-  });
-  queueCleanupTesting.setDepsForTests({
-    resolveEmbeddedSessionLane: (key: string) => `session:${key.trim() || "main"}`,
+    getRuntimeConfig: () => configOverride,
   });
 }
 
-applySharedSubagentTestDeps();
+beforeEach(applySharedSubagentTestDeps);
 
 vi.mock("../gateway/call.js", () => ({
   callGateway: callGatewayForTest,
@@ -55,7 +47,7 @@ vi.mock("../config/config.js", async () => {
   const actual = await vi.importActual<typeof import("../config/config.js")>("../config/config.js");
   return {
     ...actual,
-    loadConfig: () => configOverride,
+    getRuntimeConfig: () => configOverride,
     resolveGatewayPort: () => 18789,
   };
 });

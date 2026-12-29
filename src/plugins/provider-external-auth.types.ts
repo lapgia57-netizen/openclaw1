@@ -8,13 +8,24 @@ export type ProviderResolveSyntheticAuthContext = {
   providerConfig?: ModelProviderConfig;
 };
 
+export type ProviderNativeAuthDisplay = {
+  kind: "subscription" | "api" | "native";
+  plan?: string;
+};
+
 export type ProviderSyntheticAuthResult = {
   apiKey: string;
   source: string;
-  mode: Exclude<ModelProviderAuthMode, "aws-sdk">;
+  mode: Exclude<ModelProviderAuthMode, "aws-sdk" | "none" | "native-command">;
+  expiresAt?: number;
+  nativeAuth?: {
+    runtime: string;
+    mode: "api-key" | "oauth" | "token";
+    display?: ProviderNativeAuthDisplay;
+  };
 };
 
-export type ProviderResolveExternalOAuthProfilesContext = {
+export type ProviderResolveExternalAuthProfilesContext = {
   config?: OpenClawConfig;
   agentDir?: string;
   workspaceDir?: string;
@@ -22,13 +33,15 @@ export type ProviderResolveExternalOAuthProfilesContext = {
   store: AuthProfileStore;
 };
 
-export type ProviderResolveExternalAuthProfilesContext =
-  ProviderResolveExternalOAuthProfilesContext;
-
-export type ProviderExternalOAuthProfile = {
+export type ProviderExternalAuthProfile = {
   profileId: string;
   credential: OAuthCredential;
   persistence?: "runtime-only" | "persisted";
 };
 
-export type ProviderExternalAuthProfile = ProviderExternalOAuthProfile;
+export type ProviderExternalAuthProfileResolver = (params: {
+  config?: OpenClawConfig;
+  workspaceDir?: string;
+  env?: NodeJS.ProcessEnv;
+  context: ProviderResolveExternalAuthProfilesContext;
+}) => ProviderExternalAuthProfile[];
