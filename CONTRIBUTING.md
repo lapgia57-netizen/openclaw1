@@ -1,325 +1,258 @@
-# Contributing to OpenClaw
+# Đóng góp cho OpenClaw
 
-Welcome to the lobster tank! 🦞
+Chào mừng đến với bể tôm hùm! 🦞
 
-## Quick Links
+## Liên kết nhanh
 
 - **GitHub:** https://github.com/openclaw/openclaw
-- **Vision:** [`VISION.md`](VISION.md)
-- **Support:** https://community.openclaw.ai/
+- **Tầm nhìn:** [`VISION.md`](VISION.md)
+- **Hỗ trợ:** https://community.openclaw.ai/
 - **Discord:** https://openclaw.ai/discord?from=github-openclaw-contributing
 - **X/Twitter:** [@openclaw](https://x.com/openclaw)
 
-## Maintainers
+## Đội ngũ duy trì (Maintainers)
 
-The current OpenClaw Foundation team and Core Maintainers are listed on the
-OpenClaw people page: https://www.openclaw.org/people
+Đội ngũ OpenClaw Foundation và các Core Maintainer hiện tại được liệt kê trên
+trang thành viên của OpenClaw: https://www.openclaw.org/people
 
-## How to Contribute
+## Cách đóng góp
 
-1. **Bugs & small fixes** → Open a PR, if the bug fails in real use or a maintainer accepted the issue. See [Fix problems people actually hit](#fix-problems-people-actually-hit).
-2. **New features / architecture** → Start a [GitHub Issue](https://github.com/openclaw/openclaw/issues/new/choose) or ask in Discord first. Most features are not accepted and should be third party plugins instead using our plugin SDK.
-3. **Refactor-only PRs** → Don't open a PR. We are not accepting refactor-only changes unless a maintainer explicitly asks for them as part of a concrete fix.
-4. **Test/CI-only PRs for known `main` failures** → Don't open a PR. The Maintainer team is already tracking those failures, and PRs that only tweak tests or CI to chase them will be closed unless they are required to validate a new fix.
-5. **Questions and setup help** → [Official OpenClaw support](https://community.openclaw.ai/)
+1. **Lỗi & bản sửa nhỏ** → Mở PR nếu lỗi xảy ra trong sử dụng thực tế hoặc maintainer đã chấp nhận issue. Xem [Sửa những vấn đề người dùng thực sự gặp phải](#fix-problems-people-actually-hit).
+2. **Tính năng mới / kiến trúc** → Mở [GitHub Issue](https://github.com/openclaw/openclaw/issues/new/choose) hoặc hỏi trên Discord trước. Hầu hết tính năng sẽ không được nhận vào lõi mà nên phát triển thành plugin bên thứ ba bằng plugin SDK của chúng tôi.
+3. **PR chỉ tái cấu trúc mã nguồn (refactor-only)** → Đừng mở PR. Chúng tôi không chấp nhận thay đổi chỉ để refactor trừ khi maintainer yêu cầu rõ ràng như một phần của bản sửa lỗi cụ thể.
+4. **PR chỉ sửa test/CI cho các lỗi `main` đã biết** → Đừng mở PR. Đội ngũ Maintainer đã theo dõi các lỗi đó, và những PR chỉ tinh chỉnh test hoặc CI để đuổi theo chúng sẽ bị đóng trừ khi cần thiết để xác thực bản sửa lỗi mới.
+5. **Câu hỏi và hỗ trợ cài đặt** → [Hỗ trợ chính thức của OpenClaw](https://community.openclaw.ai/)
 
-## Cloning
+## Clone mã nguồn
 
-For a development checkout, follow the [README development instructions](README.md#development).
-The clone includes the default branch’s full commit history. Git downloads older file contents when you need them.
+Để tạo bản checkout phát triển, hãy làm theo [hướng dẫn phát triển trong README](README.md#development).
+Bản clone bao gồm toàn bộ lịch sử commit của nhánh mặc định. Git sẽ tải nội dung tệp cũ hơn khi bạn cần.
 
-If you use the maintainer PR tools, follow the [workspace setup instructions](contributing/reference/scripts/pr-tooling.md#qualify-the-workspace-before-review).
+Nếu bạn sử dụng công cụ PR của maintainer, hãy làm theo [hướng dẫn thiết lập workspace](contributing/reference/scripts/pr-tooling.md#qualify-the-workspace-before-review).
 
-## Issue, PR, and Contact Routing
+## Định tuyến Issue, PR và liên hệ
 
-Start from this routing map before creating GitHub items:
+Hãy bắt đầu từ bảng định tuyến này trước khi tạo mục trên GitHub:
 
-| Situation                                                | Use                                                                                                              | Required evidence                                                                                                   |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| Product bug, regression, crash, or behavior defect       | [Bug report](https://github.com/openclaw/openclaw/issues/new?template=bug_report.yml)                            | Repro steps, expected vs actual behavior, version, OS, model/provider route when relevant, logs/screenshots, impact |
-| Documentation bug or missing/contradictory docs          | [Docs bug report](https://github.com/openclaw/openclaw/issues/new?template=docs_bug_report.yml)                  | Affected docs path or URL, verification steps, expected docs content, actual docs content, impact, evidence         |
-| New feature, architecture change, or product improvement | [Feature request](https://github.com/openclaw/openclaw/issues/new?template=feature_request.yml) or Discord first | Problem, proposed solution, alternatives, impact, examples or prior art                                             |
-| Onboarding, setup help, or general support question      | [Official OpenClaw support](https://community.openclaw.ai/)                                                      | Do not open a GitHub issue unless there is a concrete product defect or docs gap                                    |
-| Security vulnerability                                   | See [Report a Vulnerability](#report-a-vulnerability) below                                                      | Do not file public issues for private security reports                                                              |
-| PR for an existing or newly filed issue                  | Use the [PR template](.github/pull_request_template.md)                                                          | Visible `Closes #<issue>` or `Related: #<issue>`, problem, what changed and user impact                             |
+| Tình huống                                                | Sử dụng                                                                                                          | Bằng chứng bắt buộc                                                                                                     |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Lỗi sản phẩm, hồi quy (regression), sập (crash) hoặc lỗi hành vi | [Báo cáo lỗi](https://github.com/openclaw/openclaw/issues/new?template=bug_report.yml)                            | Các bước tái hiện, hành vi kỳ vọng vs thực tế, phiên bản, OS, model/provider route khi liên quan, log/ảnh chụp, tác động |
+| Lỗi tài liệu hoặc tài liệu thiếu/mâu thuẫn               | [Báo cáo lỗi tài liệu](https://github.com/openclaw/openclaw/issues/new?template=docs_bug_report.yml)              | Đường dẫn hoặc URL tài liệu bị ảnh hưởng, các bước xác minh, nội dung kỳ vọng, nội dung thực tế, tác động, bằng chứng   |
+| Tính năng mới, thay đổi kiến trúc hoặc cải tiến sản phẩm | [Yêu cầu tính năng](https://github.com/openclaw/openclaw/issues/new?template=feature_request.yml) hoặc Discord trước | Vấn đề, giải pháp đề xuất, phương án thay thế, tác động, ví dụ hoặc tiền lệ                                           |
+| Onboarding, hỗ trợ cài đặt hoặc câu hỏi hỗ trợ chung     | [Hỗ trợ chính thức của OpenClaw](https://community.openclaw.ai/)                                                  | Không mở GitHub issue trừ khi có lỗi sản phẩm cụ thể hoặc lỗ hổng tài liệu rõ ràng                                      |
+| Lỗ hổng bảo mật                                          | Xem [Báo cáo lỗ hổng](#report-a-vulnerability) bên dưới                                                           | Không mở issue công khai cho các báo cáo bảo mật riêng tư                                                               |
+| PR cho issue hiện có hoặc mới tạo                        | Dùng [PR template](.github/pull_request_template.md)                                                              | Ghi rõ `Closes #<issue>` hoặc `Related: #<issue>`, vấn đề, nội dung đã thay đổi và tác động tới người dùng              |
 
-For agent-authored or otherwise non-trivial work, create or reuse the issue first, then open the PR against it. Bugs and very small fixes may go straight to PR when they meet the rule below, but link any existing context and explain the change in your own words.
+Đối với công việc do agent thực hiện hoặc không tầm thường, hãy tạo hoặc dùng lại issue trước rồi mới mở PR tương ứng. Lỗi và bản sửa rất nhỏ có thể gửi PR trực tiếp nếu đáp ứng quy tắc bên dưới, nhưng hãy liên kết ngữ cảnh hiện có và giải thích thay đổi bằng lời của bạn.
 
-### Fix problems people actually hit
+### Sửa những vấn đề người dùng thực sự gặp phải
 
-A bug-fix PR needs one of:
+Một PR sửa lỗi cần một trong hai điều kiện sau:
 
-- **A real failure:** link an issue that describes what happened, or describe the affected version, steps and observed result yourself. If the issue already explains the failure, link it once and summarize the impact. Otherwise include or link redacted logs or output from the failing run.
-- **A maintainer-accepted issue:** for problems you can't show failing in a real run, such as ones found by reading code ("this could truncate an emoji", "this input is not validated"), open an issue and wait for a maintainer to accept it before opening the PR.
+- **Lỗi thực tế:** liên kết một issue mô tả điều đã xảy ra, hoặc tự mô tả phiên bản bị ảnh hưởng, các bước và kết quả quan sát được. Nếu issue đã giải thích lỗi, chỉ cần liên kết một lần và tóm tắt tác động. Nếu không, hãy đính kèm hoặc liên kết log/đầu ra đã che thông tin nhạy cảm từ lần chạy bị lỗi.
+- **Issue đã được maintainer chấp nhận:** với các vấn đề bạn không thể chứng minh lỗi khi chạy thực tế (ví dụ phát hiện khi đọc mã nguồn như "chỗ này có thể cắt mất emoji", "đầu vào này chưa được kiểm tra"), hãy mở issue và chờ maintainer chấp nhận trước khi mở PR.
 
-How you found the bug doesn't matter; whether it fails for real does. PRs with neither are closed without review, however correct the code is.
+Cách bạn tìm ra lỗi không quan trọng; việc nó có lỗi thực sự hay không mới quan trọng. Các PR không có một trong hai điều kiện trên sẽ bị đóng mà không được review, bất kể code có đúng đến đâu.
 
-Do not guess who to tag. Let issue forms, labels/automation, and `.github/CODEOWNERS` route the work. Mention a maintainer only when an owned path or documented responsibility is directly relevant and you need a decision; otherwise rely on normal review. For coordinated change sets, ask in **#clawtributors** before opening more than the PR limit.
+Đừng đoán xem cần tag ai. Hãy để biểu mẫu issue, nhãn/tự động hóa và `.github/CODEOWNERS` định tuyến công việc. Chỉ nhắc tên maintainer khi đường dẫn hoặc trách nhiệm được ghi chép trực tiếp liên quan và bạn cần quyết định; nếu không hãy dựa vào quy trình review thông thường. Với các bộ thay đổi phối hợp, hãy hỏi trong **#clawtributors** trước khi mở vượt quá giới hạn PR.
 
-## PR Limits
+## Giới hạn PR
 
-We cap at **20 open PRs per author**. If you exceed this, the `r: too-many-prs` label is added and your PR is auto-closed. This is a hard limit.
+Chúng tôi giới hạn tối đa **20 PR đang mở cho mỗi tác giả**. Nếu vượt quá, nhãn `r: too-many-prs` sẽ được gắn và PR của bạn sẽ tự động đóng. Đây là giới hạn cứng.
 
-For coordinated change sets that genuinely need more than 20 PRs, join the **#clawtributors** channel in Discord and talk to maintainers first.
+Đối với các bộ thay đổi phối hợp thực sự cần hơn 20 PR, hãy tham gia kênh **#clawtributors** trên Discord và trao đổi với maintainer trước.
 
-## Source dependencies
+## Phụ thuộc mã nguồn (Source dependencies)
 
-Run `pnpm install --frozen-lockfile` from the workspace root. Source checkouts use
-pnpm's isolated linker, which keeps dependencies in `node_modules/.pnpm` and links
-them into each workspace package. The workspace pins pnpm's project virtual store,
-so a user-level `virtualStoreType: global` setting does not apply to source
-checkouts; the build requires dependencies inside the checkout. On supported
-macOS volumes, this also lets pnpm reuse whole-package APFS clones instead of
-importing every file separately.
+Chạy `pnpm install --frozen-lockfile` từ thư mục gốc workspace. Bản checkout mã nguồn sử dụng
+trình liên kết cô lập (isolated linker) của pnpm, giữ phụ thuộc trong `node_modules/.pnpm` và liên kết
+chúng vào từng gói workspace. Workspace ghim kho ảo dự án của pnpm,
+nên thiết lập `virtualStoreType: global` cấp người dùng không áp dụng cho bản checkout mã nguồn;
+bản build yêu cầu phụ thuộc nằm trong checkout. Trên các ổ macOS được hỗ trợ,
+điều này cũng cho phép pnpm tái sử dụng APFS clone toàn bộ gói thay vì nhập từng tệp riêng lẻ.
 
-Installation also prepares Kysely declarations from the SQL schemas in `src/state`.
-The generated files live in ignored `.artifacts/kysely/`; build, typecheck,
-type-aware lint, and test entrypoints refresh them automatically, including after an install with
-`--ignore-scripts`. Unchanged inputs reuse the declarations without rewriting
-them. `pnpm db:kysely:check` checks schema projection and generator contracts.
-Sparse core, script, and root-test lint prepare only the available schemas and
-retire declarations for omitted schemas. Normal source generation, verification,
-and extension-boundary builds still require complete schemas.
+Quá trình cài đặt cũng chuẩn bị các khai báo Kysely từ SQL schema trong `src/state`.
+Các tệp sinh ra nằm trong thư mục bị bỏ qua `.artifacts/kysely/`; các entrypoint build, typecheck,
+lint có nhận biết kiểu và test sẽ tự động làm mới chúng, kể cả sau khi cài đặt với
+`--ignore-scripts`. Đầu vào không đổi sẽ tái sử dụng khai báo mà không ghi đè lại.
+`pnpm db:kysely:check` kiểm tra phép chiếu schema và hợp đồng generator.
+Lint thưa (sparse lint) cho core, script và root-test chỉ chuẩn bị các schema có sẵn và
+gỡ khai báo cho các schema bị lược bỏ. Việc sinh mã nguồn thông thường, xác minh
+và build ranh giới extension vẫn yêu cầu đầy đủ schema.
 
-Give each source checkout its own physical dependency installation. Tooling does
-not automatically link a missing `node_modules` to another checkout. Existing
-borrowed installs can still serve direct Node tooling. Normal pnpm install checks
-the checkout-root `node_modules`, the explicitly configured root module directory,
-and their `.pnpm` directories before reconciliation, refusing borrowed links there.
-Preserve that donor and create an independently owned install instead of removing
-or reinstalling through its link. Explicit hydrated module directories remain
-supported when the workspace link points to the configured physical directory.
-This admission check runs through `pnpm:devPreinstall`; `--ignore-scripts` skips
-it. The check does not lock paths against concurrent replacement, inspect every
-workspace package's dependencies, or validate every alternate pnpm directory setting.
+Hãy cung cấp cho mỗi bản checkout mã nguồn một bản cài đặt phụ thuộc vật lý riêng. Công cụ
+không tự động liên kết `node_modules` bị thiếu sang bản checkout khác. Các bản cài mượn sẵn có
+vẫn có thể phục vụ công cụ Node trực tiếp. `pnpm install` thông thường sẽ kiểm tra
+`node_modules` ở gốc checkout, thư mục module gốc được cấu hình rõ ràng
+và thư mục `.pnpm` của chúng trước khi đối chiếu, từ chối các liên kết mượn tại đó.
+Hãy giữ nguyên bản gốc (donor) đó và tạo bản cài độc lập thay vì xóa
+hoặc cài lại qua liên kết của nó. Các thư mục module đã cấp phát rõ ràng (hydrated) vẫn
+được hỗ trợ khi liên kết workspace trỏ tới thư mục vật lý đã cấu hình.
+Bước kiểm tra chấp nhận này chạy qua `pnpm:devPreinstall`; `--ignore-scripts` sẽ bỏ qua nó.
+Bước kiểm tra không khóa đường dẫn trước việc thay thế đồng thời, không kiểm tra phụ thuộc của
+từng gói workspace hay xác thực mọi thiết lập thư mục pnpm thay thế.
 
-When updating a checkout that used the hoisted layout, stop builds, tests, and
-watchers using that checkout's dependencies before running the install command.
-Do not change the linker while other jobs are using the same `node_modules`.
-Declare dependencies in the package that imports them; root tooling and tests
-must declare their own development dependencies rather than rely on hoisting.
+Khi cập nhật bản checkout trước đây dùng bố cục phẳng (hoisted layout), hãy dừng build, test và
+watcher đang sử dụng phụ thuộc của bản checkout đó trước khi chạy lệnh cài đặt.
+Không đổi linker khi các tiến trình khác đang dùng chung `node_modules`.
+Khai báo phụ thuộc ngay trong gói import chúng; công cụ gốc và test
+phải tự khai báo devDependencies thay vì dựa vào hoisting.
 
-## Before You PR
+## Trước khi mở PR
 
-- Use **Node 24.24.0+ LTS** or **Node 26.15.1+** for source checkouts. Compatible Node 24.16.0+ on 24.x and 26.1.0+ also work with safe SQLite, but warn about missing security patches. Older Node releases can truncate SQLite TEXT reads; Node 22, 23, and 25 are unsupported. See [Node install guidance](docs/install/node.md).
-- Local tests and `pnpm dev` use the pinned OpenClaw Bun fork. See [local development tools](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork) for supported platforms, automatic staging, runtime/tool overrides, and fallbacks, and [CI runtime selection](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#test-runtime-selection) for CI policy.
-- Test locally with your OpenClaw instance
-- An explicit maintainer repair-and-land request covers internal database scheduling, admission, and lifecycle decisions. The implementer owns the design and its verification. Get separate design acceptance when changing public contracts, schemas, durability, retention, or permissions; see the [database schema review checkpoint](docs/reference/database-schemas.md#review-checkpoint-for-material-changes).
-- Use the [PR template](.github/pull_request_template.md) as a guide. Write for maintainers and contributors who haven’t read the diff. Explain the problem, what changed and who it affects. Mention tradeoffs only when they help readers understand a decision.
-- Run the relevant checks before submitting. Leave routine results in CI. Include observations, limitations or screenshots that help readers assess the change. Keep private repository details, automated review reports and internal process notes out of the description.
+- Sử dụng **Node 24.24.0+ LTS** hoặc **Node 26.15.1+** cho bản checkout mã nguồn. Node 24.16.0+ trên nhánh 24.x và 26.1.0+ cũng hoạt động với SQLite an toàn, nhưng sẽ cảnh báo thiếu bản vá bảo mật. Các bản Node cũ hơn có thể cắt ngắn dữ liệu đọc SQLite TEXT; Node 22, 23 và 25 không được hỗ trợ. Xem [hướng dẫn cài đặt Node](docs/install/node.md).
+- Test cục bộ và `pnpm dev` sử dụng bản fork OpenClaw Bun được ghim. Xem [công cụ phát triển cục bộ](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork) để biết nền tảng được hỗ trợ, staging tự động, ghi đè runtime/công cụ và phương án dự phòng, cùng [lựa chọn runtime CI](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#test-runtime-selection) cho chính sách CI.
+- Kiểm thử cục bộ bằng phiên bản OpenClaw của bạn.
+- Một yêu cầu sửa-và-merge (repair-and-land) rõ ràng từ maintainer bao gồm các quyết định nội bộ về lập lịch cơ sở dữ liệu, chấp nhận và vòng đời. Người triển khai chịu trách nhiệm thiết kế và xác minh. Cần chấp thuận thiết kế riêng khi thay đổi hợp đồng công khai, schema, tính bền vững (durability), lưu giữ (retention) hoặc quyền hạn; xem [điểm kiểm tra review schema cơ sở dữ liệu](docs/reference/database-schemas.md#review-checkpoint-for-material-changes).
+- Dùng [PR template](.github/pull_request_template.md) làm hướng dẫn. Viết cho maintainer và người đóng góp chưa đọc diff. Giải thích vấn đề, nội dung đã thay đổi và ai bị ảnh hưởng. Chỉ đề cập sự đánh đổi (tradeoff) khi nó giúp người đọc hiểu quyết định.
+- Chạy các kiểm tra liên quan trước khi gửi. Để kết quả thường lệ cho CI. Đính kèm quan sát, hạn chế hoặc ảnh chụp màn hình giúp người đọc đánh giá thay đổi. Không đưa chi tiết kho mã nguồn riêng tư, báo cáo review tự động và ghi chú quy trình nội bộ vào mô tả.
 
-  Internal-only example:
-  - **What Problem This Solves** — Release operators open each job log to find which package failed.
-  - **What Changed** — The release check now names the failed package in the job summary.
-  - **User Impact** — Operators can go straight to the relevant log. This doesn’t affect people running OpenClaw.
+  Ví dụ chỉ dành cho nội bộ:
+  - **Vấn đề được giải quyết** — Người vận hành bản phát hành phải mở từng log công việc để tìm gói bị lỗi.
+  - **Nội dung thay đổi** — Bước kiểm tra phát hành giờ nêu tên gói bị lỗi ngay trong bản tóm tắt công việc.
+  - **Tác động tới người dùng** — Người vận hành có thể mở thẳng log liên quan. Thay đổi không ảnh hưởng người dùng chạy OpenClaw.
 
-- When a review uncovers missing context, update the description so future readers can understand the change without following the discussion.
-- Keep PRs takeover-ready: open them from a branch maintainers can push to. For fork PRs, leave GitHub's **Allow edits by maintainers** option enabled so maintainers can finish urgent fixes or merge prep when needed. GitHub offers this option only on forks owned by a personal account, so open PRs from a personal fork rather than an organization-owned fork. If GitHub shows **Allow edits and access to secrets by maintainers**, enable it only when that workflow/secrets access is acceptable and say so in the PR.
-- Do not edit the generated `CHANGELOG.md` index or release-owned `CHANGELOG/**` entries and contribution records in normal PRs or at merge. Initial changelogs are generated at release time from merged PRs and commits; keep release-note context in PR bodies or commit messages until then. Explicit release-docs publication changes follow the [release artifact procedure](.agents/skills/openclaw-changelog-update/SKILL.md#post-release-docs-mirrors).
-- Run focused tests for touched code (`pnpm test <file> --maxWorkers=1`) and targeted typecheck, lint, and format checks. Build when the change affects build output or package boundaries. Open a ready PR once required builds and focused proof pass; PR CI runs the full suite. When build capacity is unavailable, follow the [draft/CI proof policy](.agents/skills/openclaw-testing/SKILL.md#proof-policy) before publication. A draft does not waive the build.
-- When adding a maintained standalone command or dynamically loaded child, keep Knip's graph aligned with the real execution path. A command invoked by a package script, workflow, Docker scenario, or documentation—or a child executed as a spawned, preloaded, or worker process entrypoint through an exact path—is an exact Knip entry (`repositoryScriptEntries` in `config/knip.config.ts` for root repository scripts). When a child is instead reached as a computed module edge from a parent, use the existing source-derived consumer projection that owns that edge, such as `config/knip-dynamic-consumers.mjs` for root scripts; do not declare the child as an independent root solely to suppress a finding or mask it with an ignore or wildcard. Run `pnpm deadcode:unused-files` on the exact candidate; `pnpm check:changed` and [ordinary PR CI](contributing/ci/scope-and-routing/selection.md#pr-vs-hourly-vs-release) do not run this unused-file proof. If unrelated existing findings keep the aggregate scan red, verify and report whether your owned paths appear rather than calling the aggregate a pass.
-- After PR CI fails, classify the failures with `pnpm test:ci-failed <pr>`. Follow [CI failure handling](.agents/skills/openclaw-testing/SKILL.md#ci-failures) for permitted hosts, targeted reruns and pre-existing failures.
-- For iterative local commits after running equivalent targeted validation for the touched surface, `git commit --no-verify` skips commit hooks.
-- For extension/plugin changes, run the fast local lane first:
+- Khi review phát hiện thiếu ngữ cảnh, hãy cập nhật mô tả để người đọc sau này hiểu thay đổi mà không cần lần theo toàn bộ thảo luận.
+- Giữ PR sẵn sàng để tiếp quản (takeover-ready): mở PR từ nhánh mà maintainer có thể push vào. Với PR từ fork, hãy bật tùy chọn **Allow edits by maintainers** trên GitHub để maintainer có thể hoàn tất bản sửa khẩn hoặc chuẩn bị merge khi cần. GitHub chỉ cung cấp tùy chọn này trên fork thuộc tài khoản cá nhân, vì vậy hãy mở PR từ fork cá nhân thay vì fork của tổ chức. Nếu GitHub hiển thị **Allow edits and access to secrets by maintainers**, chỉ bật khi bạn chấp nhận quyền truy cập workflow/secret đó và ghi rõ trong PR.
+- Không chỉnh sửa chỉ mục `CHANGELOG.md` được sinh tự động hoặc các mục `CHANGELOG/**` và bản ghi đóng góp thuộc về phát hành trong các PR thông thường hoặc khi merge. Changelog ban đầu được sinh lúc phát hành từ các PR và commit đã merge; hãy giữ ngữ cảnh ghi chú phát hành trong thân PR hoặc thông điệp commit cho đến lúc đó. Các thay đổi công bố tài liệu phát hành tường minh tuân theo [quy trình release artifact](.agents/skills/openclaw-changelog-update/SKILL.md#post-release-docs-mirrors).
+- Chạy test tập trung cho mã nguồn đã sửa (`pnpm test <file> --maxWorkers=1`) cùng typecheck, lint và format có mục tiêu. Build khi thay đổi ảnh hưởng đầu ra build hoặc ranh giới gói. Mở PR ở trạng thái ready khi các bản build bắt buộc và bằng chứng tập trung đã đạt; PR CI sẽ chạy toàn bộ bộ test. Khi không có năng lực build, hãy làm theo [chính sách bằng chứng draft/CI](.agents/skills/openclaw-testing/SKILL.md#proof-policy) trước khi công bố. Trạng thái draft không miễn trừ việc build.
+- Khi thêm lệnh độc lập được duy trì hoặc tiến trình con nạp động, hãy giữ đồ thị Knip khớp với đường dẫn thực thi thật. Một lệnh được gọi bởi package script, workflow, kịch bản Docker hoặc tài liệu — hoặc tiến trình con chạy dạng spawned, preloaded hay worker entrypoint qua đường dẫn chính xác — là một mục Knip chính xác (`repositoryScriptEntries` trong `config/knip.config.ts` đối với script gốc của kho mã nguồn). Khi tiến trình con được tiếp cận qua cạnh module tính toán từ cha, hãy dùng phép chiếu consumer bắt nguồn từ mã nguồn hiện có sở hữu cạnh đó, chẳng hạn `config/knip-dynamic-consumers.mjs` cho script gốc; không khai báo tiến trình con làm root độc lập chỉ để tắt cảnh báo hay che giấu bằng ignore/wildcard. Chạy `pnpm deadcode:unused-files` trên đúng ứng viên; `pnpm check:changed` và [PR CI thông thường](contributing/ci/scope-and-routing/selection.md#pr-vs-hourly-vs-release) không chạy kiểm chứng tệp thừa này. Nếu các phát hiện sẵn có không liên quan làm bản quét tổng thể bị đỏ, hãy xác minh và báo cáo liệu đường dẫn của bạn có xuất hiện hay không thay vì gọi tổng thể là đạt.
+- Sau khi PR CI thất bại, phân loại lỗi bằng `pnpm test:ci-failed <pr>`. Làm theo [xử lý lỗi CI](.agents/skills/openclaw-testing/SKILL.md#ci-failures) đối với host được phép, chạy lại có mục tiêu và lỗi tồn tại sẵn.
+- Với các commit cục bộ lặp lại sau khi đã chạy kiểm chứng tương đương cho bề mặt bị ảnh hưởng, `git commit --no-verify` sẽ bỏ qua commit hook.
+- Đối với thay đổi extension/plugin, chạy lane cục bộ nhanh trước:
   - `pnpm test:extension <extension-name>`
-  - `pnpm test:extension --list` to see valid extension ids
-  - If you changed shared plugin or channel surfaces, run `pnpm test:contracts`
-  - For targeted shared-surface work, use `pnpm test:contracts:channels` or `pnpm test:contracts:plugins`
-  - These commands also cover the shared integration/smoke files that the default unit lane skips
-  - For broader runtime changes, select focused tests that cover the touched contracts; PR CI runs the wider lanes (`pnpm test:extensions`, `pnpm test:channels`, or `pnpm test`) before landing
-- If you changed how shared code imports bundled plugins, run the relevant check:
-  - `pnpm lint:plugins:no-extension-imports` for bundled-plugin imports in `src/plugins/**` or imports of Skill Workshop from core, the UI, or packages.
-  - `node --import ./scripts/tsx.mjs scripts/check-test-helper-extension-import-boundary.mts --json` for `test/helpers/**` and `src/channels/plugins/contracts/test-helpers/**`.
-- Shared test helpers must use `src/test-utils/bundled-plugin-public-surface.ts` instead of repo-relative `extensions/**` imports. Keep plugin-local deep mocks inside the owning bundled plugin package.
-- Local review is strongly encouraged for contributors: use autoreview or optional local ClawSweeper. Follow the [local review route](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md#local-review-before-a-pr) for public setup, maintainer requirements, and review evidence. Address actionable findings before asking for review.
-- Do not submit refactor-only PRs unless a maintainer explicitly requested that refactor for an active fix or deliverable.
-- Do not submit test or CI-config fixes for failures already red on `main` CI. If a failure is already visible in the [main branch CI runs](https://github.com/openclaw/openclaw/actions), it's a known issue the Maintainer team is tracking, and a PR that only addresses those failures will be closed automatically. If you spot a _new_ regression not yet shown in main CI, report it as an issue first.
-- Do not submit test-only PRs that just try to make known `main` CI failures pass. Test changes are acceptable when they are required to validate a new fix or cover new behavior in the same PR.
-- Check that CI checks pass
-- Keep PRs focused (one thing per PR; do not mix unrelated concerns)
-- Describe what & why
-- **Make visual changes easy to review** — follow the [PR visual-proof standard](.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof) for visible clean and annotated before/after comparisons of the affected web or native UI.
-- Use American English spelling and grammar in code, comments, docs, and UI strings
+  - `pnpm test:extension --list` để xem id extension hợp lệ
+  - Nếu bạn thay đổi bề mặt plugin hoặc kênh dùng chung, chạy `pnpm test:contracts`
+  - Với công việc nhắm mục tiêu trên bề mặt dùng chung, dùng `pnpm test:contracts:channels` hoặc `pnpm test:contracts:plugins`
+  - Các lệnh này cũng bao phủ các tệp integration/smoke dùng chung mà lane unit mặc định bỏ qua
+  - Với thay đổi runtime rộng hơn, chọn các test tập trung bao phủ hợp đồng bị ảnh hưởng; PR CI chạy các lane rộng hơn (`pnpm test:extensions`, `pnpm test:channels`, hoặc `pnpm test`) trước khi land
+- Nếu bạn thay đổi cách mã dùng chung import plugin đi kèm (bundled plugins), hãy chạy kiểm tra tương ứng:
+  - `pnpm lint:plugins:no-extension-imports` cho import bundled-plugin trong `src/plugins/**` hoặc import Skill Workshop từ core, UI hoặc packages.
+  - `node --import ./scripts/tsx.mjs scripts/check-test-helper-extension-import-boundary.mts --json` cho `test/helpers/**` và `src/channels/plugins/contracts/test-helpers/**`.
+- Các test helper dùng chung phải sử dụng `src/test-utils/bundled-plugin-public-surface.ts` thay vì import đường dẫn tương đối `extensions/**`. Giữ deep mock cục bộ của plugin bên trong gói bundled plugin sở hữu nó.
+- Review cục bộ được khuyến khích mạnh cho người đóng góp: dùng autoreview hoặc ClawSweeper cục bộ tùy chọn. Làm theo [lộ trình review cục bộ](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md#local-review-before-a-pr) để biết cách thiết lập công khai, yêu cầu từ maintainer và bằng chứng review. Xử lý các phát hiện có thể hành động trước khi yêu cầu review.
+- Không gửi PR chỉ tái cấu trúc mã nguồn (refactor-only) trừ khi maintainer yêu cầu rõ ràng cho bản sửa hoặc sản phẩm bàn giao đang hoạt động.
+- Không gửi bản sửa test hoặc cấu hình CI cho các lỗi đã đỏ sẵn trên `main` CI. Nếu lỗi đã hiển thị trong [các lượt chạy CI nhánh main](https://github.com/openclaw/openclaw/actions), đó là vấn đề đã biết mà đội ngũ Maintainer đang theo dõi và PR chỉ xử lý lỗi đó sẽ tự động bị đóng. Nếu bạn phát hiện hồi quy _mới_ chưa xuất hiện trên main CI, hãy báo cáo thành issue trước.
+- Không gửi PR chỉ sửa test nhằm làm xanh các lỗi `main` CI đã biết. Thay đổi test được chấp nhận khi cần để xác thực bản sửa lỗi mới hoặc bao phủ hành vi mới trong cùng PR.
+- Kiểm tra đảm bảo các bài kiểm tra CI đều đạt.
+- Giữ PR tập trung (một việc trên mỗi PR; không trộn các mối quan tâm không liên quan).
+- Mô tả rõ làm gì & tại sao.
+- **Giúp thay đổi giao diện dễ review** — làm theo [tiêu chuẩn bằng chứng hình ảnh PR](.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof) để cung cấp so sánh trước/sau rõ ràng và có chú thích cho web hoặc native UI bị ảnh hưởng.
+- Sử dụng chính tả và ngữ pháp tiếng Anh Mỹ trong mã nguồn, comment, tài liệu và chuỗi giao diện.
 
-## Security-sensitive changes
+## Thay đổi nhạy cảm về bảo mật
 
-Changes to authentication, credentials, secret handling, sandboxing, or execution
-permissions receive a security-review notice with the affected files and review
-guidance. For sensitive product changes, a PR author with a GitHub user account and
-repository `maintain` or `admin` access needs no additional security approval.
-Other authors need a command comment from a user with either role. Dependency
-changes generally require a repository admin or an active member of
-`@openclaw/openclaw-secops`, either as the PR author or as the command approver:
+Các thay đổi đối với xác thực, thông tin đăng nhập, xử lý bí mật (secret), sandbox hoặc quyền thực thi
+sẽ nhận thông báo review bảo mật kèm danh sách tệp bị ảnh hưởng và hướng dẫn review.
+Đối với thay đổi sản phẩm nhạy cảm, tác giả PR có tài khoản người dùng GitHub và
+quyền `maintain` hoặc `admin` trên kho mã nguồn không cần phê duyệt bảo mật bổ sung.
+Tác giả khác cần bình luận lệnh từ người dùng có một trong hai vai trò đó. Thay đổi phụ thuộc (dependency)
+thường yêu cầu quản trị viên kho mã nguồn hoặc thành viên đang hoạt động của
+`@openclaw/openclaw-secops`, với tư cách tác giả PR hoặc người phê duyệt lệnh:
 
-- `/allow-security-sensitive-change` for sensitive product changes.
-- `/allow-dependencies-change` from a repository admin or SecOps member for dependency changes that require approval.
+- `/allow-security-sensitive-change` cho các thay đổi sản phẩm nhạy cảm.
+- `/allow-dependencies-change` từ admin kho mã nguồn hoặc thành viên SecOps cho thay đổi phụ thuộc cần phê duyệt.
 
-Maintain authors also qualify when all dependency-sensitive edits update, remove,
-or reuse existing direct dependencies, update existing workspace override
-versions, remove patches, update companion lockfiles, or align release-manifest
-versions. Reuse can cross existing manifests and dependency sections when the same
-declared package and source exist at the PR merge base. Override selectors and
-package sources must stay unchanged. Patch removals must preserve retained
-registrations and may delete their now-unreferenced patch files.
-New packages, override additions/removals or selector changes, dependency source
-changes, patch additions or edits, and other workspace policy changes still require
-admin or SecOps approval.
-All versions of controlled `@openclaw/*` packages are exempt from the release-age
-cooldown; third-party dependencies retain it. This exemption does not let
-Maintain commenters approve another author's dependencies. See the
-[exact dependency-review scope](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#security-review-checks).
+Tác giả có quyền Maintain cũng đủ điều kiện khi mọi chỉnh sửa nhạy cảm về phụ thuộc chỉ cập nhật, xóa
+hoặc tái sử dụng phụ thuộc trực tiếp hiện có, cập nhật phiên bản override hiện có của workspace,
+xóa patch, cập nhật lockfile đi kèm hoặc căn chỉnh phiên bản release-manifest.
+Việc tái sử dụng có thể vượt qua các manifest và mục phụ thuộc hiện có khi cùng một gói và nguồn đã khai báo
+tồn tại ở PR merge base. Bộ chọn override và nguồn gói phải giữ nguyên. Xóa patch phải bảo toàn các đăng ký còn giữ lại
+và có thể xóa tệp patch không còn được tham chiếu.
+Gói mới, thêm/xóa override hoặc thay đổi bộ chọn, đổi nguồn phụ thuộc, thêm/sửa patch và các thay đổi chính sách workspace khác vẫn yêu cầu
+phê duyệt từ admin hoặc SecOps.
+Tất cả phiên bản của gói `@openclaw/*` được kiểm soát đều được miễn thời gian chờ phát hành (release-age cooldown); phụ thuộc bên thứ ba vẫn giữ nguyên. Miễn trừ này không cho phép
+người bình luận quyền Maintain phê duyệt phụ thuộc của tác giả khác. Xem
+[phạm vi review phụ thuộc chính xác](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#security-review-checks).
 
-Wait for the guard notice to show the current PR commit, then post the applicable
-command on its own line in a new PR comment. Use only command lines in that
-comment. If both guards require approval, post both commands; they can be on
-separate lines in one comment. A later push requires a new comment after the
-notices update. Editing an older comment does
-not grant fresh approval. Deleting the comment or removing a command revokes that
-command's approval. Normal GitHub **Approve** reviews and labels do not satisfy
-these command requirements.
+Chờ thông báo bảo vệ hiển thị commit PR hiện tại, sau đó đăng lệnh áp dụng trên một dòng riêng trong bình luận PR mới. Chỉ dùng các dòng lệnh trong bình luận đó.
+Nếu cả hai lớp bảo vệ đều yêu cầu phê duyệt, hãy đăng cả hai lệnh trên các dòng riêng trong một bình luận.
+Lần push sau yêu cầu bình luận mới sau khi thông báo cập nhật. Chỉnh sửa bình luận cũ không cấp phê duyệt mới. Xóa bình luận hoặc xóa lệnh sẽ thu hồi phê duyệt của lệnh đó. Các lượt **Approve** thông thường và nhãn trên GitHub không đáp ứng yêu cầu lệnh này.
 
-PR updates, approval comment events, and CI completion run security review
-automatically. Approval comments update the review result without rerunning the
-test suite. Missing approval fails the check. Automation using a GitHub user
-account follows the same guard-specific authority checks; GitHub App bot identities do not qualify.
-Open PRs targeting the same branch must have distinct head commits. GitHub shares
-commit statuses across PRs, so duplicate heads block security approval. Close the
-duplicate PR or push a distinct commit; security review evaluates automatically.
+Cập nhật PR, sự kiện bình luận phê duyệt và hoàn tất CI sẽ tự động chạy review bảo mật. Bình luận phê duyệt cập nhật kết quả review mà không chạy lại bộ test. Thiếu phê duyệt sẽ làm kiểm tra thất bại. Tự động hóa dùng tài khoản người dùng GitHub tuân theo cùng quy tắc thẩm quyền; danh tính bot GitHub App không đủ điều kiện.
+Các PR đang mở nhắm cùng nhánh phải có head commit khác nhau. GitHub chia sẻ trạng thái commit giữa các PR nên trùng head sẽ chặn phê duyệt bảo mật. Hãy đóng PR trùng hoặc push commit khác biệt; review bảo mật sẽ tự động đánh giá lại.
 
-The human-readable [security review policy](.github/security-review-policy.yml)
-lists sensitive product categories, review guidance, exclusions, and dependency
-paths. Changes to that inventory require SecOps approval.
+Tài liệu [chính sách review bảo mật](.github/security-review-policy.yml) dễ đọc liệt kê các danh mục sản phẩm nhạy cảm, hướng dẫn review, ngoại lệ và đường dẫn phụ thuộc. Thay đổi danh mục đó yêu cầu phê duyệt của SecOps.
 
-Security policy, CodeQL, and the security-review enforcement files listed in
-[CODEOWNERS](.github/CODEOWNERS) require an independent
-`@openclaw/openclaw-secops` approval, including on maintainer-authored PRs. A
-maintainer approval of product code does not replace that code-owner requirement.
-Normal project review and release-owner requirements still apply.
-The existing maintainer CI bypass can override a missing command approval, but
-does not bypass the separate code-owner review requirement.
+Chính sách bảo mật, CodeQL và các tệp thực thi review bảo mật được liệt kê trong
+[CODEOWNERS](.github/CODEOWNERS) yêu cầu phê duyệt độc lập từ
+`@openclaw/openclaw-secops`, kể cả trên PR do maintainer viết. Phê duyệt của maintainer với mã sản phẩm không thay thế yêu cầu code-owner đó.
+Các yêu cầu review dự án thông thường và release-owner vẫn áp dụng.
+Cơ chế vượt qua CI hiện có của maintainer có thể ghi đè việc thiếu phê duyệt lệnh nhưng không vượt qua yêu cầu review code-owner riêng biệt.
 
-See [security review checks](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#security-review-checks)
-for check behavior and enforcement setup.
+Xem [kiểm tra review bảo mật](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#security-review-checks)
+để biết hành vi kiểm tra và thiết lập thực thi.
 
-## Local commit hook
+## Commit hook cục bộ
 
-`pnpm format` and the formatting hook share the [local development tool selector](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork).
-Use `OPENCLAW_FORMAT_TOOL=oxfmt pnpm format` to force oxfmt. The linked reference
-covers the pinned fork, supported platforms, overrides, fallbacks, and CI parity.
-Dedicated artifact formatters are listed in the [formatter caller inventory](scripts/README.md#formatting-and-lint-selection).
+`pnpm format` và hook định dạng dùng chung [bộ chọn công cụ phát triển cục bộ](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork).
+Dùng `OPENCLAW_FORMAT_TOOL=oxfmt pnpm format` để ép dùng oxfmt. Tài liệu liên kết
+bao gồm bản fork được ghim, nền tảng hỗ trợ, ghi đè, dự phòng và tính tương đồng với CI.
+Các bộ định dạng artifact chuyên dụng được liệt kê trong [danh mục caller định dạng](scripts/README.md#formatting-and-lint-selection).
 
-Outside CI, the normal `pnpm install` setup enables the repository's pre-commit
-formatting hook when `core.hooksPath` is unset. Existing hook selections, including
-an explicitly empty value, are preserved. Git scopes initialization to the current
-checkout. With multiple worktrees, automatic setup requires `extensions.worktreeConfig`;
-otherwise Git reports a warning and installation continues without changing hook
-settings. The repository owner can enable per-worktree configuration following
-[Git's configuration guidance](https://git-scm.com/docs/git-worktree#_configuration_file).
+Bên ngoài CI, thiết lập `pnpm install` thông thường sẽ bật hook định dạng pre-commit của kho mã nguồn khi `core.hooksPath` chưa được đặt. Các lựa chọn hook hiện có, kể cả giá trị rỗng tường minh, đều được giữ nguyên. Git giới hạn việc khởi tạo trong bản checkout hiện tại. Với nhiều worktree, thiết lập tự động yêu cầu `extensions.worktreeConfig`; nếu không Git sẽ báo cảnh báo và cài đặt vẫn tiếp tục mà không đổi thiết lập hook. Chủ kho mã nguồn có thể bật cấu hình theo từng worktree theo [hướng dẫn cấu hình của Git](https://git-scm.com/docs/git-worktree#_configuration_file).
 
-The hook's optional content guard reads a private UTF-8 file selected by
-the native Git setting `hooks.blockedLiteralsFile`. Keep one literal per nonempty
-line in a file outside the checkout, such as
-`~/.config/openclaw/blocked-literals.txt`, then configure this checkout:
+Trình bảo vệ nội dung tùy chọn của hook đọc một tệp UTF-8 riêng tư được chọn bởi
+thiết lập Git gốc `hooks.blockedLiteralsFile`. Đặt mỗi chuỗi literal trên một dòng không rỗng trong một tệp nằm ngoài checkout, chẳng hạn
+`~/.config/openclaw/blocked-literals.txt`, sau đó cấu hình bản checkout này:
 
 ```bash
 git config --local hooks.blockedLiteralsFile "$HOME/.config/openclaw/blocked-literals.txt"
-```
 
-Git metadata is another safe untracked location for the private file. Never put
-private rule contents in tracked files or PRs. With no setting, the content guard
-is disabled and formatting runs normally; a configured empty path or missing,
-unreadable, empty, or invalid file blocks the commit.
+Metadata của Git là một vị trí không theo dõi (untracked) an toàn khác cho tệp riêng tư. Không bao giờ đưa nội dung quy tắc riêng tư vào tệp được theo dõi hoặc PR. Khi không cấu hình, trình bảo vệ nội dung sẽ tắt và việc định dạng chạy bình thường; đường dẫn rỗng đã cấu hình hoặc tệp bị thiếu, không đọc được, rỗng hoặc không hợp lệ sẽ chặn commit.
+Khi được cấu hình, trình bảo vệ sẽ kiểm tra các chuỗi con literal phân biệt hoa thường trước khi định dạng và kiểm tra lại sau khi định dạng đưa tệp vào stage. Mỗi lần quét kiểm tra toàn bộ nội dung đã stage của các tệp thêm mới, sửa đổi và đổi kiểu (type-changed), gồm cả đích đổi tên và các dòng không đổi trong tệp bị sửa. Tài liệu, test, tệp sinh tự động và tệp nhị phân đều nằm trong diện kiểm tra; không có tệp theo dõi nào được miễn trừ.
+Nếu hook chặn commit, hãy xóa nội dung trùng khớp và stage lại các tệp được báo cáo. Tệp lịch sử không đổi và thao tác xóa không bị quét. Nội dung submodule và đích symlink không bị tìm kiếm. Đây là biện pháp bảo vệ cục bộ, không phải thực thi phía CI hay máy chủ: việc bỏ qua hoặc tắt hook cũng sẽ bỏ qua kiểm tra này.
+Các cuộc thảo luận Review thuộc quyền sở hữu của tác giả
+Sau khi PR của bạn nhận phản hồi từ Barnacle, ClawSweeper hoặc maintainer, hãy đọc luồng review pull request để biết cách diễn giải các bước thăng hạng (rank-up), hướng dẫn bằng chứng, yêu cầu review lại và theo dõi thảo luận review.
+Control UI
+Control UI sử dụng Solid 2 và các primitive gốc, không dùng Lit hay các trường phản ứng dựa trên decorator. Trước khi sửa mã UI, hãy đọc hướng dẫn Control UI và kỹ năng Solid để nắm các mẫu hiện tại và yêu cầu xác thực.
+Chào đón các PR do AI/Vibe-Code thực hiện! 🤖
+Xây dựng bằng Codex, Claude hay công cụ AI khác? Chào mừng bạn! Không bắt buộc gắn nhãn hay tiết lộ có sử dụng AI.
+Trước khi gửi:
+ * [ ] Chạy các kiểm tra liên quan và giải thích mọi hạn chế ảnh hưởng tới thay đổi.
+ * [ ] Xác nhận bạn hiểu rõ mã nguồn làm gì.
+ * [ ] Làm theo lộ trình review cục bộ, xử lý các phát hiện có thể hành động và ghi lại kết quả hoặc khoảng trống do thiếu công cụ.
+ * [ ] Làm theo luồng review pull request sau khi nhận phản hồi từ Barnacle, ClawSweeper hoặc maintainer.
+PR do AI tạo là công dân hạng nhất tại đây và tuân theo cùng tiêu chuẩn chất lượng và review như mọi PR khác.
+Trọng tâm hiện tại & Lộ trình 🗺
+Hiện chúng tôi đang ưu tiên:
+ * Độ ổn định (Stability): Sửa các trường hợp biên trong kết nối kênh (WhatsApp/Telegram).
+ * Trải nghiệm người dùng (UX): Cải thiện trình hướng dẫn onboarding và thông báo lỗi.
+ * Kỹ năng (Skills): Đối với đóng góp kỹ năng, hãy truy cập ClawHub — trung tâm cộng đồng cho các kỹ năng OpenClaw.
+ * Hiệu năng (Performance): Tối ưu mức sử dụng token và logic nén ngữ cảnh (compaction).
+Hãy kiểm tra GitHub Issues để tìm các nhãn
+"good first issue".
+Nếu không có issue nào mở, hãy chọn một issue tài liệu hoặc lỗi nhỏ và để lại bình luận ngắn cho biết bạn muốn đảm nhận nó.
+Đội ngũ duy trì (Maintainers)
+Chúng tôi đang mở rộng có chọn lọc đội ngũ maintainer.
+Nếu bạn là người đóng góp giàu kinh nghiệm muốn giúp định hình hướng đi của OpenClaw — dù qua mã nguồn, tài liệu hay cộng đồng — chúng tôi rất muốn lắng nghe bạn.
+Làm maintainer là một trách nhiệm, không phải danh hiệu danh dự. Chúng tôi kỳ vọng sự tham gia tích cực, nhất quán — phân loại issue, review PR và giúp đẩy dự án tiến về phía trước.
+Vẫn quan tâm? Hãy gửi email tới contributing@openclaw.ai kèm theo:
+ * Liên kết các PR của bạn trên OpenClaw (nếu chưa có, hãy bắt đầu từ đó trước)
+ * Liên kết các dự án mã nguồn mở bạn duy trì hoặc đóng góp tích cực
+ * Tài khoản GitHub, Discord và X/Twitter của bạn
+ * Giới thiệu ngắn: nền tảng, kinh nghiệm và lĩnh vực quan tâm
+ * Ngôn ngữ bạn sử dụng và nơi bạn đang sinh sống
+ * Thời gian thực tế bạn có thể cam kết
+Chúng tôi chào đón mọi kỹ năng — kỹ thuật, tài liệu, quản lý cộng đồng và nhiều hơn nữa.
+Chúng tôi xem xét kỹ lưỡng từng đơn đăng ký do chính con người viết và bổ sung maintainer chậm rãi, cẩn trọng.
+Vui lòng chờ vài tuần để nhận phản hồi.
+Báo cáo lỗ hổng bảo mật
+Chúng tôi xem trọng các báo cáo bảo mật. Hãy báo cáo lỗ hổng trực tiếp cho kho mã nguồn nơi xảy ra sự cố:
+ * Core CLI và gateway — openclaw/openclaw
+ * Ứng dụng desktop macOS — openclaw/openclaw (apps/macos)
+ * Ứng dụng iOS — openclaw/openclaw (apps/ios)
+ * Ứng dụng Android — openclaw/openclaw (apps/android)
+ * ClawHub — openclaw/clawhub
+Đối với các sự cố không thuộc kho mã nguồn cụ thể hoặc nếu không chắc chắn, hãy gửi email tới security@openclaw.ai và chúng tôi sẽ chuyển tiếp.
+Nội dung bắt buộc trong báo cáo
+ * Tiêu đề (Title)
+ * Đánh giá mức độ nghiêm trọng (Severity Assessment)
+ * Tác động (Impact)
+ * Thành phần bị ảnh hưởng (Affected Component)
+ * Tái hiện kỹ thuật (Technical Reproduction)
+ * Tác động đã chứng minh (Demonstrated Impact)
+ * Môi trường (Environment)
+ * Khuyến nghị khắc phục (Remediation Advice)
+Các báo cáo thiếu các bước tái hiện, tác động đã chứng minh và khuyến nghị khắc phục sẽ bị hạ mức độ ưu tiên. Do số lượng lớn kết quả từ công cụ quét AI, chúng tôi cần những báo cáo đã được nhà nghiên cứu tự kiểm chứng và hiểu rõ.
 
-When configured, the guard checks case-sensitive literal substrings before
-formatting and again after formatting restages files. Each scan checks the full
-staged contents of added, modified, and type-changed files, including rename
-destinations and unchanged lines within modified files. Docs, tests, generated
-files, and binary files are included; no tracked file is exempt.
-
-If the hook blocks a commit, remove the matching content and restage the reported
-files. Unchanged historical files and deletions are not scanned. Submodule contents
-and symlink targets are not searched. This is a local safeguard, not CI or server
-enforcement: bypassing or disabling hooks also bypasses this check.
-
-## Review Conversations Are Author-Owned
-
-After your PR receives Barnacle, ClawSweeper, or maintainer feedback, read the [pull request review flow](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md) for how to interpret rank-up moves, proof guidance, re-review requests, and review conversation follow-up.
-
-## Control UI
-
-The Control UI uses **Solid 2** and native primitives, not Lit or decorator-based
-reactive fields. Before changing UI code, read the [Control UI guide](ui/AGENTS.md)
-and the [Solid skill](.agents/skills/solid/SKILL.md) for the current patterns and
-validation requirements.
-
-## AI/Vibe-Coded PRs Welcome! 🤖
-
-Built with Codex, Claude, or other AI tools? **Welcome!** No AI-assistance label or disclosure is required.
-
-Before submitting:
-
-- [ ] Run the relevant checks and explain any limitations that affect the change.
-- [ ] Confirm you understand what the code does
-- [ ] Follow the [local review route](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md#local-review-before-a-pr), address actionable findings, and record the outcome or unavailable-tool gap
-- [ ] Follow the [pull request review flow](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md) after Barnacle, ClawSweeper, or maintainer feedback
-
-AI PRs are first-class citizens here and follow the same quality and review standards as any other PR.
-
-## Current Focus & Roadmap 🗺
-
-We are currently prioritizing:
-
-- **Stability**: Fixing edge cases in channel connections (WhatsApp/Telegram).
-- **UX**: Improving the onboarding wizard and error messages.
-- **Skills**: For skill contributions, head to [ClawHub](https://clawhub.ai/) — the community hub for OpenClaw skills.
-- **Performance**: Optimizing token usage and compaction logic.
-
-Check the [GitHub Issues](https://github.com/openclaw/openclaw/issues) for
-["good first issue"](https://github.com/openclaw/openclaw/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
-labels. If none are open, pick a small docs or bug issue and leave a quick comment saying
-you'd like to work on it.
-
-## Maintainers
-
-We're selectively expanding the maintainer team.
-If you're an experienced contributor who wants to help shape OpenClaw's direction — whether through code, docs, or community — we'd like to hear from you.
-
-Being a maintainer is a responsibility, not an honorary title. We expect active, consistent involvement — triaging issues, reviewing PRs, and helping move the project forward.
-
-Still interested? Email contributing@openclaw.ai with:
-
-- Links to your PRs on OpenClaw (if you don't have any, start there first)
-- Links to open source projects you maintain or actively contribute to
-- Your GitHub, Discord, and X/Twitter handles
-- A brief intro: background, experience, and areas of interest
-- Languages you speak and where you're based
-- How much time you can realistically commit
-
-We welcome people across all skill sets — engineering, documentation, community management, and more.
-We review every human-only-written application carefully and add maintainers slowly and deliberately.
-Please allow a few weeks for a response.
-
-## Report a Vulnerability
-
-We take security reports seriously. Report vulnerabilities directly to the repository where the issue lives:
-
-- **Core CLI and gateway** — [openclaw/openclaw](https://github.com/openclaw/openclaw)
-- **macOS desktop app** — [openclaw/openclaw](https://github.com/openclaw/openclaw) (apps/macos)
-- **iOS app** — [openclaw/openclaw](https://github.com/openclaw/openclaw) (apps/ios)
-- **Android app** — [openclaw/openclaw](https://github.com/openclaw/openclaw) (apps/android)
-- **ClawHub** — [openclaw/clawhub](https://github.com/openclaw/clawhub)
-
-For issues that don't fit a specific repo, or if you're unsure, email **security@openclaw.ai** and we'll route it.
-
-### Required in Reports
-
-1. **Title**
-2. **Severity Assessment**
-3. **Impact**
-4. **Affected Component**
-5. **Technical Reproduction**
-6. **Demonstrated Impact**
-7. **Environment**
-8. **Remediation Advice**
-
-Reports without reproduction steps, demonstrated impact, and remediation advice will be deprioritized. Given the volume of AI-generated scanner findings, we need reports that researchers have checked and understand.
